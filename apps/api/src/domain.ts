@@ -14,7 +14,7 @@ export type SocialMetric = 'likes' | 'invites';
 export interface SocialRank { rank: number; userId: string; nickname: string; count: number }
 export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
-export interface Metrics { score: number; attempted: number; cleared: number; maxCombo: number; perfects: number; durationMs: number }
+export interface Metrics { score: number; attempted: number; cleared: number; bossCleared?: number; maxCombo: number; perfects: number; durationMs: number }
 export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string }
 export interface PersonalRun extends Metrics { runId: string; rank: number; finishedAt: string }
 export type Period = 'all' | 'week';
@@ -24,7 +24,11 @@ export function weekWindow(now = Date.now()) {
   const monday = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - (local.getUTCDay() + 6) % 7) - 8 * 3_600_000;
   return { start: new Date(monday).toISOString(), end: new Date(monday + 7 * 86_400_000).toISOString() };
 }
-export interface Rank { rank: number; userId: string; nickname: string; score: number }
+export interface Rank { rank: number; userId: string; nickname: string; score: number; beatenUsers?: number }
+export interface WeeklyResult {
+  period: 'week'; start: string; end: string; score: number; rank: number | null;
+  previousBestScore: number; improved: boolean; beatenUsers: number;
+}
 export interface Binding { userId: string; expiresAt: string }
 export function publicUser(user: User) {
   const phone = user.phone;
@@ -38,15 +42,20 @@ export function stringField(value: unknown, name: string, max = 256): string {
 export function metrics(body: Record<string, unknown>): Metrics {
   const names = ['score', 'attempted', 'cleared', 'maxCombo', 'perfects', 'durationMs'] as const;
   for (const key of names) if (!Number.isSafeInteger(body[key]) || Number(body[key]) < 0) throw new ApiError(422, 'INVALID_SCORE', '成绩字段须为非负整数');
-  const value = Object.fromEntries(names.map(key => [key, body[key]])) as unknown as Metrics;
-  const { score, attempted, cleared, maxCombo, perfects, durationMs } = value;
-  if (attempted < 1 || attempted > 12 || cleared > attempted || perfects > cleared || perfects > 11 || maxCombo > cleared || (cleared > 0 && maxCombo === 0)
-    || score < cleared * 100 + perfects * 30 || score > cleared * 1250 + perfects * 30 || score > 2880 || (score - perfects * 30) % 25 !== 0 || durationMs > 7 * 86_400_000) {
+  const bossCleared = body.bossCleared === undefined ? 0 : body.bossCleared;
+  if (!Number.isSafeInteger(bossCleared) || Number(bossCleared) < 0) throw new ApiError(422, 'INVALID_SCORE', 'Boss过关数须为非负整数');
+  const value = { ...Object.fromEntries(names.map(key => [key, body[key]])), bossCleared } as unknown as Metrics;
+  const { score, attempted, cleared, maxCombo, perfects } = value;
+  // Normal wins add one point and boss wins add three. BigInt keeps the
+  // comparison exact at the safe-integer boundary without capping run length.
+  if (attempted < 1 || cleared > attempted || perfects > cleared || maxCombo > cleared || (cleared > 0 && maxCombo === 0)
+    || Number(bossCleared) > cleared || BigInt(Number(bossCleared)) > BigInt(attempted) / 12n
+    || BigInt(score) !== BigInt(cleared) + 2n * BigInt(Number(bossCleared))) {
     throw new ApiError(422, 'INVALID_SCORE', '成绩与闯关记录不一致');
   }
   return value;
 }
-export const sameMetrics = (a: Metrics, b: Metrics) => (['score', 'attempted', 'cleared', 'maxCombo', 'perfects', 'durationMs'] as const).every(k => a[k] === b[k]);
+export const sameMetrics = (a: Metrics, b: Metrics) => (['score', 'attempted', 'cleared', 'maxCombo', 'perfects', 'durationMs'] as const).every(k => a[k] === b[k]) && (a.bossCleared ?? 0) === (b.bossCleared ?? 0);
 
 export interface Store {
   ping(): Promise<void>;
@@ -66,10 +75,10 @@ export interface Store {
   recoverRokid(accountHash: string, token: SessionToken): Promise<User>;
   unbindRokid(userId: string, actor: Session): Promise<void>;
   createRun(userId: string, sessionHash: string): Promise<string>;
-  finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<void>;
+  finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;
   bestScore(userId: string): Promise<number>;
-  leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null }>;
+  leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null; window?: { start: string; end: string } }>;
   overview(): Promise<{ users: number; verifiedUsers: number; boundDevices: number; submittedRuns: number }>;
   users(limit: number): Promise<User[]>;
   runs(limit: number): Promise<Run[]>;

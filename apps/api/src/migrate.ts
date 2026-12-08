@@ -38,6 +38,33 @@ export async function migrate(store: MysqlStore) {
     const adminLogin = await readFile(new URL('../database/006-admin-login.sql', import.meta.url), 'utf8');
     for (const statement of adminLogin.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
     await db.query(await readFile(new URL('../database/007-social-sharing.sql', import.meta.url), 'utf8'));
+    const [narrowCounters] = await db.query<RowDataPacket[]>(`SELECT 1 FROM information_schema.columns
+      WHERE table_schema=DATABASE() AND table_name='game_run'
+        AND column_name IN ('attempted','cleared','max_combo','perfects')
+        AND (data_type<>'bigint' OR column_type NOT LIKE '%unsigned%') LIMIT 1`);
+    if (narrowCounters.length) await db.query(await readFile(new URL('../database/008-endless-score-counters.sql', import.meta.url), 'utf8'));
+    // Schema changes are individually checked because MySQL DDL commits itself.
+    // Defaults mark pre-migration rows as v1 and every subsequent insert as v2.
+    const [migrationTable, legacyColumn, bossColumn, versionColumn, versionDefault, ...simpleScoring] =
+      (await readFile(new URL('../database/009-simple-scoring.sql', import.meta.url), 'utf8')).split(';').map(s => s.trim()).filter(Boolean);
+    await db.query(migrationTable);
+    const [scoreColumns] = await db.query<RowDataPacket[]>(`SELECT column_name AS column_name,column_default AS column_default FROM information_schema.columns
+      WHERE table_schema=DATABASE() AND table_name='game_run' AND column_name IN ('legacy_score','boss_cleared','scoring_version')`);
+    if (!scoreColumns.some(column => column.column_name === 'legacy_score')) await db.query(legacyColumn);
+    if (!scoreColumns.some(column => column.column_name === 'boss_cleared')) await db.query(bossColumn);
+    const existingVersion = scoreColumns.find(column => column.column_name === 'scoring_version');
+    if (!existingVersion) await db.query(versionColumn);
+    if (String(existingVersion?.column_default) !== '2') await db.query(versionDefault);
+    const [simpleScoringApplied] = await db.query<RowDataPacket[]>("SELECT 1 FROM game_schema_migration WHERE name='009-simple-scoring'");
+    if (!simpleScoringApplied.length) {
+      // Conversion, derived best scores and the completion marker commit on the
+      // same locked connection. A crash retries all three without losing audit.
+      await db.beginTransaction();
+      try {
+        for (const statement of simpleScoring) await db.query(statement);
+        await db.commit();
+      } catch (error) { await db.rollback(); throw error; }
+    }
   } catch (error) {
     failed = true;
     migrationError = error;

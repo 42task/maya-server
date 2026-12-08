@@ -1,18 +1,33 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User } from './domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 
 type Row = RowDataPacket & Record<string, any>;
 const iso = (value: string) => new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toISOString();
 const sqlDate = (value: string) => value.slice(0, 23).replace('T', ' ');
 const userRow = (r: Row): User => ({ id: String(r.id), nickname: r.nickname, phone: r.phone, createdAt: iso(r.created_at) });
-const metricRow = (r: Row): Metrics => ({ score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms) });
+const metricRow = (r: Row): Metrics => ({ score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), bossCleared: Number(r.boss_cleared ?? 0), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms) });
 const runRow = (r: Row): Run => ({ id: r.id, userId: String(r.user_id), sessionHash: r.session_hash, gameId: r.game_id, status: r.status,
   ...metricRow(r), createdAt: iso(r.created_at), ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), nickname: r.nickname });
 const rankRow = (r: Row): Rank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, score: Number(r.score) });
 const socialRankRow = (r: Row): SocialRank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, count: Number(r.count) });
 const rokidConflict = () => new ApiError(409, 'ROKID_ALREADY_BOUND', '这个微信或乐奇账号已绑定，请先解除原绑定');
 const rokidNotBound = () => new ApiError(404, 'ROKID_NOT_BOUND', '当前账号尚未建立乐奇绑定');
+
+function scoreRanking(period: Period, window: { start: string; end: string }) {
+  const params: any[] = period === 'week' ? [GAME_ID, sqlDate(window.start), sqlDate(window.end)] : [GAME_ID];
+  const source = period === 'week'
+    ? "SELECT user_id,MAX(score) AS score FROM game_run WHERE game_id=? AND status='finished' AND finished_at>=? AND finished_at<? GROUP BY user_id"
+    : 'SELECT user_id,score FROM game_best WHERE game_id=?';
+  // Filter staff before ranking/counting. Revoked authority rows intentionally
+  // remain ineligible, matching the public leaderboard's existing contract.
+  const beaten = period === 'week' ? ',RANK() OVER (ORDER BY score ASC)-1 AS beaten_users' : '';
+  const ranked = 'WITH scores AS (' + source + '), eligible AS (' +
+    'SELECT s.* FROM scores s JOIN game_user u ON u.id=s.user_id ' +
+    'WHERE NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.user_id=s.user_id AND a.appid=u.appid)' +
+    '), ranked AS (SELECT RANK() OVER (ORDER BY score DESC) AS `rank`,user_id,score' + beaten + ' FROM eligible) ';
+  return { ranked, params };
+}
 
 export class MysqlStore implements Store {
   pool: Pool;
@@ -172,17 +187,35 @@ export class MysqlStore implements Store {
     await this.pool.execute('INSERT INTO game_run(id,user_id,session_hash,game_id) VALUES (?,?,?,?)', [id, userId, sessionHash, GAME_ID]); return id;
   }
   async finishRun(id: string, userId: string, sessionHash: string, value: Metrics) {
-    await this.transaction(async db => {
+    return this.transaction(async db => {
       // The per-user lock serializes submissions and administrative recalculation.
       await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
       const row = (await this.rows('SELECT * FROM game_run WHERE id=? AND user_id=? AND session_hash=? FOR UPDATE', [id, userId, sessionHash], db))[0];
       if (!row) throw new ApiError(404, 'RUN_NOT_FOUND', '本次挑战不存在');
       const run = runRow(row);
       if (run.status === 'void') throw new ApiError(409, 'RUN_VOID', '本次成绩已作废');
-      if (run.status === 'finished') { if (!sameMetrics(run, value)) throw new ApiError(409, 'RESULT_CONFLICT', '本次挑战已经结算'); return; }
-      if (value.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
-      await db.execute("UPDATE game_run SET status='finished',score=?,attempted=?,cleared=?,max_combo=?,perfects=?,duration_ms=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", [value.score, value.attempted, value.cleared, value.maxCombo, value.perfects, value.durationMs, id]);
-      await db.execute('INSERT INTO game_best(game_id,user_id,score) VALUES (?,?,?) ON DUPLICATE KEY UPDATE score=GREATEST(score,?)', [GAME_ID, userId, value.score, value.score]);
+      const replayed = run.status === 'finished';
+      if (replayed && !sameMetrics(run, value)) throw new ApiError(409, 'RESULT_CONFLICT', '本次挑战已经结算');
+      // Use one database clock reading for the week window and completion time,
+      // including a request that waits for the user lock across Monday midnight.
+      const clock = (await this.rows('SELECT UTC_TIMESTAMP(3) AS now_at', [], db))[0];
+      const finishedAt = iso(clock.now_at);
+      const window = weekWindow(Date.parse(finishedAt));
+      const previous = (await this.rows("SELECT MAX(score) AS score FROM game_run WHERE user_id=? AND game_id=? AND status='finished' AND finished_at>=? AND finished_at<?",
+        [userId, GAME_ID, sqlDate(window.start), sqlDate(window.end)], db))[0];
+      const previousBestScore = Number(previous?.score ?? 0);
+      if (!replayed) {
+        if (value.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
+        await db.execute("UPDATE game_run SET status='finished',score=?,attempted=?,cleared=?,boss_cleared=?,max_combo=?,perfects=?,duration_ms=?,finished_at=? WHERE id=?", [value.score, value.attempted, value.cleared, value.bossCleared ?? 0, value.maxCombo, value.perfects, value.durationMs, sqlDate(finishedAt), id]);
+        await db.execute('INSERT INTO game_best(game_id,user_id,score) VALUES (?,?,?) ON DUPLICATE KEY UPDATE score=GREATEST(score,?)', [GAME_ID, userId, value.score, value.score]);
+      }
+      const me = await this.rankedMe(userId, 'week', window, db);
+      return {
+        period: 'week', ...window, previousBestScore,
+        score: replayed ? previousBestScore : Math.max(previousBestScore, value.score),
+        rank: me?.rank ?? null, beatenUsers: me?.beatenUsers ?? 0,
+        improved: !replayed && me !== null && value.score > previousBestScore,
+      } satisfies WeeklyResult;
     });
   }
   async personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]> {
@@ -194,7 +227,7 @@ export class MysqlStore implements Store {
       params.push(sqlDate(start), sqlDate(end));
     }
     const rows = await this.rows(`SELECT RANK() OVER (ORDER BY score DESC) AS \`rank\`,
-      id, score, attempted, cleared, max_combo, perfects, duration_ms, finished_at
+      id, score, attempted, cleared, boss_cleared, max_combo, perfects, duration_ms, finished_at
       FROM game_run WHERE user_id=? AND game_id=? AND status='finished' AND finished_at IS NOT NULL${timeFilter}
       ORDER BY score DESC, finished_at DESC, id ASC LIMIT ?`, [...params, limit]);
     return rows.map(row => ({ rank: Number(row.rank), runId: row.id, finishedAt: iso(row.finished_at), ...metricRow(row) }));
@@ -205,25 +238,19 @@ export class MysqlStore implements Store {
   }
   async leaderboard(userId: string | null, limit: number, period: Period = 'all') {
     const window = weekWindow();
-    const params: any[] = period === 'week' ? [GAME_ID, window.start.slice(0, 23).replace('T', ' '), window.end.slice(0, 23).replace('T', ' ')] : [GAME_ID];
-    const source = period === 'week'
-      ? "SELECT user_id,MAX(score) AS score FROM game_run WHERE game_id=? AND status='finished' AND finished_at>=? AND finished_at<? GROUP BY user_id"
-      : 'SELECT user_id,score FROM game_best WHERE game_id=?';
-    // Authority rows remain after revocation. An established administrator/root
-    // identity stays ineligible without deleting results or rewriting history.
-    // Filter the candidate set before RANK and LIMIT so public ranks have no gaps
-    // caused by staff records, including scores submitted before role bootstrap.
-    const ranked = 'WITH scores AS (' + source + '), eligible AS (' +
-      'SELECT s.* FROM scores s JOIN game_user u ON u.id=s.user_id ' +
-      'WHERE NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.user_id=s.user_id AND a.appid=u.appid)' +
-      '), ranked AS (SELECT RANK() OVER (ORDER BY score DESC) AS `rank`,user_id,score FROM eligible) ';
+    const { ranked, params } = scoreRanking(period, window);
     const rows = await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id ORDER BY r.score DESC,r.user_id ASC LIMIT ' + limit, params);
-    const own = userId ? (await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId]))[0] : null;
-    return { items: rows.map(rankRow), me: own ? rankRow(own) : null };
+    const me = userId ? await this.rankedMe(userId, period, window) : null;
+    return { items: rows.map(rankRow), me, ...(period === 'week' ? { window } : {}) };
+  }
+  private async rankedMe(userId: string, period: Period, window: { start: string; end: string }, db: Pool | PoolConnection = this.pool): Promise<Rank | null> {
+    const { ranked, params } = scoreRanking(period, window);
+    const own = (await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId], db))[0];
+    return own ? { ...rankRow(own), ...(period === 'week' ? { beatenUsers: Number(own.beaten_users) } : {}) } : null;
   }
   async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: Period = 'all') {
     const window = weekWindow();
-    const params: any[] = period === 'week' ? [window.start.slice(0, 23).replace('T', ' '), window.end.slice(0, 23).replace('T', ' ')] : [];
+    const params: any[] = period === 'week' ? [sqlDate(window.start), sqlDate(window.end)] : [];
     const owner = metric === 'likes' ? 'owner_id' : 'inviter_id';
     const table = metric === 'likes' ? 'game_share_like' : 'game_referral';
     const timestamp = metric === 'likes' ? 'created_at' : 'qualified_at';

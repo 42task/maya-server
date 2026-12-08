@@ -8,7 +8,8 @@ import { MemoryAdminLogin } from './support/admin-memory.ts';
 
 const ORIGIN = 'https://leqi.test';
 const PASSWORD = 'test-admin-password-at-least-16';
-const RESULT = { score: 250, attempted: 2, cleared: 2, maxCombo: 2, perfects: 0, durationMs: 1000 };
+const makeResult = (cleared: number, bossCleared = 0) => ({ score: cleared + 2 * bossCleared, attempted: Math.max(1, cleared), cleared, bossCleared, maxCombo: cleared, perfects: 0, durationMs: 1000 });
+const RESULT = makeResult(10);
 const rokidCredential = (accountId: string) => ({ accountId, accountCode: 'verified-' + accountId });
 
 async function fixture(t: TestContext, trustProxy: boolean | number = false, rokidEnabled = true) {
@@ -179,19 +180,96 @@ test('score submission binds to both account and device session; exact retry suc
   assert.equal((await f.req(`/runs/${id}/result`, { method: 'POST', token: alice.accessToken, body: RESULT })).status, 401);
   for (const token of [a2.accessToken, b.accessToken]) assert.equal((await f.req(`/runs/${id}/result`, { method: 'POST', token, body: RESULT })).status, 404);
   const submitted = await f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: RESULT }); assert.equal(submitted.status, 200);
-  const retried = await f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: RESULT }); assert.equal(retried.status, 200); assert.deepEqual(retried.data, submitted.data);
-  const conflict = await f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: { ...RESULT, score: 300 } }); assert.equal(conflict.status, 409); assert.equal(conflict.data.error.code, 'RESULT_CONFLICT');
-  const simultaneous = await Promise.all([f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: RESULT }), f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: { ...RESULT, score: 350 } })]);
+  const retried = await f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: RESULT }); assert.equal(retried.status, 200);
+  const { weekly: submittedWeekly, ...submittedLegacy } = submitted.data;
+  const { weekly: retriedWeekly, ...retriedLegacy } = retried.data;
+  assert.deepEqual(retriedLegacy, submittedLegacy);
+  assert.equal(submittedWeekly.improved, true); assert.equal(retriedWeekly.improved, false);
+  const conflict = await f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: makeResult(12) }); assert.equal(conflict.status, 409); assert.equal(conflict.data.error.code, 'RESULT_CONFLICT');
+  const simultaneous = await Promise.all([f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: RESULT }), f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: makeResult(14) })]);
   assert.deepEqual(simultaneous.map(r => r.status).sort(), [200, 409]);
   const board = await f.req('/leaderboard?gameId=leqi-manufacturing&limit=1', { token: a.accessToken });
-  assert.deepEqual(board.data.items, [{ rank: 1, userId: alice.user.id, nickname: '', score: 250 }]); assert.deepEqual(board.data.me, board.data.items[0]);
+  assert.deepEqual(board.data.items, [{ rank: 1, userId: alice.user.id, nickname: '', score: 10 }]); assert.deepEqual(board.data.me, board.data.items[0]);
   assert.equal((await f.req('/leaderboard')).data.me, null);
+});
+
+test('weekly result progress counts strictly lower public users, excludes staff and ties, and survives a limited board', async t => {
+  const f = await fixture(t);
+  const staff = await f.login('weekly-staff', true), staffEye = await f.device(staff.accessToken);
+  await f.run(staffEye.accessToken, makeResult(9));
+  const roles = new MemoryAdminLogin(f.store);
+  assert.equal((await roles.bootstrap('wx-test-app', '+8613800138000'))?.userId, staff.user.id);
+  const low = await f.login('weekly-low', true), lowEye = await f.device(low.accessToken);
+  await f.run(lowEye.accessToken, makeResult(8));
+  await f.run(lowEye.accessToken, makeResult(9));
+  const tie = await f.login('weekly-tie', true), tieEye = await f.device(tie.accessToken);
+  await f.run(tieEye.accessToken, makeResult(10));
+  const high = await f.login('weekly-high', true), highEye = await f.device(high.accessToken);
+  await f.run(highEye.accessToken, makeResult(20));
+  const owner = await f.login('weekly-owner', true), eye = await f.device(owner.accessToken);
+  const first = await f.run(eye.accessToken);
+  assert.deepEqual({ ...first.data.weekly, start: undefined, end: undefined }, {
+    period: 'week', score: 10, rank: 2, previousBestScore: 0, improved: true, beatenUsers: 1,
+    start: undefined, end: undefined,
+  });
+  const limited = await f.req('/leaderboard?period=week&limit=1', { token: eye.accessToken });
+  assert.equal(limited.data.items.length, 1); assert.equal(limited.data.me.userId, owner.user.id);
+  assert.equal(limited.data.me.rank, 2); assert.equal(limited.data.me.beatenUsers, 1);
+  assert.deepEqual(limited.data.window, { start: first.data.weekly.start, end: first.data.weekly.end });
+  assert.equal((await f.req('/leaderboard', { token: eye.accessToken })).data.me.beatenUsers, undefined);
+  assert.equal((await f.run(eye.accessToken)).data.weekly.improved, false);
+  assert.equal((await f.run(eye.accessToken, makeResult(9))).data.weekly.improved, false);
+  const improved = await f.run(eye.accessToken, makeResult(12));
+  assert.equal(improved.data.weekly.improved, true); assert.equal(improved.data.weekly.previousBestScore, 10);
+  assert.equal(improved.data.weekly.beatenUsers, 2);
+  const staffResult = await f.run(staffEye.accessToken, makeResult(40));
+  assert.equal(staffResult.data.weekly.rank, null); assert.equal(staffResult.data.weekly.beatenUsers, 0);
+  assert.equal(staffResult.data.weekly.improved, false);
+});
+
+test('zero-score first participation never produces an improvement congratulations', async t => {
+  const f = await fixture(t); const owner = await f.login('weekly-zero', true), eye = await f.device(owner.accessToken);
+  const submitted = await f.run(eye.accessToken, { score: 0, attempted: 1, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 1000 });
+  assert.equal(submitted.data.weekly.rank, 1); assert.equal(submitted.data.weekly.score, 0);
+  assert.equal(submitted.data.weekly.improved, false); assert.equal(submitted.data.weekly.beatenUsers, 0);
+});
+
+test('parallel exact submissions acknowledge a weekly improvement only once', async t => {
+  const f = await fixture(t); const owner = await f.login('weekly-parallel', true), eye = await f.device(owner.accessToken);
+  const start = await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: eye.accessToken, body: {} });
+  const replies = await Promise.all(Array.from({ length: 5 }, () => f.req(`/runs/${start.data.runId}/result`, {
+    method: 'POST', token: eye.accessToken, body: RESULT,
+  })));
+  assert.ok(replies.every(reply => reply.status === 200));
+  assert.equal(replies.filter(reply => reply.data.weekly.improved).length, 1);
+  assert.equal(f.store.attempts.size, 1);
+});
+
+test('new-week improvement compares this week only and replaying last week never inserts an old result', async t => {
+  const store = new MemoryStore(); const owner = await store.login('weekly-clock', 'owner');
+  let now = Date.parse('2026-12-06T15:59:59.000Z');
+  t.mock.method(Date, 'now', () => now);
+  const submit = async (score: number) => {
+    const id = await store.createRun(owner.id, 'weekly-session');
+    store.attempts.get(id)!.createdAt = new Date(now - 1000).toISOString();
+    return { id, weekly: await store.finishRun(id, owner.id, 'weekly-session', makeResult(score)) };
+  };
+  const old = await submit(20); assert.equal(old.weekly.improved, true);
+  now += 2000;
+  assert.equal((await store.leaderboard(owner.id, 1, 'week')).me, null);
+  const current = await submit(10);
+  assert.equal(current.weekly.improved, true); assert.equal(current.weekly.previousBestScore, 0);
+  assert.notEqual(current.weekly.start, old.weekly.start);
+  const replay = await store.finishRun(old.id, owner.id, 'weekly-session', makeResult(20));
+  assert.equal(replay.improved, false); assert.equal(replay.score, 10);
+  assert.equal((await store.leaderboard(owner.id, 1, 'week')).me?.score, 10);
+  assert.equal(await store.bestScore(owner.id), 20);
 });
 
 test('persistent administrators keep their results and personal best but never occupy public all-time or weekly ranks', async t => {
   const f = await fixture(t);
   const owner = await f.login('administrator', true), ownerDevice = await f.device(owner.accessToken);
-  const old = await f.run(ownerDevice.accessToken, { ...RESULT, score: 500 });
+  const old = await f.run(ownerDevice.accessToken, makeResult(20));
   assert.equal(old.data.rank, 1);
   const roles = new MemoryAdminLogin(f.store);
   assert.equal((await roles.bootstrap('wx-test-app', '+8613800138000'))?.userId, owner.user.id);
@@ -199,14 +277,14 @@ test('persistent administrators keep their results and personal best but never o
     const empty = await f.req('/leaderboard?period=' + period, { token: owner.accessToken });
     assert.deepEqual(empty.data.items, []); assert.equal(empty.data.me, null);
   }
-  const submitted = await f.run(ownerDevice.accessToken, { ...RESULT, score: 600 });
-  assert.equal(submitted.data.score, 600); assert.equal(submitted.data.bestScore, 600); assert.equal(submitted.data.rank, null);
-  const lower = await f.run(ownerDevice.accessToken, { ...RESULT, score: 550 });
-  assert.equal(lower.data.bestScore, 600); assert.equal(lower.data.rank, null);
+  const submitted = await f.run(ownerDevice.accessToken, makeResult(24));
+  assert.equal(submitted.data.score, 24); assert.equal(submitted.data.bestScore, 24); assert.equal(submitted.data.rank, null);
+  const lower = await f.run(ownerDevice.accessToken, makeResult(22));
+  assert.equal(lower.data.bestScore, 24); assert.equal(lower.data.rank, null);
   const players = [];
-  for (const [index, score] of [400, 400, 300].entries()) {
+  for (const [index, score] of [16, 16, 12].entries()) {
     const mini = await f.login('public-' + index, true), eye = await f.device(mini.accessToken);
-    await f.run(eye.accessToken, { ...RESULT, score }); players.push(mini);
+    await f.run(eye.accessToken, makeResult(score)); players.push(mini);
   }
   const verify = async () => {
     for (const period of ['all', 'week']) {
@@ -227,10 +305,10 @@ test('persistent administrators keep their results and personal best but never o
   roles.authorities.get('wx-test-app')!.active = false;
   await f.store.updatePhone(owner.user.id, '+8613900139000');
   await verify();
-  assert.equal(await f.store.bestScore(owner.user.id), 600);
+  assert.equal(await f.store.bestScore(owner.user.id), 24);
   const admin = await f.admin();
   const records = (await f.req('/admin/runs', { cookie: admin.cookie })).data.items.filter((row: any) => row.userId === owner.user.id);
-  assert.equal(records.length, 3); assert.ok(records.some((row: any) => row.id === old.id && row.score === 500));
+  assert.equal(records.length, 3); assert.ok(records.some((row: any) => row.id === old.id && row.score === 20));
   assert.equal(f.store.attempts.get(old.id)?.status, 'finished');
 });
 
@@ -239,9 +317,9 @@ test('personal ranked history is private, limits results and ranks every valid s
   const owner = await f.login('history-owner', true), other = await f.login('history-other', true);
   const eye = await f.device(owner.accessToken), otherEye = await f.device(other.accessToken);
   const path = '/games/leqi-manufacturing/runs';
-  const [outside, first, later, excluded] = await Promise.all([500, 400, 400, 1000].map(score => f.run(eye.accessToken, { ...RESULT, score })));
+  const [outside, first, later, excluded] = await Promise.all([20, 16, 16, 40].map(score => f.run(eye.accessToken, makeResult(score))));
   const zero = await f.run(eye.accessToken, { score: 0, attempted: 1, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 1000 });
-  const foreign = await f.run(otherEye.accessToken, { ...RESULT, score: 1200 });
+  const foreign = await f.run(otherEye.accessToken, makeResult(48));
   await f.req(path, { method: 'POST', token: eye.accessToken, body: {} });
   await f.store.voidRun(excluded.id, 'history fixture', hash('test history reviewer'));
   const start = Date.parse(weekWindow().start);
@@ -259,8 +337,8 @@ test('personal ranked history is private, limits results and ranks every valid s
   assert.equal(history.status, 200);
   assert.equal(history.data.period, 'all');
   assert.equal(history.response.headers.get('cache-control'), 'no-store');
-  assert.deepEqual(history.data.items.map((row: any) => [row.rank, row.runId, row.score]), [[1, outside.id, 500], [2, later.id, 400], [2, first.id, 400], [4, zero.id, 0]]);
-  assert.deepEqual(history.data.items[1], { ...RESULT, rank: 2, runId: later.id, score: 400, finishedAt: new Date(start + 1).toISOString() });
+  assert.deepEqual(history.data.items.map((row: any) => [row.rank, row.runId, row.score]), [[1, outside.id, 20], [2, later.id, 16], [2, first.id, 16], [4, zero.id, 0]]);
+  assert.deepEqual(history.data.items[1], { ...makeResult(16), rank: 2, runId: later.id, finishedAt: new Date(start + 1).toISOString() });
   const week = await f.req(`${path}?period=week&limit=2`, { token: eye.accessToken });
   assert.equal(week.data.period, 'week');
   assert.deepEqual(week.data.items.map((row: any) => [row.rank, row.runId]), [[1, later.id], [1, first.id]]);
@@ -303,7 +381,7 @@ test('personal history has a shared per-user 60-per-minute limit across sessions
 
 test('personal history uses stable run ids for equal scores and times and excludes both outside-week boundaries', async t => {
   const f = await fixture(t), owner = await f.login('history-boundaries', true), eye = await f.device(owner.accessToken);
-  const [first, second, before, last, after] = await Promise.all([400, 400, 1000, 200, 1200].map(score => f.run(eye.accessToken, { ...RESULT, score })));
+  const [first, second, before, last, after] = await Promise.all([16, 16, 40, 8, 48].map(score => f.run(eye.accessToken, makeResult(score))));
   const { start, end } = weekWindow();
   for (const [run, when] of [[first, Date.parse(start)], [second, Date.parse(start)], [before, Date.parse(start) - 1],
     [last, Date.parse(end) - 1], [after, Date.parse(end)]] as const) f.store.attempts.get(run.id)!.finishedAt = new Date(when).toISOString();
@@ -336,13 +414,29 @@ test('score validation and leaderboard protocol reject invalid values; ties use 
   const f = await fixture(t); const alice = await f.login('alice', true), bob = await f.login('bob', true), carol = await f.login('carol', true);
   const a = await f.device(alice.accessToken), b = await f.device(bob.accessToken), c = await f.device(carol.accessToken);
   const start = await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: a.accessToken, body: {} });
-  for (const invalid of [{ score: -1 }, { score: 1.5 }, { score: Number.MAX_SAFE_INTEGER + 1 }, { cleared: 3 }, { perfects: 3 }, { maxCombo: 3 }, { score: 1 }, { score: 100000 }, { durationMs: 8 * 86400000 }]) {
+  for (const invalid of [{ score: -1 }, { score: 1.5 }, { score: Number.MAX_SAFE_INTEGER + 1 }, { cleared: 11 }, { perfects: 11 }, { maxCombo: 11 }, { score: 1 }, { score: 100000 }, { durationMs: 8 * 86400000 }]) {
     assert.equal((await f.req(`/runs/${start.data.runId}/result`, { method: 'POST', token: a.accessToken, body: { ...RESULT, ...invalid } })).status, 422);
   }
-  await f.run(a.accessToken); await f.run(b.accessToken); await f.run(c.accessToken, { ...RESULT, score: 200 });
+  await f.run(a.accessToken); await f.run(b.accessToken); await f.run(c.accessToken, makeResult(8));
   const board = await f.req('/leaderboard'); assert.deepEqual(board.data.items.map((row: any) => row.rank), [1, 1, 3]);
   assert.equal((await f.req('/leaderboard?limit=0')).status, 422); assert.equal((await f.req('/leaderboard?limit=101')).status, 422);
   assert.equal((await f.req('/leaderboard?gameId=other')).status, 404);
+});
+
+test('ordinary wins score one and boss wins score three while combo and precision remain statistics', async t => {
+  const f = await fixture(t), owner = await f.login('simple-score-mixed', true), eye = await f.device(owner.accessToken);
+  const stage = { ...makeResult(12, 1), perfects: 11 };
+  const twoStages = { ...makeResult(24, 2), perfects: 22 };
+  const first = await f.run(eye.accessToken, stage), second = await f.run(eye.accessToken, twoStages);
+  assert.equal(first.data.score, 14); assert.equal(second.data.score, 28); assert.equal(second.data.bestScore, 28);
+  const personal = await f.req('/games/leqi-manufacturing/runs', { token: owner.accessToken });
+  assert.deepEqual(personal.data.items.map((row: any) => [row.score, row.cleared, row.bossCleared, row.maxCombo, row.perfects]),
+    [[28, 24, 2, 24, 22], [14, 12, 1, 12, 11]]);
+  const sameWins = await f.run(eye.accessToken, { ...twoStages, attempted: 25, maxCombo: 12, perfects: 0 });
+  assert.equal(sameWins.data.score, 28); assert.equal(sameWins.data.bestScore, 28);
+  const legacy = await f.run(eye.accessToken, { score: 1, attempted: 1, cleared: 1, maxCombo: 1, perfects: 0, durationMs: 1000 });
+  const after = await f.req('/games/leqi-manufacturing/runs', { token: eye.accessToken });
+  assert.equal(after.data.items.find((row: any) => row.runId === legacy.id).bossCleared, 0);
 });
 
 test('admin requires HttpOnly same-origin cookie; rejects bearer, absent Origin, foreign Origin and duplicate cookies', async t => {
@@ -364,7 +458,7 @@ test('admin requires HttpOnly same-origin cookie; rejects bearer, absent Origin,
 test('admin APIs expose masked public fields only; void preserves original score and audit, recomputes best, blocks replay', async t => {
   const f = await fixture(t); const alice = await f.login('alice', true), device = await f.device(alice.accessToken); const admin = await f.admin();
   await f.req('/me', { method: 'PATCH', token: alice.accessToken, body: { nickname: '<img src=x>' } });
-  const low = await f.run(device.accessToken, { ...RESULT, score: 200 }), high = await f.run(device.accessToken, { ...RESULT, score: 300 });
+  const low = await f.run(device.accessToken, makeResult(8)), high = await f.run(device.accessToken, makeResult(12));
   await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: device.accessToken, body: {} });
   const users = await f.req('/admin/users?limit=100', { cookie: admin.cookie }); assert.equal(users.status, 200);
   assert.deepEqual(Object.keys(users.data.items[0]).sort(), ['createdAt', 'id', 'invitedCount', 'nickname', 'phoneMasked', 'phoneVerified']);
@@ -375,10 +469,10 @@ test('admin APIs expose masked public fields only; void preserves original score
   assert.deepEqual((await f.req('/admin/overview', { cookie: admin.cookie })).data, { users: 1, verifiedUsers: 1, boundDevices: 1, submittedRuns: 2 });
   assert.equal((await f.req(`/admin/runs/${high.id}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '   ' } })).status, 422);
   assert.equal((await f.req(`/admin/runs/${high.id}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '异常成绩复核' } })).status, 200);
-  assert.equal(f.store.attempts.get(high.id)!.score, 300); assert.equal(f.store.attempts.get(high.id)!.status, 'void');
+  assert.equal(f.store.attempts.get(high.id)!.score, 12); assert.equal(f.store.attempts.get(high.id)!.status, 'void');
   assert.equal(f.store.audit.length, 1); assert.equal(f.store.audit[0].reason, '异常成绩复核'); assert.equal(f.store.audit[0].actor, hash(admin.cookie.split('=')[1]));
-  assert.equal((await f.req('/leaderboard')).data.items[0].score, 200);
-  assert.equal((await f.req(`/runs/${high.id}/result`, { method: 'POST', token: device.accessToken, body: { ...RESULT, score: 300 } })).status, 409);
+  assert.equal((await f.req('/leaderboard')).data.items[0].score, 8);
+  assert.equal((await f.req(`/runs/${high.id}/result`, { method: 'POST', token: device.accessToken, body: makeResult(12) })).status, 409);
   await f.req(`/admin/runs/${low.id}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '二次复核' } });
   assert.deepEqual((await f.req('/leaderboard')).data.items, []);
 });
@@ -431,19 +525,19 @@ test('input errors stay in the shared error envelope and server exceptions do no
 test('all-time and Beijing weekly leaderboards use their own best score and weekly void recalculates', async t => {
   const f = await fixture(t); const alice = await f.login('alice', true), bob = await f.login('bob', true);
   const a = await f.device(alice.accessToken), b = await f.device(bob.accessToken), admin = await f.admin();
-  const historic = await f.run(a.accessToken, { ...RESULT, score: 1000 });
+  const historic = await f.run(a.accessToken, makeResult(40));
   const beijing = new Date(Date.now() + 8 * 3_600_000);
   const monday = Date.UTC(beijing.getUTCFullYear(), beijing.getUTCMonth(), beijing.getUTCDate() - (beijing.getUTCDay() + 6) % 7) - 8 * 3_600_000;
   f.store.attempts.get(historic.id)!.finishedAt = new Date(monday - 1).toISOString();
-  const current = await f.run(a.accessToken, { ...RESULT, score: 300 });
-  await f.run(a.accessToken, { ...RESULT, score: 200 }); await f.run(b.accessToken, { ...RESULT, score: 300 });
-  const all = await f.req('/leaderboard?period=all&limit=100', { token: a.accessToken }); assert.equal(all.status, 200); assert.equal(all.data.items[0].score, 1000); assert.equal(all.data.me.score, 1000);
+  const current = await f.run(a.accessToken, makeResult(12));
+  await f.run(a.accessToken, makeResult(8)); await f.run(b.accessToken, makeResult(12));
+  const all = await f.req('/leaderboard?period=all&limit=100', { token: a.accessToken }); assert.equal(all.status, 200); assert.equal(all.data.items[0].score, 40); assert.equal(all.data.me.score, 40);
   const weekly = await f.req('/leaderboard?period=week&limit=100', { token: a.accessToken }); assert.equal(weekly.status, 200);
-  assert.deepEqual(weekly.data.items.map((row: any) => [row.score, row.rank]), [[300, 1], [300, 1]]); assert.equal(weekly.data.me.score, 300);
+  assert.deepEqual(weekly.data.items.map((row: any) => [row.score, row.rank]), [[12, 1], [12, 1]]); assert.equal(weekly.data.me.score, 12);
   assert.equal((await f.req('/leaderboard?period=month')).status, 422);
   await f.req(`/admin/runs/${current.id}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '本周成绩复核' } });
-  const changed = await f.req('/leaderboard?period=week', { token: a.accessToken }); assert.equal(changed.data.me.score, 200); assert.equal(changed.data.me.rank, 2);
-  assert.equal((await f.req('/leaderboard?period=all')).data.items[0].score, 1000);
+  const changed = await f.req('/leaderboard?period=week', { token: a.accessToken }); assert.equal(changed.data.me.score, 8); assert.equal(changed.data.me.rank, 2);
+  assert.equal((await f.req('/leaderboard?period=all')).data.items[0].score, 40);
 });
 
 test('public invites qualify immediately on successful verified eye binding and stay once through games and rebind', async t => {

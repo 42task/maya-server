@@ -1,6 +1,6 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 
 export class MemoryStore implements Store {
@@ -126,19 +126,30 @@ export class MemoryStore implements Store {
   }
   async createRun(userId: string, sessionHash: string) {
     const id = randomBytes(16).toString('hex');
-    this.attempts.set(id, { id, userId, sessionHash, gameId: GAME_ID, status: 'started', createdAt: new Date().toISOString(), score: 0, attempted: 0, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 0 });
+    this.attempts.set(id, { id, userId, sessionHash, gameId: GAME_ID, status: 'started', createdAt: new Date().toISOString(), score: 0, attempted: 0, cleared: 0, bossCleared: 0, maxCombo: 0, perfects: 0, durationMs: 0 });
     return id;
   }
   async finishRun(id: string, userId: string, sessionHash: string, result: Metrics) {
     const run = this.attempts.get(id);
     if (!run || run.userId !== userId || run.sessionHash !== sessionHash) throw new ApiError(404, 'RUN_NOT_FOUND', '本次挑战不存在');
     if (run.status === 'void') throw new ApiError(409, 'RUN_VOID', '本次成绩已作废');
-    if (run.status === 'finished') {
-      if (!sameMetrics(run, result)) throw new ApiError(409, 'RESULT_CONFLICT', '本次挑战已经结算');
-      return;
+    const replayed = run.status === 'finished';
+    if (replayed && !sameMetrics(run, result)) throw new ApiError(409, 'RESULT_CONFLICT', '本次挑战已经结算');
+    const now = Date.now(), window = weekWindow(now);
+    const previousBestScore = Math.max(0, ...[...this.attempts.values()]
+      .filter(attempt => attempt.userId === userId && attempt.gameId === GAME_ID && attempt.status === 'finished'
+        && Date.parse(attempt.finishedAt || '') >= Date.parse(window.start) && Date.parse(attempt.finishedAt || '') < Date.parse(window.end))
+      .map(attempt => attempt.score));
+    if (!replayed) {
+      if (result.durationMs > now - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
+      Object.assign(run, result, { status: 'finished', finishedAt: new Date(now).toISOString() });
     }
-    if (result.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
-    Object.assign(run, result, { status: 'finished', finishedAt: new Date().toISOString() });
+    const ranked = this.scoreRanks('week', window);
+    const me = ranked.find(row => row.userId === userId);
+    return { period: 'week', ...window, previousBestScore,
+      score: replayed ? previousBestScore : Math.max(previousBestScore, result.score),
+      rank: me?.rank ?? null, beatenUsers: me ? ranked.filter(row => row.score < me.score).length : 0,
+      improved: !replayed && !!me && result.score > previousBestScore } satisfies WeeklyResult;
   }
   async personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]> {
     const { start, end } = weekWindow();
@@ -147,27 +158,31 @@ export class MemoryStore implements Store {
         (period === 'all' || (run.finishedAt >= start && run.finishedAt < end)))
       .sort((a, b) => b.score - a.score || b.finishedAt!.localeCompare(a.finishedAt!) || a.id.localeCompare(b.id));
     let rank = 1;
-    return own.slice(0, limit).map(({ id, score, attempted, cleared, maxCombo, perfects, durationMs, finishedAt }, index) => {
+    return own.slice(0, limit).map(({ id, score, attempted, cleared, bossCleared = 0, maxCombo, perfects, durationMs, finishedAt }, index) => {
       if (index && score !== own[index - 1].score) rank = index + 1;
-      return { runId: id, rank, score, attempted, cleared, maxCombo, perfects, durationMs, finishedAt: finishedAt! };
+      return { runId: id, rank, score, attempted, cleared, bossCleared, maxCombo, perfects, durationMs, finishedAt: finishedAt! };
     });
   }
   async bestScore(userId: string) {
     return Math.max(0, ...[...this.attempts.values()].filter(run => run.userId === userId && run.status === 'finished').map(run => run.score));
   }
-  async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
-    const beijing = new Date(Date.now() + 8 * 3_600_000);
-    const monday = Date.UTC(beijing.getUTCFullYear(), beijing.getUTCMonth(), beijing.getUTCDate() - (beijing.getUTCDay() + 6) % 7) - 8 * 3_600_000;
-    const nextMonday = monday + 7 * 86_400_000;
+  private scoreRanks(period: Period, window: { start: string; end: string }): Rank[] {
+    const monday = Date.parse(window.start), nextMonday = Date.parse(window.end);
     const best = new Map<string, number>();
     for (const run of this.attempts.values()) {
       if ([...this.adminAuthorities.values()].some(authority => authority.userId === run.userId && authority.appId === this.accountApps.get(run.userId))) continue;
       const finishedAt = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
-      if (run.status === 'finished' && (period === 'all' || (finishedAt >= monday && finishedAt < nextMonday))) best.set(run.userId, Math.max(best.get(run.userId) ?? 0, run.score));
+      if (run.gameId === GAME_ID && run.status === 'finished' && (period === 'all' || (finishedAt >= monday && finishedAt < nextMonday))) best.set(run.userId, Math.max(best.get(run.userId) ?? 0, run.score));
     }
     const sorted = [...best].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
-    const ranked: Rank[] = sorted.map(([id, score]) => ({ rank: sorted.filter(([, value]) => value > score).length + 1, userId: id, nickname: this.accounts.get(id)!.nickname, score }));
-    return { period, items: ranked.slice(0, limit), me: ranked.find(rank => rank.userId === userId) ?? null };
+    return sorted.map(([id, score]) => ({ rank: sorted.filter(([, value]) => value > score).length + 1, userId: id, nickname: this.accounts.get(id)!.nickname, score }));
+  }
+  async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
+    const window = weekWindow();
+    const ranked = this.scoreRanks(period, window);
+    const own = ranked.find(rank => rank.userId === userId);
+    const me = own ? { ...own, ...(period === 'week' ? { beatenUsers: ranked.filter(row => row.score < own.score).length } : {}) } : null;
+    return { period, items: ranked.slice(0, limit), me, ...(period === 'week' ? { window } : {}) };
   }
   async overview() {
     const boundOwners = new Set(this.rokidBindings.keys());

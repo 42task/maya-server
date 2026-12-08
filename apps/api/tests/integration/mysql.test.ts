@@ -56,7 +56,7 @@ async function run(owner: User, credential: Session): Promise<string> {
 }
 
 function result(score: number): Metrics {
-  return { score, attempted: 10, cleared: 10, maxCombo: 10, perfects: 0, durationMs: 1000 };
+  return { score, attempted: score, cleared: score, bossCleared: 0, maxCombo: score, perfects: 0, durationMs: 1000 };
 }
 
 const errorCode = (code: string) => (error: unknown) => error instanceof ApiError && error.code === code;
@@ -232,7 +232,8 @@ test('a run supports exact concurrent retries and rejects conflicting or foreign
   await assert.rejects(store.finishRun(id, other.id, otherSession.hash, result(1000)), errorCode('RUN_NOT_FOUND'));
   await assert.rejects(store.finishRun(id, owner.id, replacementSession.hash, result(1000)), errorCode('RUN_NOT_FOUND'));
   assert.equal((await store.rows('SELECT status FROM game_run WHERE id=?', [id]))[0].status, 'started');
-  await Promise.all(Array.from({ length: 5 }, () => store.finishRun(id, owner.id, credential.hash, result(1500))));
+  const replies = await Promise.all(Array.from({ length: 5 }, () => store.finishRun(id, owner.id, credential.hash, result(1500))));
+  assert.equal(replies.filter(reply => reply.improved).length, 1);
   await assert.rejects(store.finishRun(id, owner.id, credential.hash, result(1750)), errorCode('RESULT_CONFLICT'));
   await assert.rejects(store.finishRun(id, owner.id, credential.hash, { ...result(1500), durationMs: 2000 }), errorCode('RESULT_CONFLICT'));
   const row = (await store.rows('SELECT score,status FROM game_run WHERE id=?', [id]))[0];
@@ -240,6 +241,47 @@ test('a run supports exact concurrent retries and rejects conflicting or foreign
   assert.equal(row.status, 'finished');
   assert.equal((await store.leaderboard(owner.id, 100)).me?.score, 1500);
   assert.equal((await store.leaderboard(other.id, 100)).me, null);
+});
+
+test('weekly congratulations use the locked weekly baseline and count players rather than runs or tie ranks', async () => {
+  const owner = await user('weekly-announcement');
+  const credential = await session(owner);
+  const initial = await run(owner, credential);
+  const first = await store.finishRun(initial, owner.id, credential.hash, result(2000));
+  assert.equal(first.previousBestScore, 0); assert.equal(first.improved, true);
+  const baseline = first.beatenUsers;
+  const low = await user('weekly-announcement-low'), lowSession = await session(low);
+  for (const score of [1250, 1500]) await store.finishRun(await run(low, lowSession), low.id, lowSession.hash, result(score));
+  const tied = await user('weekly-announcement-tie'), tiedSession = await session(tied);
+  await store.finishRun(await run(tied, tiedSession), tied.id, tiedSession.hash, result(2000));
+  const board = await store.leaderboard(owner.id, 1, 'week');
+  assert.equal(board.me?.beatenUsers, baseline + 1);
+  assert.deepEqual(board.window, { start: first.start, end: first.end });
+  const same = await store.finishRun(await run(owner, credential), owner.id, credential.hash, result(2000));
+  assert.equal(same.improved, false); assert.equal(same.previousBestScore, 2000);
+  const higherIds = await Promise.all([run(owner, credential), run(owner, credential)]);
+  const replies = await Promise.all(higherIds.map((id, index) => store.finishRun(id, owner.id, credential.hash, result([2250, 2500][index]))));
+  for (const [index, reply] of replies.entries()) {
+    assert.equal(reply.improved, [2250, 2500][index] > reply.previousBestScore);
+    assert.equal(reply.score, Math.max([2250, 2500][index], reply.previousBestScore));
+  }
+  assert.equal((await store.leaderboard(owner.id, 1, 'week')).me?.score, 2500);
+  const replay = await store.finishRun(initial, owner.id, credential.hash, result(2000));
+  assert.equal(replay.improved, false); assert.equal(replay.score, 2500);
+});
+
+test('a completed old-week run cannot be replayed into the current weekly progress', async () => {
+  const owner = await user('weekly-announcement-history'), credential = await session(owner);
+  const historical = await run(owner, credential);
+  const old = await store.finishRun(historical, owner.id, credential.hash, result(2500));
+  const before = new Date(Date.parse(old.start) - 1).toISOString().slice(0, 23).replace('T', ' ');
+  await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [before, historical]);
+  const current = await store.finishRun(await run(owner, credential), owner.id, credential.hash, result(1500));
+  assert.equal(current.improved, true); assert.equal(current.previousBestScore, 0); assert.equal(current.score, 1500);
+  const replay = await store.finishRun(historical, owner.id, credential.hash, result(2500));
+  assert.equal(replay.improved, false); assert.equal(replay.score, 1500);
+  assert.equal((await store.leaderboard(owner.id, 1, 'week')).me?.score, 1500);
+  assert.equal(await store.bestScore(owner.id), 2500);
 });
 
 test('void recalculates the best score, retains the original result, and records one audit', async () => {

@@ -57,7 +57,7 @@ async function device(owner: User): Promise<Session> {
   await store.createSession(value);
   return value;
 }
-const metrics = (score: number): Metrics => ({ score, attempted: 12, cleared: 12, maxCombo: 12, perfects: score === 2880 ? 11 : 0, durationMs: 1000 });
+const metrics = (score: number): Metrics => ({ score, attempted: score, cleared: score, bossCleared: 0, maxCombo: score, perfects: 0, durationMs: 1000 });
 const timestamp = (milliseconds: number) => new Date(milliseconds).toISOString().slice(0, 23).replace('T', ' ');
 async function finish(owner: User, credential: Session, score: number, finishedAt: number) {
   const runId = await store.createRun(owner.id, credential.hash);

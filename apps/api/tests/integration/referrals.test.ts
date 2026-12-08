@@ -31,7 +31,7 @@ async function rawHistoricalSession(owner: User, kind: Session['kind'], revoked 
 }
 const errorCode = (code: string) => (error: unknown) => error instanceof ApiError && error.code === code;
 async function run(owner: User, eye: Session) { const id = await store.createRun(owner.id, eye.hash); runIds.push(id); return id; }
-const metrics: Metrics = { score: 250, attempted: 2, cleared: 2, maxCombo: 2, perfects: 0, durationMs: 1000 };
+const metrics: Metrics = { score: 2, attempted: 2, cleared: 2, maxCombo: 2, perfects: 0, durationMs: 1000 };
 before(async () => { assert.equal((await store.rows('SELECT DATABASE() AS db'))[0].db, 'leqi_test'); await migrate(store); });
 after(async () => {
   try {
@@ -83,7 +83,7 @@ test('real MySQL legacy device binding qualifies immediately and game completion
   assert.equal((await store.invites(inviter.id)).invitedCount, 1);
   const qualifiedAt = await qualification(friend.id); assert.ok(qualifiedAt);
   const eye = eyes[0], first = await run(friend, eye), second = await run(friend, eye);
-  await Promise.all([store.finishRun(first, friend.id, eye.hash, metrics), store.finishRun(first, friend.id, eye.hash, metrics), store.finishRun(second, friend.id, eye.hash, { ...metrics, score: 300 })]);
+  await Promise.all([store.finishRun(first, friend.id, eye.hash, metrics), store.finishRun(first, friend.id, eye.hash, metrics), store.finishRun(second, friend.id, eye.hash, { ...metrics, score: 3, attempted: 3, cleared: 3, maxCombo: 3 })]);
   assert.equal((await store.invites(inviter.id)).invitedCount, 1);
   await store.finishRun(first, friend.id, eye.hash, metrics);
   await store.voidRun(first, 'first-binding qualification is an event', hash('test-referral-admin'));
