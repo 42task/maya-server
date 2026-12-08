@@ -1,12 +1,16 @@
 # 码鸭制造后端与 Admin
 
-Node.js 24 / TypeScript / Express 5 API、原生 Admin、MySQL 8.4 和 Redis 8.4。服务域名 `https://g.4mr.cn`，微信 AppID `wx2675a606d3bd242c`。小程序与 AIUI 源码由各自工程维护，不包含在这个仓库中。接口契约见 [CONTRACT.md](CONTRACT.md)。
+Node.js 24 / TypeScript / Express 5 API、原生 Admin、微信小程序、MySQL 8.4 和 Redis 8.4。服务域名 `https://g.4mr.cn`，微信 AppID `wx2675a606d3bd242c`。小程序源码在 [apps/miniprogram](apps/miniprogram/README.md)，直接导入微信开发者工具；AIUI 源码在独立工程维护。接口契约见 [CONTRACT.md](CONTRACT.md)。
 
 手机真实微信登录并授权手机号后生成两分钟一次性的普通二维码；眼镜扫码领取独立会话，再为十二关冲分短局上传成绩。总榜和本周榜每人取最高分、同分并列；周榜按北京时间周一 00:00 切换。邀请只归因首次注册的新用户，完成手机号授权并首次成功绑定眼镜后立即计一次；重复绑定、解绑重绑及游戏成绩操作都不重复或撤销计数。MySQL 是业务数据源，Redis 只保存临时票据和限流。
 
 Admin 使用小程序扫码并明确确认登录，浏览器只持有 HttpOnly / Secure / SameSite Cookie。`ROOT_PHONE` 只从本 AppID 已验证手机号对应的唯一账号初始化一次管理员；之后绑定账号身份，修改号码不会转移权限。提供脱敏用户、邀请数、榜单、成绩作废审计及眼镜会话撤销。分数做规则、身份、幂等与范围校验，不能保证完全防作弊。
 
 管理员和 root 的成绩正常保存并可在后台查看，但不参与总榜或周榜，撤销管理权限也不自动恢复参赛资格。排名与分页均从排除这些身份后的玩家集合计算，历史成绩立即适用；管理员结算仍获得真实个人最佳分，公开名次为空。
+
+分享卡片使用稳定的公开邀请码，好友登录后可点赞，同一好友对同一玩家只计一次，不能给自己点赞。点赞榜、邀请榜与成绩榜独立，均有总榜/本周榜；周榜分别按首次点赞时间、有效邀请资格时间计算，同数并列。管理员和 root 同样不参与这两类榜单。查看、转发卡片或点击分享完成回调均不计数。后台可直接切换三类榜单。
+
+小程序已接入好友/朋友圈分享、卡片预览、登录点赞、加入及三类榜单。好友分享使用 `pages/share/index`，朋友圈单页预览只展示公开卡片，进入完整小程序后再登录点赞。源码和联调说明见 [apps/miniprogram](apps/miniprogram/README.md)，服务端部署不会自动发布小程序。
 
 ## 自动发布与部署
 
@@ -52,5 +56,7 @@ TEST_MYSQL_PORT=13316 TEST_REDIS_URL=redis://127.0.0.1:16386 pnpm test:integrati
 ```
 
 Admin：`node --check apps/admin/public/admin.js` 和 `node --test apps/admin/tests/*.test.mjs`。CI 的数据库凭据仅用于随流水线销毁的测试服务。测试注入微信替身；生产不提供模拟登录接口。
+
+小程序：`node apps/miniprogram/scripts/check.js` 和 `node --test apps/miniprogram/tests/*.test.js`。这些测试覆盖模拟微信环境的分享参数、预览与交互；实际微信好友/朋友圈展示仍需微信开发者工具和真机验收。
 
 集成测试文件串行运行，因为它们共用一个临时数据库，迁移包含全库历史邀请回填；跨文件并行会改变其他测试正在构造的历史样本。各文件中的并发登录、绑定、成绩和单次管理登录消费测试仍真实并行。

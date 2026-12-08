@@ -1,0 +1,62 @@
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { load } = require("./helpers");
+
+test("朋友圈预览的 App 生命周期不读取身份或保存邀请码，进入完整小程序后才保留归因", () => {
+  const remembered = [];
+  let definition, reads = 0;
+  load("app.js", {
+    "./utils/session": { load() { reads++; return null; } },
+    "./utils/invites": {
+      isPreview: options => options.scene === 1154,
+      remember: (code, loggedIn) => remembered.push([code, loggedIn]),
+    },
+  }, { App(value) { definition = value; } });
+  const ref = "a".repeat(32);
+  definition.onLaunch({ scene: 1154, query: { ref } });
+  definition.onShow({ scene: 1154, query: { ref } });
+  assert.equal(reads, 0);
+  assert.equal(remembered.length, 0);
+  definition.onShow({ scene: 1155, query: { ref } });
+  assert.equal(reads, 1);
+  assert.deepEqual(remembered, [[ref, false]]);
+});
+
+test("从朋友圈单页进入完整小程序后使用当前场景而非首次启动场景", () => {
+  let currentScene = 1154;
+  const invites = load("utils/invites.js", { "./config": { SESSION_KEY: "TEST" } }, {
+    wx: {
+      getEnterOptionsSync: () => ({ scene: currentScene }),
+      getLaunchOptionsSync: () => ({ scene: 1154 }),
+    },
+  });
+  assert.equal(invites.isPreview(), true);
+  currentScene = 1155;
+  assert.equal(invites.isPreview(), false);
+  assert.equal(invites.isPreview({ scene: 1154 }), true);
+});
+
+test("分享接口保留公开预览的匿名模式，点赞提交空正文并使用独立社交榜单参数", async () => {
+  const calls = [];
+  const api = load("utils/api.js", {
+    "./config": { GAME_ID: "leqi-manufacturing" },
+    "./request": {
+      get: async (path, options) => { calls.push({ path, options }); },
+      post: async (path, body, options) => { calls.push({ path, body, options }); },
+    },
+  });
+  const ref = "b".repeat(32);
+  await api.shareCard(ref, { auth: "none" });
+  assert.equal(calls[0].path, "/shares/" + ref);
+  assert.equal(calls[0].options.auth, "none");
+  assert.equal(calls[0].options.recoverSession, false);
+  await api.likeShare(ref, { recoverSession: false });
+  assert.equal(calls[1].path, "/shares/" + ref + "/likes");
+  assert.equal(JSON.stringify(calls[1].body), "{}");
+  assert.equal(calls[1].options.recoverSession, false);
+  await api.leaderboard("week", "invites", { auth: "none" });
+  const query = new URL("https://example.test" + calls[2].path).searchParams;
+  assert.equal(query.get("metric"), "invites");
+  assert.equal(query.get("period"), "week");
+  assert.equal(calls[2].options.auth, "none");
+});

@@ -12,6 +12,18 @@ const pageInfo = {
 };
 let currentPage = 'overview';
 let leaderboardPeriod = 'all';
+let leaderboardMetric = 'score';
+const leaderboardMetrics = {
+  score: { label: '成绩榜', column: '最佳成绩', empty: '排行榜暂无成绩。',
+    all: '按玩家历史最佳成绩排序，分数相同的玩家共享名次。',
+    week: '北京时间周一 00:00 至下周一，每位玩家取本周最高分，并列共享名次。' },
+  likes: { label: '点赞榜', column: '点赞人数', empty: '还没有好友点赞。',
+    all: '按累计好友点赞人数排序，每位已登录好友对同一玩家只计一次，不能给自己点赞。',
+    week: '北京时间周一 00:00 至下周一，统计本周新增好友点赞人数；同一好友对同一玩家只计一次，不能给自己点赞。' },
+  invites: { label: '邀请榜', column: '有效邀请人数', empty: '还没有有效邀请。',
+    all: '按累计有效邀请人数排序，受邀新玩家需验证手机号并首次成功绑定眼镜。',
+    week: '北京时间周一 00:00 至下周一，统计本周首次完成手机号验证和眼镜绑定的受邀新玩家人数。' },
+};
 let generation = 0;
 let signedIn = false;
 let noticeTimer;
@@ -289,6 +301,7 @@ async function loadPage(page = currentPage) {
   currentPage = page;
   const epoch = ++generation;
   const requestedPeriod = leaderboardPeriod;
+  const requestedMetric = leaderboardMetric;
   for (const tab of document.querySelectorAll('[data-page]')) {
     if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
   }
@@ -296,32 +309,38 @@ async function loadPage(page = currentPage) {
   if (!content) return;
   const head = node('div', 'page-head'), title = node('div');
   const description = page === 'leaderboard'
-    ? requestedPeriod === 'week' ? '北京时间周一 00:00 至下周一，每位玩家取本周最高分，并列共享名次。' : '按玩家历史最佳成绩排序，分数相同的玩家共享名次。'
+    ? leaderboardMetrics[requestedMetric][requestedPeriod]
     : pageInfo[page][1];
   title.append(node('h2', '', pageInfo[page][0]), node('p', 'muted', description));
   if (page === 'leaderboard') {
+    const metrics = node('div', 'metric-tabs'); metrics.setAttribute('role', 'group'); metrics.setAttribute('aria-label', '排行榜类型');
+    for (const [metric, { label }] of Object.entries(leaderboardMetrics)) {
+      const option = button(label, () => { if (leaderboardMetric !== metric) { leaderboardMetric = metric; loadPage('leaderboard'); } });
+      option.setAttribute('aria-pressed', String(requestedMetric === metric)); metrics.append(option);
+    }
     const periods = node('div', 'period-tabs'); periods.setAttribute('role', 'group'); periods.setAttribute('aria-label', '排行榜周期');
     for (const [period, label] of [['all', '总榜'], ['week', '本周榜']]) {
       const option = button(label, () => { if (leaderboardPeriod !== period) { leaderboardPeriod = period; loadPage('leaderboard'); } });
       option.setAttribute('aria-pressed', String(requestedPeriod === period)); periods.append(option);
     }
-    title.append(periods);
+    title.append(metrics, periods, node('p', 'footnote', '管理员和 root 不参与排名；相同分数或人数共享名次。'));
   }
   const refresh = button('刷新', () => loadPage(page)); refresh.disabled = true;
   head.append(title, refresh);
   const result = node('div'); result.append(node('p', 'empty', '正在加载…')); result.setAttribute('aria-busy', 'true');
   content.replaceChildren(head, result);
   try {
-    const paths = { overview: '/admin/overview', users: '/admin/users?limit=100', runs: '/admin/runs?limit=100', leaderboard: '/leaderboard?gameId=' + GAME_ID + '&period=' + requestedPeriod + '&limit=100' };
+    const paths = { overview: '/admin/overview', users: '/admin/users?limit=100', runs: '/admin/runs?limit=100', leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100' };
     const data = await request(paths[page]);
     if (epoch !== generation || !signedIn) return;
-    result.replaceChildren(renderPage(page, data));
+    if (page === 'leaderboard' && ((data.metric !== undefined && data.metric !== requestedMetric) || (data.period !== undefined && data.period !== requestedPeriod))) throw new Error('服务返回的排行榜类型或周期不匹配，请刷新后重试。');
+    result.replaceChildren(renderPage(page, data, requestedMetric));
   } catch (failure) {
     if (epoch !== generation || !signedIn) return;
     const error = node('div', 'error', failure.message); error.setAttribute('role', 'alert'); result.replaceChildren(error);
   } finally { refresh.disabled = false; result.setAttribute('aria-busy', 'false'); }
 }
-function renderPage(page, data) {
+function renderPage(page, data, metric = 'score') {
   if (page === 'overview') {
     const cards = node('div', 'cards');
     for (const [key, title] of [['users', '玩家总数'], ['verifiedUsers', '已验证手机号'], ['boundDevices', '已绑定账号'], ['submittedRuns', '已提交成绩']]) {
@@ -345,9 +364,10 @@ function renderPage(page, data) {
     row.append(cell(run.id, 'wrap'), cell((run.nickname || '未设置昵称') + ' · ' + run.userId, 'wrap'), cell(run.score, 'num'), status, cell(date(run.createdAt)), action);
     return row;
   }), '还没有已提交的成绩。');
-  return table(['名次', '玩家 ID', '昵称', '最佳成绩'], items(data).map(entry => {
-    const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), cell(entry.nickname || '未设置昵称', 'wrap'), cell(entry.score, 'num')); return row;
-  }), '排行榜暂无成绩。');
+  const board = leaderboardMetrics[metric];
+  return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
+    const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), cell(entry.nickname || '未设置昵称', 'wrap'), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
+  }), board.empty);
 }
 function mutationDialog({ title, description, submitText, reasonRequired, action, successText }) {
   const dialog = node('dialog');

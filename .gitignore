@@ -6,8 +6,6 @@
 artifacts/
 tools/*.dmg
 **/project.private.config.json
-# This repository contains the server and Admin; the mini program has its own chat.
-apps/miniprogram/
 handoff/
 tools/
 design-qa.md

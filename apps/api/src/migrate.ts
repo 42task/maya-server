@@ -37,6 +37,7 @@ export async function migrate(store: MysqlStore) {
     await db.query(await readFile(new URL('../database/005-invite-binding-qualification.sql', import.meta.url), 'utf8'));
     const adminLogin = await readFile(new URL('../database/006-admin-login.sql', import.meta.url), 'utf8');
     for (const statement of adminLogin.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
+    await db.query(await readFile(new URL('../database/007-social-sharing.sql', import.meta.url), 'utf8'));
   } catch (error) {
     failed = true;
     migrationError = error;

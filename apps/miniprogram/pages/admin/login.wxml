@@ -1,0 +1,45 @@
+<view class="admin-login">
+  <text class="eyebrow">码鸭制造</text>
+  <view class="title">确认电脑登录</view>
+  <view class="intro">请核对电脑上的请求，只确认你本人发起的登录。</view>
+
+  <view wx:if="{{error}}" class="message error" role="alert">{{error}}</view>
+  <view wx:if="{{notice}}" class="message">{{notice}}</view>
+
+  <block wx:if="{{challengeValid}}">
+    <block wx:if="{{status === 'confirmed' || status === 'cancelled' || status === 'consumed' || status === 'expired'}}">
+      <button class="secondary-button" bindtap="goHome">返回首页</button>
+    </block>
+    <block wx:elif="{{!user}}">
+      <view class="step-note">使用微信登录，核验管理员身份。</view>
+      <button class="primary action-button" disabled="{{busy}}" loading="{{busy}}" bindtap="login">微信登录</button>
+    </block>
+    <block wx:elif="{{!identityReady}}">
+      <view class="step-note">请重新核验当前微信身份。</view>
+      <button class="primary action-button" disabled="{{busy}}" loading="{{busy}}" bindtap="verifyIdentity">核验微信身份</button>
+    </block>
+    <block wx:elif="{{!user.phoneVerified}}">
+      <view class="step-note">管理员确认需要通过微信验证手机号。</view>
+      <button class="primary action-button" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}" loading="{{busy}}">授权手机号</button>
+    </block>
+    <block wx:elif="{{ready}}">
+      <view class="request-details">
+        <view class="detail-label">请求网站</view>
+        <view class="origin">{{origin}}</view>
+        <view class="detail-label code-label">电脑确认码</view>
+        <view class="confirmation-code">{{confirmationCode}}</view>
+        <view class="small">请与电脑上的六位数字逐一核对。</view>
+        <view class="expires">{{secondsRemaining}} 秒后失效</view>
+      </view>
+      <button class="primary action-button confirm-button" disabled="{{busy || !ready || !secondsRemaining}}" loading="{{busy}}" bindtap="confirmLogin">确认是我登录</button>
+      <button class="secondary-button cancel-button" disabled="{{busy || !ready || !secondsRemaining}}" bindtap="cancelLogin">取消本次登录</button>
+    </block>
+    <block wx:elif="{{!permissionDenied}}">
+      <view class="step-note">手机号已验证。下一步由服务端核验本次管理登录权限。</view>
+      <button class="primary action-button scan-button" disabled="{{busy}}" loading="{{busy}}" bindtap="scan">核验本次登录</button>
+    </block>
+    <button wx:if="{{permissionDenied}}" class="secondary-button" bindtap="goHome">返回首页</button>
+  </block>
+  <button wx:else class="secondary-button" bindtap="goHome">返回首页</button>
+  <view class="footer-note">确认仅作用于电脑上的这一次请求。</view>
+</view>

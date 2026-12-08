@@ -9,6 +9,9 @@ export class ApiError extends Error {
 }
 export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number }
 export interface InviteStats { inviteCode: string; invitedCount: number }
+export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean }
+export type SocialMetric = 'likes' | 'invites';
+export interface SocialRank { rank: number; userId: string; nickname: string; count: number }
 export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; maxCombo: number; perfects: number; durationMs: number }
@@ -48,6 +51,9 @@ export interface Store {
   ping(): Promise<void>;
   login(appId: string, openid: string, inviteCode?: string): Promise<User>;
   invites(userId: string): Promise<InviteStats>;
+  shareCard(shareCode: string, viewerId: string | null): Promise<ShareCard | null>;
+  likeShare(shareCode: string, userId: string): Promise<ShareCard>;
+  socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period?: Period): Promise<{ items: SocialRank[]; me: SocialRank | null }>;
   user(id: string): Promise<User | null>;
   updatePhone(id: string, phone: string): Promise<User>;
   updateNickname(id: string, nickname: string): Promise<User>;

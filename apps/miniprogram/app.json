@@ -1,0 +1,13 @@
+{
+  "pages": ["pages/index/index", "pages/share/index", "pages/admin/login"],
+  "window": {
+    "navigationBarTitleText": "码鸭制造",
+    "navigationBarBackgroundColor": "#f7f5ef",
+    "navigationBarTextStyle": "black",
+    "backgroundColor": "#f7f5ef",
+    "enablePullDownRefresh": true
+  },
+  "style": "v2",
+  "lazyCodeLoading": "requiredComponents",
+  "sitemapLocation": "sitemap.json"
+}

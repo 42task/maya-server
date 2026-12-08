@@ -64,6 +64,10 @@ jobs:
         run: |
           node --check apps/admin/public/admin.js
           node --test apps/admin/tests/*.test.mjs
+      - name: Verify WeChat mini program
+        run: |
+          node apps/miniprogram/scripts/check.js
+          node --test apps/miniprogram/tests/*.test.js
 
   images:
     needs: verify

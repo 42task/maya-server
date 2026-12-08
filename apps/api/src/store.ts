@@ -1,6 +1,6 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type Rank, type Run, type Session, type SessionToken, type Store, type User } from './domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User } from './domain.ts';
 
 type Row = RowDataPacket & Record<string, any>;
 const iso = (value: string) => new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toISOString();
@@ -8,6 +8,7 @@ const userRow = (r: Row): User => ({ id: String(r.id), nickname: r.nickname, pho
 const runRow = (r: Row): Run => ({ id: r.id, userId: String(r.user_id), sessionHash: r.session_hash, gameId: r.game_id, status: r.status,
   score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms), createdAt: iso(r.created_at), ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), nickname: r.nickname });
 const rankRow = (r: Row): Rank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, score: Number(r.score) });
+const socialRankRow = (r: Row): SocialRank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, count: Number(r.count) });
 const rokidConflict = () => new ApiError(409, 'ROKID_ALREADY_BOUND', '这个微信或乐奇账号已绑定，请先解除原绑定');
 const rokidNotBound = () => new ApiError(404, 'ROKID_NOT_BOUND', '当前账号尚未建立乐奇绑定');
 
@@ -55,6 +56,27 @@ export class MysqlStore implements Store {
     if (!code) throw new Error('Unable to allocate invite code');
     const count = (await this.rows('SELECT COUNT(*) AS invited_count FROM game_referral WHERE inviter_id=? AND qualified_at IS NOT NULL', [userId]))[0];
     return { inviteCode: code, invitedCount: Number(count.invited_count) };
+  }
+  async shareCard(shareCode: string, viewerId: string | null): Promise<ShareCard | null> {
+    if (!/^[a-f0-9]{32}$/.test(shareCode)) return null;
+    const row = (await this.rows(`SELECT c.code,u.id,u.nickname,
+      (SELECT COUNT(*) FROM game_share_like l WHERE l.owner_id=u.id) AS like_count,
+      (SELECT COUNT(*) FROM game_referral r WHERE r.inviter_id=u.id AND r.qualified_at IS NOT NULL) AS invited_count,
+      EXISTS (SELECT 1 FROM game_share_like l WHERE l.owner_id=u.id AND l.liker_id=?) AS liked_by_me
+      FROM game_invite_code c JOIN game_user u ON u.id=c.user_id WHERE c.code=?
+        AND (? IS NULL OR EXISTS (SELECT 1 FROM game_user viewer WHERE viewer.id=? AND viewer.appid=u.appid))`,
+    [viewerId, shareCode, viewerId, viewerId]))[0];
+    return row ? { shareCode: row.code, userId: String(row.id), nickname: row.nickname,
+      likeCount: Number(row.like_count), invitedCount: Number(row.invited_count), likedByMe: !!Number(row.liked_by_me) } : null;
+  }
+  async likeShare(shareCode: string, userId: string): Promise<ShareCard> {
+    const card = await this.shareCard(shareCode, userId);
+    if (!card) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
+    if (card.userId === userId) throw new ApiError(422, 'SELF_LIKE', '不能给自己的分享卡片点赞');
+    // The pair is the durable idempotency key. Repeated/concurrent clicks keep
+    // the first timestamp, so a later repeat cannot move a like into this week.
+    await this.pool.execute('INSERT INTO game_share_like(owner_id,liker_id,created_at) VALUES (?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE owner_id=owner_id', [card.userId, userId]);
+    return (await this.shareCard(shareCode, userId))!;
   }
   async user(id: string) { const rows = await this.rows('SELECT * FROM game_user WHERE id=?', [id]); return rows[0] ? userRow(rows[0]) : null; }
   async updatePhone(id: string, phone: string) { await this.pool.execute('UPDATE game_user SET phone=?,phone_verified_at=UTC_TIMESTAMP(3) WHERE id=?', [phone, id]); return (await this.user(id))!; }
@@ -182,6 +204,24 @@ export class MysqlStore implements Store {
     const rows = await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id ORDER BY r.score DESC,r.user_id ASC LIMIT ' + limit, params);
     const own = userId ? (await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId]))[0] : null;
     return { items: rows.map(rankRow), me: own ? rankRow(own) : null };
+  }
+  async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: Period = 'all') {
+    const window = weekWindow();
+    const params: any[] = period === 'week' ? [window.start.slice(0, 23).replace('T', ' '), window.end.slice(0, 23).replace('T', ' ')] : [];
+    const owner = metric === 'likes' ? 'owner_id' : 'inviter_id';
+    const table = metric === 'likes' ? 'game_share_like' : 'game_referral';
+    const timestamp = metric === 'likes' ? 'created_at' : 'qualified_at';
+    const source = `SELECT ${owner} AS user_id,COUNT(*) AS count FROM ${table} WHERE ${timestamp} IS NOT NULL` +
+      (period === 'week' ? ` AND ${timestamp}>=? AND ${timestamp}<?` : '') + ` GROUP BY ${owner}`;
+    // The same permanent staff exclusion applies to all public competition.
+    // Zero-count users have no entry; ties share a competition rank.
+    const ranked = 'WITH counts AS (' + source + '), eligible AS (' +
+      'SELECT c.* FROM counts c JOIN game_user u ON u.id=c.user_id ' +
+      'WHERE NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.user_id=c.user_id AND a.appid=u.appid)' +
+      '), ranked AS (SELECT RANK() OVER (ORDER BY count DESC) AS `rank`,user_id,count FROM eligible) ';
+    const rows = await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id ORDER BY r.count DESC,r.user_id ASC LIMIT ' + limit, params);
+    const own = userId ? (await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId]))[0] : null;
+    return { items: rows.map(socialRankRow), me: own ? socialRankRow(own) : null };
   }
   async overview() {
     const r = (await this.rows(`SELECT

@@ -22,6 +22,10 @@ function validId(value: unknown, numeric = false): string {
   if (typeof value !== 'string' || !(numeric ? /^[1-9]\d{0,18}$/ : /^[a-f0-9]{32}$/).test(value)) throw new ApiError(404, 'NOT_FOUND', '记录不存在');
   return value;
 }
+function shareCode(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{32}$/.test(value)) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
+  return value;
+}
 
 export function createApp(o: AppOptions) {
   const origin = new URL(o.publicOrigin);
@@ -96,6 +100,25 @@ export function createApp(o: AppOptions) {
     const user = await o.store.login(o.appId, identity.openid, inviteCode); return { ...(await issue('mini', user.id, 30)), user: publicUser(user) };
   });
   route('get', '/invites', async req => o.store.invites((await account(req, ['mini'])).user.id));
+  route('get', '/shares/me', async req => {
+    const { user } = await account(req, ['mini']);
+    const { inviteCode } = await o.store.invites(user.id);
+    const card = await o.store.shareCard(inviteCode, user.id);
+    if (!card) throw new Error('Unable to load own share card');
+    return card;
+  });
+  route('get', '/shares/:shareCode', async req => {
+    const viewerId = req.headers.authorization ? (await account(req, ['mini'])).user.id : null;
+    const card = await o.store.shareCard(shareCode(req.params.shareCode), viewerId);
+    if (!card) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
+    return card;
+  });
+  route('post', '/shares/:shareCode/likes', async req => {
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('share-like:' + user.id, 30, 60);
+    await ipLimit(req, 'share-like', 120);
+    return o.store.likeShare(shareCode(req.params.shareCode), user.id);
+  });
   route('get', '/me', async req => {
     const { user, session } = await account(req);
     return { user: publicUser(user), rokidBound: session.kind === 'mini' ? await o.store.hasRokidBinding(user.id) : !!session.rokidBindingId };
@@ -160,8 +183,12 @@ export function createApp(o: AppOptions) {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const period = req.query.period ?? 'all';
     if (period !== 'all' && period !== 'week') throw new ApiError(422, 'INVALID_PERIOD', '请选择总榜或本周榜');
+    const metric = req.query.metric ?? 'score';
+    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜、点赞榜或邀请榜');
     const userId = req.headers.authorization ? (await account(req)).user.id : null;
-    return { ...(await o.store.leaderboard(userId, limitParam(req.query.limit, 50, 100), period)), period };
+    const limit = limitParam(req.query.limit, 50, 100);
+    const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period) : await o.store.socialLeaderboard(userId, limit, metric, period);
+    return { ...board, metric, period };
   });
   route('post', '/admin/login', async (req, res) => {
     if (o.adminLogin) throw new ApiError(404, 'NOT_FOUND', '请使用微信小程序扫码登录');

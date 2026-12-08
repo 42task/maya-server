@@ -1,6 +1,6 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, type Binding, type Metrics, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 
 export class MemoryStore implements Store {
@@ -9,6 +9,7 @@ export class MemoryStore implements Store {
   accountApps = new Map<string, string>();
   inviteCodes = new Map<string, string>();
   referrals = new Map<string, { inviterId: string; qualifiedAt: string | null }>();
+  shareLikes = new Map<string, { ownerId: string; likerId: string; createdAt: string }>();
   sessions = new Map<string, Session>();
   rokidBindings = new Map<string, { id: string; accountHash: string }>();
   attempts = new Map<string, Run>();
@@ -31,6 +32,39 @@ export class MemoryStore implements Store {
   async invites(userId: string) {
     if (!this.inviteCodes.has(userId)) this.inviteCodes.set(userId, randomBytes(16).toString('hex'));
     return { inviteCode: this.inviteCodes.get(userId)!, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === userId && referral.qualifiedAt).length };
+  }
+  async shareCard(shareCode: string, viewerId: string | null) {
+    const ownerId = [...this.inviteCodes].find(([, code]) => code === shareCode)?.[0];
+    const owner = ownerId ? this.accounts.get(ownerId) : null;
+    if (!owner || (viewerId && this.accountApps.get(viewerId) !== this.accountApps.get(owner.id))) return null;
+    return { shareCode, userId: owner.id, nickname: owner.nickname,
+      likeCount: [...this.shareLikes.values()].filter(like => like.ownerId === owner.id).length,
+      invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === owner.id && referral.qualifiedAt).length,
+      likedByMe: viewerId ? this.shareLikes.has(owner.id + ':' + viewerId) : false };
+  }
+  async likeShare(shareCode: string, userId: string) {
+    const card = await this.shareCard(shareCode, userId);
+    if (!card) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
+    if (card.userId === userId) throw new ApiError(422, 'SELF_LIKE', '不能给自己点赞');
+    const key = card.userId + ':' + userId;
+    if (!this.shareLikes.has(key)) this.shareLikes.set(key, { ownerId: card.userId, likerId: userId, createdAt: new Date().toISOString() });
+    return (await this.shareCard(shareCode, userId))!;
+  }
+  async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: 'all' | 'week' = 'all') {
+    const window = weekWindow(), start = Date.parse(window.start), end = Date.parse(window.end);
+    const counts = new Map<string, number>();
+    const events = metric === 'likes'
+      ? [...this.shareLikes.values()].map(like => ({ ownerId: like.ownerId, at: like.createdAt }))
+      : [...this.referrals.values()].filter(referral => referral.qualifiedAt).map(referral => ({ ownerId: referral.inviterId, at: referral.qualifiedAt! }));
+    for (const event of events) {
+      if ([...this.adminAuthorities.values()].some(authority => authority.userId === event.ownerId && authority.appId === this.accountApps.get(event.ownerId))) continue;
+      const at = Date.parse(event.at);
+      if (period === 'all' || (at >= start && at < end)) counts.set(event.ownerId, (counts.get(event.ownerId) ?? 0) + 1);
+    }
+    const sorted = [...counts].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
+    const ranked: SocialRank[] = sorted.map(([id, count]) => ({ rank: sorted.filter(([, value]) => value > count).length + 1,
+      userId: id, nickname: this.accounts.get(id)!.nickname, count }));
+    return { items: ranked.slice(0, limit), me: ranked.find(row => row.userId === userId) ?? null };
   }
   async user(id: string) { return this.accounts.get(id) ?? null; }
   async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
