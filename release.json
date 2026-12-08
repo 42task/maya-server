@@ -3,12 +3,12 @@
   "source": {
     "repository": "42task/maya-server",
     "branch": "publish",
-    "commit": "072fa9f209d003edea6e1bd52b99ea81e88653c9"
+    "commit": "3bccaeb0a2a446d52e76a7563248145365300cda"
   },
   "images": {
-    "api": "hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:32079c9bf2d2f062f9dc4b4ca73f1cf2376b8ef94ab8a3fb6f77eee69b68f302",
-    "admin": "hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:e910f898eb6827824a21661baa157001552d6ff1b6bc5029e0e7a80807021665"
+    "api": "hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:af5f3be5612b16f12dfe4af1bf07a3b179416cf106b5172bdcfed741db541ffe",
+    "admin": "hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:3b14cdb482fe17aec15c3dbab65450a2a1c503a6111e027244759a97e79f7ca4"
   },
-  "publishedAt": "2026-12-08T06:05:59.752Z",
-  "runUrl": "https://github.com/42task/maya-server/actions/runs/47999102218"
+  "publishedAt": "2026-12-08T06:12:34.196Z",
+  "runUrl": "https://github.com/42task/maya-server/actions/runs/47999686312"
 }
