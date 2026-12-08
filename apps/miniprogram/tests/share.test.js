@@ -148,11 +148,44 @@ test("a failed like preserves counts and can be retried without an optimistic in
   await p.onLike(); assert.equal(p.data.card.likeCount, 4); assert.equal(p.data.card.likedByMe, true);
 });
 
-test("SESSION_RECOVERED retries the idempotent like once with recovery disabled", async () => {
+test("SESSION_RECOVERED preserves counts and requires a second explicit click before another like POST", async () => {
   const options = [];
   const { p } = fixture({ api: { async likeShare(ref, opts) { options.push(opts); if (options.length === 1) throw Object.assign(new Error("login recovered"), { code: "SESSION_RECOVERED" }); return card({ likedByMe: true, likeCount: 4 }); } } });
   await p.onLoad({ ref: REF }); await p.onLike();
-  assert.equal(options.length, 2); assert.equal(options[1].recoverSession, false); assert.equal(p.data.card.likedByMe, true);
+  assert.equal(options.length, 1); assert.equal(p.data.card.likeCount, 3); assert.equal(p.data.card.likedByMe, false);
+  assert.equal(p.data.error, "登录已恢复，请再次点击点赞"); assert.equal(p.data.busy, false);
+  await p.onLike();
+  assert.equal(options.length, 2); assert.equal(p.data.card.likeCount, 4); assert.equal(p.data.card.likedByMe, true);
+  assert.equal(p.data.error, "");
+});
+
+test("a later explicit click rechecks the recovered identity and never posts a self-like", async () => {
+  for (const recoveredUser of ["another-friend", "owner"]) {
+    let current = identity(), posts = 0;
+    const loginUsers = [], postUsers = [];
+    const { p } = fixture({
+      session: { load: () => current, login: async () => { loginUsers.push(current.user.id); return current; } },
+      api: { async likeShare() {
+        posts++; postUsers.push(current.user.id);
+        if (posts === 1) {
+          current = identity(recoveredUser);
+          throw Object.assign(new Error("login recovered"), { code: "SESSION_RECOVERED" });
+        }
+        return card({ likedByMe: true, likeCount: 4 });
+      } },
+    });
+    await p.onLoad({ ref: REF }); await p.onLike();
+    assert.deepEqual(postUsers, ["friend"]); assert.equal(p.data.card.likeCount, 3);
+    assert.equal(p.data.card.likedByMe, false); assert.equal(p.data.error, "登录已恢复，请再次点击点赞");
+    await p.onLike();
+    assert.deepEqual(loginUsers, ["friend", recoveredUser]);
+    if (recoveredUser === "owner") {
+      assert.deepEqual(postUsers, ["friend"]); assert.equal(p.data.owner, true);
+      assert.match(p.data.notice, /不能给自己点赞/); assert.equal(p.data.card.likeCount, 3);
+    } else {
+      assert.deepEqual(postUsers, ["friend", recoveredUser]); assert.equal(p.data.card.likedByMe, true);
+    }
+  }
 });
 
 test("discovering one's own identity after explicit login prevents a self-like", async () => {

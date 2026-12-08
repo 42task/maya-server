@@ -1,0 +1,49 @@
+<view class="personal-page">
+  <view class="personal-heading">冲分战绩</view>
+  <view class="personal-description">仅你可见，按每局得分排名。</view>
+
+  <block wx:if="{{status === 'loggedOut'}}">
+    <view class="personal-status">
+      <text>{{error || '登录微信后，查看这个账号的战绩。'}}</text>
+      <button class="primary personal-action" bindtap="onLogin">微信登录</button>
+    </view>
+  </block>
+  <block wx:else>
+    <view class="personal-controls">
+      <view class="personal-tabs" aria-label="统计时段">
+        <button class="personal-tab {{period === 'all' ? 'is-selected' : ''}}" aria-pressed="{{period === 'all'}}" data-period="all" bindtap="onSelectPeriod">全部</button>
+        <button class="personal-tab {{period === 'week' ? 'is-selected' : ''}}" aria-pressed="{{period === 'week'}}" data-period="week" bindtap="onSelectPeriod">本周</button>
+      </view>
+      <button class="personal-refresh" disabled="{{status === 'loading'}}" bindtap="onRefresh">刷新</button>
+    </view>
+    <view wx:if="{{status === 'loading'}}" class="personal-status" aria-live="polite">正在加载战绩…</view>
+    <view wx:elif="{{status === 'error'}}" class="personal-status" aria-live="polite">
+      <text>{{error}}</text>
+      <button class="primary personal-action" bindtap="onRefresh">重试</button>
+    </view>
+    <view wx:elif="{{!items.length}}" class="personal-status personal-empty">
+      <text>{{period === 'week' ? '本周还没有战绩' : '还没有战绩'}}</text>
+      <text class="personal-note">戴上已绑定的眼镜，完成一局联网冲分。</text>
+    </view>
+    <block wx:else>
+      <view class="personal-list" aria-label="个人战绩榜">
+        <view wx:for="{{items}}" wx:key="runId" class="personal-run">
+          <view class="personal-rank" aria-label="第 {{item.rank}} 名">{{item.rank}}</view>
+          <view class="personal-run-body">
+            <view class="personal-run-top">
+              <text class="personal-score">{{item.score}}<text class="personal-unit"> 分</text></text>
+              <text class="personal-date">{{item.finishedLabel}}</text>
+            </view>
+            <view class="personal-stats">
+              <text>通过 {{item.cleared}}/{{item.attempted}}</text>
+              <text>连胜 {{item.maxCombo}}</text>
+              <text>精准 {{item.perfects}}</text>
+              <text>{{item.durationLabel}}</text>
+            </view>
+          </view>
+        </view>
+      </view>
+      <view class="personal-note personal-footnote">{{items.length === limit ? '显示前 ' + limit + ' 局 · ' : ''}}时间为北京时间</view>
+    </block>
+  </block>
+</view>

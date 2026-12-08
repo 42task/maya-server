@@ -1,0 +1,26 @@
+.personal-page { box-sizing: border-box; min-height: 100vh; padding: 32px 24px 24px; }
+.personal-heading { font-size: 34px; line-height: 44px; font-weight: 700; }
+.personal-description { margin-top: 4px; color: #647d69; line-height: 24px; }
+.personal-controls { display: flex; align-items: flex-start; justify-content: space-between; margin-top: 28px; border-bottom: 1px solid #aebaa7; }
+.personal-tabs { display: flex; gap: 24px; }
+.personal-tab { padding: 0 2px 6px; border-bottom: 2px solid transparent; border-radius: 0; color: #647d69; background: transparent; font-size: 18px; font-weight: 600; line-height: 34px; }
+.personal-tab.is-selected { color: #173f31; border-bottom-color: #173f31; }
+.personal-refresh { min-height: 40px; padding: 0 4px; color: #44634d; background: transparent; font-size: 14px; line-height: 40px; }
+.personal-status { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 144px; gap: 14px; padding: 12px 0; color: #44634d; text-align: center; line-height: 23px; }
+.personal-action { min-height: 40px; padding: 0 18px; border-radius: 6px; font-size: 15px; line-height: 40px; }
+.personal-empty { gap: 6px; }
+.personal-run { display: flex; align-items: baseline; gap: 10px; padding: 13px 0 14px; border-bottom: 1px solid #aebaa7; }
+.personal-rank { width: 26px; flex-shrink: 0; color: #647d69; font-size: 16px; font-variant-numeric: tabular-nums; }
+.personal-run-body { flex: 1; min-width: 0; }
+.personal-run-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 0 8px; }
+.personal-score { font-size: 25px; line-height: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.personal-unit { font-size: 13px; font-weight: 400; }
+.personal-date, .personal-note { color: #647d69; font-size: 13px; line-height: 21px; }
+.personal-date { white-space: nowrap; }
+.personal-stats { display: flex; flex-wrap: wrap; gap: 1px 9px; margin-top: 2px; color: #44634d; font-size: 13px; line-height: 21px; }
+.personal-stats text { white-space: nowrap; }
+.personal-footnote { margin-top: 14px; }
+
+@media (max-width: 359px) {
+  .personal-page { padding-left: 16px; padding-right: 16px; }
+}

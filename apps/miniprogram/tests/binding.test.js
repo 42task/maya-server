@@ -34,6 +34,97 @@ function pageFixture(api, image, globals) {
   }, globals);
 }
 
+function pollFixture(api, options = {}) {
+  let time = 0;
+  let interval;
+  let modal;
+  const removed = [];
+  const p = pageFixture({ binding: async () => ({}), ...api }, {
+    create: async () => ({ path: "/qr.png", expiresAt: time + (options.validFor ?? 60000) }),
+    remove: path => removed.push(path),
+  }, {
+    Date: { now: () => time },
+    setInterval(fn) { interval = fn; return fn; },
+    clearInterval(id) { if (id === interval) interval = undefined; },
+    wx: { showShareMenu() {}, showModal(value) { modal = value; } },
+  });
+  p.syncIdentity();
+  return {
+    p, removed, modal: () => modal, hasInterval: () => Boolean(interval),
+    async startBinding() {
+      await p.createBinding();
+      await new Promise(resolve => setImmediate(resolve));
+    },
+    async tick(at) {
+      time = at;
+      await interval?.();
+    },
+  };
+}
+
+const bindingStatus = rokidBound => ({ user: { id: "u1", nickname: "甲", phoneVerified: true }, rokidBound });
+
+test("binding refreshes automatically, allows explicit unlink, and can display a new QR", async () => {
+  let bound = false, checks = 0, created = 0, unlinks = 0;
+  const { p, tick, startBinding, removed, modal, hasInterval } = pollFixture({
+    binding: async () => { created++; return {}; },
+    me: async () => { checks++; return bindingStatus(bound); },
+    unlinkRokid: async () => { unlinks++; bound = false; },
+  });
+  await startBinding();
+  assert.equal(p.data.qrPath, "/qr.png");
+  assert.equal(checks, 1);
+  bound = true;
+  await tick(2000);
+  assert.equal(checks, 2);
+  assert.equal(p.data.rokidBound, true);
+  assert.equal(p.data.notice, "眼镜绑定成功");
+  assert.equal(p.data.qrPath, "");
+  assert.deepEqual(removed, ["/qr.png"]);
+  assert.equal(hasInterval(), false);
+
+  p.confirmUnlinkRokid();
+  assert.equal(unlinks, 0);
+  await modal().success({ confirm: true });
+  assert.equal(unlinks, 1);
+  assert.equal(p.data.rokidBound, false);
+  await startBinding();
+  assert.equal(created, 2);
+  assert.equal(p.data.qrPath, "/qr.png");
+  p.onHide();
+});
+
+test("binding poll never overlaps and ignores a late confirmation after a page hide", async () => {
+  let resolve;
+  let checks = 0;
+  const { p, tick, startBinding, hasInterval } = pollFixture({
+    me() { checks++; return new Promise(done => { resolve = done; }); },
+  });
+  await startBinding();
+  await tick(2000);
+  assert.equal(checks, 1);
+  p.onHide();
+  resolve(bindingStatus(true));
+  await new Promise(done => setImmediate(done));
+  assert.equal(hasInterval(), false);
+  assert.equal(p.data.rokidBound, false);
+  assert.equal(p.data.qrPath, "");
+});
+
+test("an already-claimed QR can become bound just after the on-screen code expires", async () => {
+  let bound = false;
+  const { p, tick, startBinding, removed, hasInterval } = pollFixture({ me: async () => bindingStatus(bound) }, { validFor: 900 });
+  await startBinding();
+  await tick(1000);
+  assert.equal(p.data.qrExpired, true);
+  assert.deepEqual(removed, ["/qr.png"]);
+  bound = true;
+  await tick(2000);
+  assert.equal(p.data.rokidBound, true);
+  assert.equal(p.data.qrExpired, false);
+  assert.equal(hasInterval(), false);
+});
+
 test("a hidden page does not create a QR file from an in-flight response", async () => {
   let resolveBinding, creates = 0;
   const p = pageFixture({ binding: () => new Promise(resolve => { resolveBinding = resolve; }) }, {

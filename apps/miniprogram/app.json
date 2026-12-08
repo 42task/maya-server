@@ -1,5 +1,5 @@
 {
-  "pages": ["pages/index/index", "pages/share/index", "pages/admin/login"],
+  "pages": ["pages/index/index", "pages/share/index", "pages/admin/login", "pages/personal/index"],
   "window": {
     "navigationBarTitleText": "码鸭制造",
     "navigationBarBackgroundColor": "#f7f5ef",

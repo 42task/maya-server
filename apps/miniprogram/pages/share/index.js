@@ -108,18 +108,16 @@ Page({
       const identity = await session.login(false);
       if (!this.isCurrent(revision)) return;
       if (identity.user.id === this.data.card.userId) { this.update({ owner: true, notice: "这是你的分享卡片，不能给自己点赞。" }); return; }
-      let card;
-      try { card = await api.likeShare(this._ref); }
-      catch (error) {
-        if (error.code !== "SESSION_RECOVERED" || !this.isCurrent(revision)) throw error;
-        // The server deduplicates this write. Retry once after request.js refreshed login.
-        card = await api.likeShare(this._ref, { recoverSession: false });
-      }
+      const card = await api.likeShare(this._ref);
       if (!this.isCurrent(revision)) return;
       this.applyCard(card);
       this.update({ notice: "已点赞，感谢你的支持！" });
     } catch (error) {
       if (!this.isCurrent(revision)) return;
+      if (error.code === "SESSION_RECOVERED") {
+        this.update({ error: "登录已恢复，请再次点击点赞" });
+        return;
+      }
       if (error.code === "SELF_LIKE") this.update({ owner: true });
       this.update({ error: errorMessage(error) });
     } finally { if (this.isCurrent(revision)) this.update({ busy: false }); }

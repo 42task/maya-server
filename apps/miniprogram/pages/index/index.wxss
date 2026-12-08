@@ -32,6 +32,7 @@
 .board-tabs { display: flex; gap: 32px; }
 .board-tab { padding: 0 2px 10px; color: #647d69; font-size: 20px; font-weight: 600; line-height: 28px; background: transparent; border-radius: 0; border-bottom: 2px solid transparent; }
 .board-tab-active { color: #173f31; border-bottom-color: #173f31; }
+.board-personal { margin-left: auto; padding-left: 12px; color: #173f31; }
 .board-refresh { margin-left: auto; }
 .week-note { margin: 16px 6px 0; }
 .rank-list { margin-top: 8px; }

@@ -2,6 +2,8 @@ const api = require("../../utils/api");
 const session = require("../../utils/session");
 const bindingImage = require("../../utils/binding-image");
 const invites = require("../../utils/invites");
+const bindingPollIntervalMs = 2000;
+const bindingPollGraceMs = 6000;
 
 Page({
   data: {
@@ -42,6 +44,7 @@ Page({
     this._active = false;
     this._destroyed = false;
     this._image = null;
+    this._bindingWatch = null;
     this._inviteRevision = 0;
     this._receivedRevision = 0;
     const singlePage = typeof invites.isPreview === "function" && invites.isPreview();
@@ -94,7 +97,11 @@ Page({
     if (this.data.singlePage) return;
     const identity = session.load();
     const user = identity ? identity.user : null;
-    if (user?.id !== this.data.user?.id) this.setData({ rokidBound: false });
+    if (user?.id !== this.data.user?.id) {
+      this._revision++;
+      this.clearBinding(false);
+      this.setData({ rokidBound: false });
+    }
     this.setData({ user });
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
     if (!this.data.nicknameDirty) this.setData({ nickname: user ? user.nickname || "" : "" });
@@ -112,19 +119,26 @@ Page({
     }
     await Promise.all([this.loadLeaderboard(), this.loadInvites(), this.loadReceivedShare()]);
   },
-  async refreshIdentity() {
+  async refreshIdentity(bindingWatch = null) {
     if (this.data.singlePage) return;
     const userId = session.load()?.user.id;
     if (!userId) return;
-    const revision = ++this._identityRevision;
+    const revision = bindingWatch ? this._identityRevision : ++this._identityRevision;
     const result = await api.me();
-    if (revision !== this._identityRevision || session.load()?.user.id !== userId || result.user?.id !== userId) return;
-    session.updateUser(result.user);
+    if (revision !== this._identityRevision || session.load()?.user.id !== userId || result.user?.id !== userId ||
+        (bindingWatch && this._bindingWatch !== bindingWatch)) return;
+    const rokidBound = result.rokidBound === true;
+    if (bindingWatch && !rokidBound) return;
+    if (!bindingWatch) session.updateUser(result.user);
     if (this._active) {
-      this.syncIdentity();
-      const rokidBound = result.rokidBound === true;
-      if (rokidBound && this._image) this.clearBinding(false);
-      this.setData({ rokidBound });
+      if (!bindingWatch) this.syncIdentity();
+      if (rokidBound && this._bindingWatch) {
+        this._identityRevision++;
+        this.clearBinding(false);
+        this.setData({ rokidBound: true, notice: "眼镜绑定成功" });
+      } else {
+        this.setData({ rokidBound });
+      }
     }
   },
   async onPullDownRefresh() {
@@ -196,6 +210,10 @@ Page({
   clearBinding(expired) {
     clearInterval(this._timer);
     this._timer = null;
+    this._bindingWatch = null;
+    this.clearBindingImage(expired);
+  },
+  clearBindingImage(expired) {
     const previous = this._image;
     this._image = null;
     if (previous) bindingImage.remove(previous.path);
@@ -204,26 +222,42 @@ Page({
   updateCountdown() {
     if (!this._image) return;
     const seconds = Math.max(0, Math.ceil((this._image.expiresAt - Date.now()) / 1000));
-    if (!seconds) this.clearBinding(true);
+    if (!seconds) this.clearBindingImage(true);
     else this.setData({ qrSeconds: seconds });
+  },
+  async pollBindingStatus() {
+    const watch = this._bindingWatch;
+    if (!watch || !this._active) return;
+    if (session.load()?.user.id !== watch.userId) { this.syncIdentity(); return; }
+    this.updateCountdown();
+    const time = Date.now();
+    if (time >= watch.expiresAt + bindingPollGraceMs) { this.clearBinding(true); return; }
+    if (watch.inFlight || time < watch.nextCheckAt) return;
+    watch.inFlight = true;
+    watch.nextCheckAt = time + bindingPollIntervalMs;
+    try { await this.refreshIdentity(watch); }
+    catch { /* Retry while this binding attempt is still current. */ }
+    finally { watch.inFlight = false; }
   },
   createBinding() {
     if (!this.data.user?.phoneVerified || this.data.rokidBound) return;
     return this.action(async () => {
+      const userId = this.data.user.id;
       const revision = ++this._revision;
       this.clearBinding(false);
       const binding = await api.binding();
-      if (!this._active || revision !== this._revision) return;
+      if (!this._active || revision !== this._revision || session.load()?.user.id !== userId) return;
       // Only the image path enters page data; never expose or persist pairing tickets.
       const image = await bindingImage.create(binding);
-      if (!this._active || revision !== this._revision) {
+      if (!this._active || revision !== this._revision || session.load()?.user.id !== userId) {
         bindingImage.remove(image.path);
         return;
       }
       this._image = image;
+      this._bindingWatch = { expiresAt: image.expiresAt, userId, inFlight: false, nextCheckAt: 0 };
       this.setData({ qrPath: image.path, qrExpired: false });
-      this.updateCountdown();
-      if (this._image) this._timer = setInterval(() => this.updateCountdown(), 1000);
+      this._timer = setInterval(() => this.pollBindingStatus(), 1000);
+      this.pollBindingStatus();
     });
   },
   confirmUnlinkRokid() {
