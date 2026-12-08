@@ -19,6 +19,7 @@ function fixture(options) {
   load("pages/share/index.js", {
     "../../utils/api": api,
     "../../utils/session": session,
+    "../../utils/profile": require("../utils/profile"),
     "../../utils/invites": { valid: value => typeof value === "string" && /^[a-f0-9]{32}$/i.test(value), remember: (ref, existing) => { calls.remember.push({ ref, existing }); } },
   }, {
     Page(value) { definition = value; },
@@ -67,6 +68,14 @@ test("viewing a received card remembers attribution but never logs in or counts 
   assert.equal(calls.cards[0].options.recoverSession, false);
   assert.equal(calls.logins.length, 0); assert.equal(calls.likes.length, 0);
   assert.deepEqual(calls.remember, [{ ref: REF, existing: false }]);
+});
+
+test("a share card displays only the public avatar and falls back when an old avatar URL stops loading", async () => {
+  const avatar = "https://g.4mr.cn/api/v1/avatars/" + "a".repeat(64) + ".webp";
+  const { p } = fixture({ api: { shareCard: async () => card({ avatarUrl: avatar }) } });
+  await p.onLoad({ ref: REF }); assert.equal(p.data.card.avatarSrc, avatar);
+  p.avatarLoadError({ currentTarget: { dataset: { src: avatar } } });
+  assert.equal(p.data.card.avatarSrc, "/assets/maya-programmer.png");
 });
 
 test("timeline single-page preview uses no session, storage, login, or navigation, including direct button calls", async () => {

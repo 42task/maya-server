@@ -21,6 +21,12 @@
 .nickname-row { margin-top: 20px; border-bottom: 1px solid #b0bca9; }
 .nickname-input { min-width: 0; flex: 1; height: 42px; font-size: 15px; }
 .nickname-save { flex-shrink: 0; padding: 0 4px; color: #173f31; }
+.profile-identity, .received-owner { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.avatar-picker { flex-shrink: 0; width: 40px !important; height: 40px; margin: 0 !important; padding: 0; border-radius: 50%; background: transparent; line-height: 40px; }
+.profile-avatar { display: block; width: 40px; height: 40px; border-radius: 50%; }
+.profile-help { margin-top: 8px; }
+.profile-links { display: flex; gap: 24px; }
+.rank-avatar { flex-shrink: 0; width: 28px; height: 28px; border-radius: 50%; }
 .phone-gate { margin-top: 18px; }
 .binding-instruction { margin-top: 24px; }
 .qr-area { text-align: center; margin-bottom: 20px; }

@@ -14,7 +14,7 @@
   <view wx:if="{{receivedShareCode}}" class="received-share">
     <view wx:if="{{receivedCardLoading}}" class="small muted">正在打开朋友的分享卡片…</view>
     <block wx:elif="{{receivedCard}}">
-      <view class="player-name">{{receivedCard.nickname || '玩家'}}的分享卡片</view>
+      <view class="received-owner"><image class="rank-avatar" src="{{receivedCard.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="received" data-src="{{receivedCard.avatarSrc}}" /><view class="player-name">{{receivedCard.nickname || '玩家'}}的分享卡片</view></view>
       <view class="received-counts">{{receivedCard.likeCount}} 个好友点赞 · {{receivedCard.invitedCount}} 人成功加入</view>
       <button wx:if="{{!singlePage}}" class="text-button" bindtap="openReceivedShare">打开卡片，点赞或加入</button>
     </block>
@@ -28,7 +28,7 @@
   </button>
 
   <view wx:if="{{!singlePage && bindingPanelOpen}}" class="binding-panel">
-    <view class="panel-heading">{{user ? '绑定眼镜' : '先登录，再出发。'}}</view>
+    <view class="panel-heading">{{user ? '账号资料' : '先登录，再出发。'}}</view>
     <view wx:if="{{error}}" class="alert" role="alert">{{error}}</view>
     <view wx:if="{{notice}}" class="notice" role="status">{{notice}}</view>
     <block wx:if="{{!user}}">
@@ -37,9 +37,12 @@
     </block>
     <block wx:else>
       <view class="identity-row">
-        <view>
-          <view class="player-name">{{user.nickname || '玩家'}}</view>
-          <view class="small muted">{{user.phoneVerified ? user.phoneMasked : '手机号待验证'}}</view>
+        <view class="profile-identity">
+          <button class="avatar-picker" open-type="chooseAvatar" bindtap="beginAvatarChoice" bindchooseavatar="chooseAvatar" disabled="{{profileBusy}}" aria-label="选择我的头像">
+            <image class="profile-avatar" src="{{avatarPreview || userAvatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="user" data-src="{{avatarPreview || userAvatarSrc}}" />
+          </button>
+          <view><view class="player-name">{{user.nickname || '玩家'}}</view>
+          <view class="small muted">{{user.phoneVerified ? user.phoneMasked : '手机号待验证'}}</view></view>
         </view>
         <button class="text-button" disabled="{{busy}}" bindtap="logout">退出登录</button>
       </view>
@@ -47,10 +50,19 @@
         <view class="body">通过微信授权验证手机号，即可生成绑定码。</view>
         <button class="primary panel-button" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}" loading="{{busy}}">授权手机号</button>
       </view>
-      <view class="nickname-row">
-        <input class="nickname-input" value="{{nickname}}" bindinput="nicknameInput" maxlength="48" placeholder="设置排行榜昵称" aria-label="排行榜昵称" disabled="{{busy}}" />
-        <button class="text-button nickname-save" bindtap="saveNickname" disabled="{{busy || !nicknameDirty}}">保存</button>
-      </view>
+      <form bindsubmit="saveNickname">
+        <view class="nickname-row">
+          <block wx:for="{{nicknameInputKeys}}" wx:for-item="profileInput" wx:key="key">
+            <input class="nickname-input" type="nickname" name="nickname" value="{{nickname}}" bindinput="nicknameInput" bindblur="nicknameBlur" bindnicknamereview="nicknameReview" data-generation="{{profileInput.key}}" maxlength="48" placeholder="选择或填写昵称" aria-label="排行榜昵称" disabled="{{profileBusy}}" />
+          </block>
+          <button class="text-button nickname-save" form-type="submit" loading="{{profileBusy}}" disabled="{{profileBusy || (!nicknameDirty && !avatarPreview)}}">保存资料</button>
+        </view>
+        <view class="small muted profile-help">点头像更换，昵称可快捷填写；自愿设置，用于榜单与分享卡片。</view>
+        <view wx:if="{{avatarPreview}}" class="small muted">头像尚未保存，点击“保存资料”后生效。</view>
+        <button wx:if="{{avatarPreview || nicknameDirty}}" class="text-button" bindtap="cancelProfileChanges" disabled="{{profileBusy}}">取消更改</button>
+        <view wx:if="{{profileError}}" class="alert" role="alert">{{profileError}}</view>
+        <view wx:if="{{profileNotice}}" class="notice" role="status">{{profileNotice}}</view>
+      </form>
       <block wx:if="{{user.phoneVerified && rokidBound}}">
         <view class="body binding-instruction">已绑定 Rokid 账号。</view>
         <button class="text-button panel-button" disabled="{{busy}}" bindtap="confirmUnlinkRokid">解除眼镜绑定</button>
@@ -89,6 +101,7 @@
     <view class="rank-list">
       <view wx:for="{{rankItems}}" wx:key="userId" class="rank-row {{user && item.userId === user.id ? 'self-row' : ''}}">
         <text class="rank-number">{{item.rank < 10 ? '0' + item.rank : item.rank}}</text>
+        <image class="rank-avatar" src="{{item.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="rank" data-user="{{item.userId}}" data-src="{{item.avatarSrc}}" />
         <text class="rank-name">{{item.nickname || '玩家'}}{{user && item.userId === user.id ? ' · 我' : ''}}</text>
         <text class="rank-score">{{boardMetric === 'score' ? item.score : item.count}}<text wx:if="{{boardMetric !== 'score'}}" class="rank-unit"> 人</text></text>
       </view>
@@ -105,7 +118,7 @@
       <button class="text-button timeline-link" bindtap="showTimelineHint">分享到朋友圈</button>
       <text wx:if="{{user}}" class="small muted">好友首次绑定后计入</text>
     </view>
-    <button class="text-button my-share-link" bindtap="openMyShareCard">我的分享卡片</button>
+    <view class="profile-links"><button class="text-button my-share-link" bindtap="openMyShareCard">我的分享卡片</button><button class="text-button my-share-link" bindtap="openProfile">我的资料</button></view>
     <view wx:if="{{inviteError}}" class="small invite-error">{{inviteError}}</view>
   </view>
 </view>

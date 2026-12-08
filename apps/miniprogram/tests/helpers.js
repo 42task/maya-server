@@ -20,6 +20,7 @@ function page(dependencies, globals) {
   let definition;
   load("pages/index/index.js", Object.assign({
     "../../utils/invites": { remember() {}, valid: value => /^[a-f0-9]{32}$/.test(value) },
+    "../../utils/profile": require("../utils/profile"),
   }, dependencies), Object.assign({
     Page(value) { definition = value; },
     wx: { stopPullDownRefresh() {}, showShareMenu() {} },

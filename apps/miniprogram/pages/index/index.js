@@ -2,6 +2,7 @@ const api = require("../../utils/api");
 const session = require("../../utils/session");
 const bindingImage = require("../../utils/binding-image");
 const invites = require("../../utils/invites");
+const profile = require("../../utils/profile");
 const bindingPollIntervalMs = 2000;
 const bindingPollGraceMs = 6000;
 
@@ -10,6 +11,12 @@ Page({
     user: null,
     nickname: "",
     nicknameDirty: false,
+    nicknameInputKeys: [{ key: 0 }],
+    userAvatarSrc: profile.FALLBACK_AVATAR,
+    avatarPreview: "",
+    profileBusy: false,
+    profileError: "",
+    profileNotice: "",
     busy: false,
     error: "",
     notice: "",
@@ -47,6 +54,16 @@ Page({
     this._bindingWatch = null;
     this._inviteRevision = 0;
     this._receivedRevision = 0;
+    this._profileRevision = 0;
+    this._nicknameInputGeneration = 0;
+    this._avatarChoice = null;
+    this._nicknameDraftRevision = 0;
+    this._nicknameReviewCount = 0;
+    this._nicknameReviewCandidate = null;
+    this._reviewedNickname = "";
+    this._nicknameReviewFailed = "";
+    try { this._nicknameReviewSupported = typeof wx.canIUse === "function" && wx.canIUse("input.bindnicknamereview"); }
+    catch (_) { this._nicknameReviewSupported = false; }
     const singlePage = typeof invites.isPreview === "function" && invites.isPreview();
     const ref = options && options.ref;
     const receivedShareCode = typeof ref === "string" && /^[a-f0-9]{32}$/i.test(ref) ? ref.toLowerCase() : "";
@@ -72,6 +89,7 @@ Page({
       if (singlePage) {
         this._revision++;
         this.clearBinding(false);
+        this.clearProfile();
         this.setData({ user: null, nickname: "", nicknameDirty: false, rokidBound: false,
           inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "", bindingPanelOpen: false });
       } else {
@@ -92,6 +110,7 @@ Page({
     this._inviteRevision++;
     this._receivedRevision++;
     this.clearBinding(false);
+    this.clearProfile();
   },
   syncIdentity() {
     if (this.data.singlePage) return;
@@ -100,9 +119,10 @@ Page({
     if (user?.id !== this.data.user?.id) {
       this._revision++;
       this.clearBinding(false);
-      this.setData({ rokidBound: false });
+      this.clearProfile();
+      this.setData({ rokidBound: false, nicknameDirty: false, nickname: user ? user.nickname || "" : "" });
     }
-    this.setData({ user });
+    this.setData({ user, userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
     if (!this.data.nicknameDirty) this.setData({ nickname: user ? user.nickname || "" : "" });
   },
@@ -188,24 +208,149 @@ Page({
     if (bindingPanelOpen && this.data.user) return this.action(() => this.refreshIdentity());
   },
   nicknameInput(event) {
+    if (!this._active || this.data.singlePage || this.data.profileBusy) return;
+    if (!this.nicknameEventCurrent(event)) return;
+    if (typeof event.detail?.value !== "string") return;
     const nickname = Array.from(event.detail.value).slice(0, 24).join("");
-    this.setData({ nickname, nicknameDirty: true });
+    this._nicknameDraftRevision++;
+    this._reviewedNickname = "";
+    this._nicknameReviewFailed = "";
+    this._nicknameReviewCandidate = null;
+    this.setData({ nickname, nicknameDirty: true, profileError: "", profileNotice: "" });
     return nickname;
   },
-  saveNickname() {
-    const nickname = this.data.nickname.trim();
-    if (!nickname || Array.from(nickname).length > 24) {
-      this.setData({ error: "请输入 1 至 24 个字的昵称" });
+  nicknameEventCurrent(event) {
+    const generation = event.currentTarget && event.currentTarget.dataset && event.currentTarget.dataset.generation;
+    return generation !== undefined && String(generation) === String(this._nicknameInputGeneration);
+  },
+  nicknameBlur(event) {
+    if (!this._active || this.data.singlePage || !this.data.user || !this._nicknameReviewSupported ||
+        !this.nicknameEventCurrent(event) || typeof event.detail?.value !== "string") return;
+    this._nicknameReviewCount++;
+    // Overlapping native reviews cannot be associated with a unique value; drain them before accepting another review.
+    this._nicknameReviewCandidate = this._nicknameReviewCount === 1 ? {
+      nickname: event.detail.value.trim(), draftRevision: this._nicknameDraftRevision,
+      revision: this._profileRevision, userId: this.data.user.id,
+    } : null;
+  },
+  nicknameReview(event) {
+    if (!this._active || !this._nicknameReviewSupported || !this.nicknameEventCurrent(event) || this._nicknameReviewCount < 1) return;
+    this._nicknameReviewCount--;
+    const candidate = this._nicknameReviewCandidate;
+    this._nicknameReviewCandidate = null;
+    if (this._nicknameReviewCount || !candidate || candidate.draftRevision !== this._nicknameDraftRevision ||
+        !this.profileCurrent(candidate.revision, candidate.userId)) return;
+    if (event.detail?.pass === true) {
+      this._reviewedNickname = candidate.nickname;
+      this._nicknameReviewFailed = "";
+      this.setData({ profileError: "" });
+    } else {
+      this._reviewedNickname = "";
+      this._nicknameReviewFailed = candidate.nickname;
+      this.setData({ profileError: "昵称校验未通过，请重新填写昵称" });
+    }
+  },
+  clearProfile() {
+    this._profileRevision++;
+    this._nicknameInputGeneration++;
+    this._avatarChoice = null;
+    this._nicknameReviewCount = 0;
+    this._nicknameReviewCandidate = null;
+    this._reviewedNickname = "";
+    this._nicknameReviewFailed = "";
+    if (this.data.avatarPreview) profile.removeTemp(this.data.avatarPreview);
+    if (!this._destroyed) this.setData({ nicknameInputKeys: [{ key: this._nicknameInputGeneration }],
+      avatarPreview: "", profileBusy: false, profileError: "", profileNotice: "" });
+  },
+  profileCurrent(revision, userId) {
+    return this._active && !this._destroyed && !this.data.singlePage && revision === this._profileRevision &&
+      this.data.user?.id === userId && session.load()?.user.id === userId;
+  },
+  beginAvatarChoice() {
+    if (!this._active || this.data.singlePage || this.data.profileBusy || !this.data.user) return;
+    this._avatarChoice = { revision: this._profileRevision, userId: this.data.user.id };
+  },
+  async chooseAvatar(event) {
+    const choice = this._avatarChoice;
+    this._avatarChoice = null;
+    const filePath = event.detail && event.detail.avatarUrl;
+    if (!choice || !this.profileCurrent(choice.revision, choice.userId) || !filePath) {
+      if (filePath) profile.removeTemp(filePath);
       return;
     }
-    return this.action(async () => {
-      const result = await api.nickname(nickname);
-      session.updateUser(result.user);
-      if (this._active) {
-        this.setData({ nicknameDirty: false, notice: "昵称已更新" });
-        await this.loadLeaderboard();
-      }
-    });
+    const revision = ++this._profileRevision;
+    this.setData({ profileBusy: true, profileError: "", profileNotice: "" });
+    try {
+      await profile.inspectAvatar(filePath);
+      if (!this.profileCurrent(revision, choice.userId)) { profile.removeTemp(filePath); return; }
+      if (this.data.avatarPreview && this.data.avatarPreview !== filePath) profile.removeTemp(this.data.avatarPreview);
+      this.setData({ avatarPreview: filePath });
+    } catch (error) {
+      profile.removeTemp(filePath);
+      if (this.profileCurrent(revision, choice.userId)) this.setData({ profileError: error.message || "无法选择头像，请重试" });
+    } finally {
+      if (this.profileCurrent(revision, choice.userId)) this.setData({ profileBusy: false });
+    }
+  },
+  cancelProfileChanges() {
+    if (this.data.profileBusy) return;
+    this.clearProfile();
+    this.setData({ nickname: this.data.user ? this.data.user.nickname || "" : "", nicknameDirty: false });
+  },
+  openProfile() {
+    if (this.data.singlePage) return;
+    if (!this.data.bindingPanelOpen) return this.toggleBindingPanel();
+  },
+  async saveNickname(event) {
+    if (!this._active || this._destroyed || this.data.singlePage || this.data.profileBusy || !this.data.user) return;
+    const userId = this.data.user.id;
+    if (session.load()?.user.id !== userId) { this.syncIdentity(); return; }
+    let nickname;
+    try { nickname = profile.nickname(event.detail && event.detail.value && event.detail.value.nickname); }
+    catch (error) { this.setData({ profileError: error.message, profileNotice: "" }); return; }
+    const avatar = this.data.avatarPreview;
+    const nicknameChanged = nickname !== (this.data.user.nickname || "");
+    if (nicknameChanged && this._nicknameReviewSupported && this._reviewedNickname !== nickname) {
+      this.setData({ profileError: this._nicknameReviewFailed === nickname
+        ? "昵称校验未通过，请重新填写昵称" : "昵称校验中，请稍后保存" });
+      return;
+    }
+    const revision = ++this._profileRevision;
+    this._identityRevision++;
+    this.setData({ profileBusy: true, profileError: "", profileNotice: "" });
+    try {
+      const result = avatar ? await profile.uploadAvatar(avatar, nicknameChanged ? nickname : undefined,
+        { userId, isCurrent: () => this.profileCurrent(revision, userId) }) : await api.nickname(nickname);
+      if (!this.profileCurrent(revision, userId)) return;
+      const user = profile.readUser(result, userId);
+      this._identityRevision++;
+      session.updateUser(user);
+      if (avatar) profile.removeTemp(avatar);
+      this.setData({ user, userAvatarSrc: profile.avatarSrc(user.avatarUrl), avatarPreview: "", nickname: user.nickname,
+        nicknameDirty: false, profileNotice: "资料已更新" });
+      await this.loadLeaderboard();
+    } catch (error) {
+      if (this.profileCurrent(revision, userId)) this.setData({ profileError: error.code === "SESSION_RECOVERED"
+        ? "登录已恢复，请再次保存资料" : error.message || "资料保存失败，请重试" });
+    } finally {
+      if (this.profileCurrent(revision, userId)) this.setData({ profileBusy: false });
+      else if (this._active && !this._destroyed && revision === this._profileRevision) this.syncIdentity();
+    }
+  },
+  avatarLoadError(event) {
+    if (!this._active || this._destroyed) return;
+    const data = event.currentTarget.dataset;
+    if (data.kind === "user" && this.data.avatarPreview === data.src && !this.data.profileBusy) {
+      profile.removeTemp(this.data.avatarPreview);
+      this.setData({ avatarPreview: "", profileError: "头像预览已失效，请重新选择头像" });
+    }
+    if (data.kind === "user" && this.data.userAvatarSrc === data.src) this.setData({ userAvatarSrc: profile.FALLBACK_AVATAR });
+    if (data.kind === "received" && this.data.receivedCard?.avatarSrc === data.src)
+      this.setData({ receivedCard: Object.assign({}, this.data.receivedCard, { avatarSrc: profile.FALLBACK_AVATAR }) });
+    if (data.kind === "rank") {
+      const fallback = item => item.userId === data.user && item.avatarSrc === data.src ? Object.assign({}, item, { avatarSrc: profile.FALLBACK_AVATAR }) : item;
+      this.setData({ items: this.data.items.map(fallback), rankItems: this.data.rankItems.map(fallback) });
+    }
   },
   clearBinding(expired) {
     clearInterval(this._timer);
@@ -298,7 +443,7 @@ Page({
       if (!card || card.shareCode !== code || typeof card.userId !== "string" ||
           !Number.isSafeInteger(card.likeCount) || card.likeCount < 0 || !Number.isSafeInteger(card.invitedCount) || card.invitedCount < 0)
         throw new Error("分享卡片响应无效，请重试");
-      if (current()) this.setData({ receivedCard: card });
+      if (current()) this.setData({ receivedCard: Object.assign({}, card, { avatarSrc: profile.avatarSrc(card.avatarUrl) }) });
     } catch (error) {
       if (current()) this.setData({ receivedCard: null, receivedCardError: error.message || "分享卡片暂时不可用" });
     } finally { if (current()) this.setData({ receivedCardLoading: false }); }
@@ -329,8 +474,10 @@ Page({
     try {
       const result = await api.leaderboard(period, metric, this.data.singlePage ? { auth: "none" } : undefined);
       if (!result || result.period !== period || (result.metric !== metric && !(metric === "score" && result.metric === undefined)) || !Array.isArray(result.items)) throw new Error("排行榜响应无效，请重试");
-      if (current())
-        this.setData({ items: result.items, rankItems: this.data.boardExpanded ? result.items : result.items.slice(0, 3), me: result.me || null });
+      if (current()) {
+        const items = result.items.map(item => Object.assign({}, item, { avatarSrc: profile.avatarSrc(item.avatarUrl) }));
+        this.setData({ items, rankItems: this.data.boardExpanded ? items : items.slice(0, 3), me: result.me || null });
+      }
     } catch (error) {
       if (current())
         this.setData({ boardError: error.message || "排行榜暂时不可用" });

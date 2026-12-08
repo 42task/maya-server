@@ -8,7 +8,7 @@
     <button class="action primary" disabled="{{busy}}" loading="{{busy}}" bindtap="onCreateMine">登录并生成我的分享卡片</button>
   </view>
   <view wx:if="{{card}}" class="share-card">
-    <image class="maya" src="/assets/maya-programmer.png" mode="aspectFit" />
+    <image class="player-avatar" src="{{card.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-src="{{card.avatarSrc}}" aria-label="玩家头像" />
     <view class="player">{{card.nickname || '码鸭玩家'}}</view>
     <view class="subtitle">邀请你来码鸭制造一起玩</view>
     <view class="stats">

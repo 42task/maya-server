@@ -2,6 +2,10 @@
 
 独立新 AppID 的原生微信小程序，直接用微信开发者工具导入本目录。页面提供微信登录、微信手机号授权、生成眼镜绑定二维码、昵称和排行榜。首屏采用暖白墨绿布局，身份、手机号授权和二维码收在主按钮展开的面板中；榜单默认展示前三名，可展开完整榜单。没有手机号手输入口，也不调用租赁或支付接口。
 
+头像与昵称可在“我的资料”中自愿设置，用于公开排行榜和分享卡片，不是游戏或绑定的前置条件。头像使用原生 `chooseAvatar`，选择后只保留当前页临时预览，必须点击“保存资料”才上传；取消、隐藏或换账号会清理草稿。保存依次调用 `POST /me/avatar/uploads` 取得五分钟单文件凭证，将原图通过 `wx.uploadFile` 直传固定南京 COS 桶的私有 `avatar-uploads/` 精确对象，再调用 `POST /me/avatar/uploads/:uploadId/complete` 由服务端校验、压缩并与昵称原子保存。小程序 Bearer 只发给 API，不发给 COS；临时 COS 凭证仅在函数内存中，不进入页面、存储、日志或分享。失败不会自动重传，私有原图由服务端生命周期回收。
+
+昵称使用原生 `type="nickname"` 输入框和表单最终值，支持 `bindnicknamereview` 的微信版本须审核通过且候选值匹配后才能保存，旧版本保留表单及 1–24 Unicode 字符校验。未选择头像时仍仅 `PATCH /me` 保存昵称；上传或昵称写请求恢复登录后需再次明确保存。客户端检查文件大小、类型及尺寸，服务端执行最终静态图片检查和安全重编码。
+
 排行榜可切换成绩榜、点赞榜、邀请榜，各有总榜与本周榜，个人分数或人数、排名随选择同步更新。成绩总榜取每人历史最高分；本周榜取北京时间周一 00:00 至下周一 00:00 内每人最高分。点赞榜按独立好友数，邀请榜按有效邀请人数排序，同数并列。周榜分别按首次点赞时间、首次绑定资格生效时间计算。请求携带 `metric=score|likes|invites` 和 `period=all|week`，类型与周期切换中的过期响应不会覆盖当前榜单。管理员和 root 不参与三类榜单。
 
 ## 好友邀请与分享
@@ -29,7 +33,7 @@
 ## 配置
 
 1. 已配置独立 AppID `wx2675a606d3bd242c`。用有此 AppID 开发权限的微信账号导入工程，项目不会回退到模拟登录。
-2. `utils/config.js` 的 `API_BASE` 当前为 `https://g.4mr.cn/api/v1`，需将该域名加入微信后台的 request 合法域名。本机开发工具可改用本地 API，提交版本保持 HTTPS 和 `urlCheck: true`。
+2. `utils/config.js` 的 `API_BASE` 当前为 `https://g.4mr.cn/api/v1`，需将该域名加入微信后台的 request 合法域名。原图直传使用固定 `AVATAR_COS_ORIGIN`，需按平台要求配置该 COS 域名的 uploadFile/downloadFile 合法域名。本机开发工具可改用本地 API，提交版本保持 HTTPS 和 `urlCheck: true`。
 3. 后端为此新 AppID 配置 AppSecret，并开通该主体可用的微信手机号能力。AppSecret 永远只在后端配置。前端使用 `getPhoneNumber` 返回的一次性 code，不提交手工手机号。
 4. 后端 `POST /bindings` 需返回 `{ qrText, expiresAt, qrPngBase64 }`，`expiresAt` 为可解析的 ISO 日期字符串，`qrPngBase64` 为纯 PNG base64（不含 data URL 前缀）。图片内容是带一次性 ticket 的普通二维码，供 AIUI 眼镜扫描。
 

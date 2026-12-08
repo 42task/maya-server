@@ -1,6 +1,7 @@
 const api = require("../../utils/api");
 const session = require("../../utils/session");
 const invites = require("../../utils/invites");
+const profile = require("../../utils/profile");
 const IMAGE = "/assets/maya-programmer.png";
 
 function timelinePreview(options) {
@@ -57,7 +58,7 @@ Page({
       throw new Error("分享卡片响应无效，请重试");
     if (!this._active) return;
     const identity = this.data.singlePage ? null : session.load();
-    this.setData({ card, owner: !!identity && identity.user.id === card.userId, error: "", canRetry: false });
+    this.setData({ card: Object.assign({}, card, { avatarSrc: profile.avatarSrc(card.avatarUrl) }), owner: !!identity && identity.user.id === card.userId, error: "", canRetry: false });
     if (!this.data.singlePage && typeof wx.showShareMenu === "function")
       wx.showShareMenu({ menus: ["shareAppMessage", "shareTimeline"] });
   },
@@ -145,5 +146,9 @@ Page({
   },
   onShareTimeline() {
     return { title: "码鸭制造｜来为朋友点赞，一起闯关", query: this._ref ? "ref=" + this._ref : "", imageUrl: IMAGE };
+  },
+  avatarLoadError(event) {
+    if (this._active && this.data.card?.avatarSrc === event.currentTarget.dataset.src)
+      this.setData({ card: Object.assign({}, this.data.card, { avatarSrc: profile.FALLBACK_AVATAR }) });
   },
 });
