@@ -28,9 +28,11 @@ DNSPod 为 `g.4mr.cn` 配置独立 A 记录 `146.56.194.31`，TTL 600 秒；该�
 
 扫码后在小程序核对域名和六位确认码并确认，原浏览器消费一次后获八小时 Cookie。生产关闭旧密码入口，原 `ADMIN_PASSWORD` 不再参与启动或鉴权；Portainer 中残留旧值不会启用密码登录。`006-admin-login.sql` 只增量创建管理权限、审计和挑战表，不清理现有玩家/成绩/绑定数据。挑战五分钟过期，超过 24 小时按 AppID 有界清理；角色与权限审计保留。每个管理请求重查角色，撤销即时阻断已签 Cookie。
 
-## Rokid 账号绑定
+## 眼镜设备扫码绑定
 
-在 Portainer 的 `maya` 栈环境变量中配置 `ROKID_DEVELOPER_SK`，值来自创建此智能体的中国版 Rokid 开发者账号中心。AIUI Studio 需为该智能体声明「Rokid 账号信息」权限并保存新版本，用户需在 Rokid AI App 完成三方服务授权。服务端向 Rokid 校验一次性账号码，缺少 `ROKID_DEVELOPER_SK` 时账号绑定和恢复不可用。 [Rokid 账号授权文档](https://open.rokid.com/aiui/guide/account/authorization?lang=zh-CN&version=latest)
+新版眼镜使用 `navigator.id` 标识当前智能体与设备，通过 `POST /bindings/device/claim` 消费微信小程序的一次性二维码并取得 180 天设备凭证。不调用 Rokid 账号接口，不需要 `ROKID_DEVELOPER_SK`、Studio 的「Rokid 账号信息」权限或用户的三方服务授权；摄像头权限仍由用户授权。设备 ID 不作为登录凭证，不提供仅凭 ID 恢复账号的接口。
+
+先部署后端及自动增量迁移 `011-device-binding.sql`，再更新眼镜包和小程序。迁移新增 `game_device_binding` 与设备会话关联，不清理现有玩家、成绩、旧绑定和邀请资格。服务端保存设备标识的哈希；解绑或重新扫码替换设备时，撤销旧绑定关联的会话。已验证手机号的同一微信账号可通过新二维码迁移旧 Rokid 绑定，不能只凭别人设备 ID 转移其微信绑定。旧 Rokid 接口和可选的 `ROKID_DEVELOPER_SK` 仅保留兼容旧客户端，新设备绑定路径不依赖它们。
 
 邀请在首次成功绑定眼镜时计数，用户需已通过微信验证手机号。增量数据迁移 `005-invite-binding-qualification.sql` 会为已存在 Rokid 绑定或历史 device 会话的已验证受邀用户补记一次；不要求历史会话仍有效。迁移只更新尚未计数的记录，可重复运行，不清数据，也不改变已有资格时间戳。仅登录、查看分享或只授权手机号不会计数。
 

@@ -39,7 +39,8 @@ Page({
     inviteLoading: false,
     inviteError: "",
     bindingPanelOpen: false,
-    rokidBound: false,
+    glassesBound: false,
+    bindingMode: null,
     boardExpanded: false,
     rankItems: [],
   },
@@ -90,7 +91,7 @@ Page({
         this._revision++;
         this.clearBinding(false);
         this.clearProfile();
-        this.setData({ user: null, nickname: "", nicknameDirty: false, rokidBound: false,
+        this.setData({ user: null, nickname: "", nicknameDirty: false, glassesBound: false, bindingMode: null,
           inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "", bindingPanelOpen: false });
       } else {
         invites.remember(this.data.receivedShareCode, !!session.load());
@@ -120,7 +121,7 @@ Page({
       this._revision++;
       this.clearBinding(false);
       this.clearProfile();
-      this.setData({ rokidBound: false, nicknameDirty: false, nickname: user ? user.nickname || "" : "" });
+      this.setData({ glassesBound: false, bindingMode: null, nicknameDirty: false, nickname: user ? user.nickname || "" : "" });
     }
     this.setData({ user, userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
@@ -147,17 +148,18 @@ Page({
     const result = await api.me();
     if (revision !== this._identityRevision || session.load()?.user.id !== userId || result.user?.id !== userId ||
         (bindingWatch && this._bindingWatch !== bindingWatch)) return;
-    const rokidBound = result.rokidBound === true;
-    if (bindingWatch && !rokidBound) return;
+    const glassesBound = result.bound === true || result.deviceBound === true || result.rokidBound === true;
+    const bindingMode = result.deviceBound === true ? "device" : result.rokidBound === true ? "rokid" : null;
+    if (bindingWatch && !glassesBound) return;
     if (!bindingWatch) session.updateUser(result.user);
     if (this._active) {
       if (!bindingWatch) this.syncIdentity();
-      if (rokidBound && this._bindingWatch) {
+      if (glassesBound && this._bindingWatch) {
         this._identityRevision++;
         this.clearBinding(false);
-        this.setData({ rokidBound: true, notice: "眼镜绑定成功" });
+        this.setData({ glassesBound: true, bindingMode, notice: "眼镜绑定成功" });
       } else {
-        this.setData({ rokidBound });
+        this.setData({ glassesBound, bindingMode });
       }
     }
   },
@@ -385,7 +387,7 @@ Page({
     finally { watch.inFlight = false; }
   },
   createBinding() {
-    if (!this.data.user?.phoneVerified || this.data.rokidBound) return;
+    if (!this.data.user?.phoneVerified || this.data.glassesBound) return;
     return this.action(async () => {
       const userId = this.data.user.id;
       const revision = ++this._revision;
@@ -405,20 +407,21 @@ Page({
       this.pollBindingStatus();
     });
   },
-  confirmUnlinkRokid() {
-    if (this.data.busy || !this.data.rokidBound) return;
+  confirmUnlink() {
+    if (this.data.busy || !this.data.glassesBound) return;
     const userId = this.data.user?.id;
     wx.showModal({
       title: "解除眼镜绑定",
-      content: "解除后，使用此 Rokid 账号的眼镜需要重新扫码绑定才能上传成绩。",
+      content: "解除后，已绑定的眼镜需要重新扫码才能上传成绩。",
       confirmText: "解除绑定",
       success: (result) => {
-        if (result.confirm && this.data.user?.id === userId && this.data.rokidBound) return this.action(async () => {
+        if (result.confirm && this.data.user?.id === userId && this.data.glassesBound) return this.action(async () => {
           this._identityRevision++;
-          await api.unlinkRokid();
+          if (this.data.bindingMode === "device") await api.unlinkDevice();
+          else await api.unlinkRokid();
           if (this._active) {
             this.clearBinding(false);
-            this.setData({ rokidBound: false, notice: "已解除 Rokid 账号绑定" });
+            this.setData({ glassesBound: false, bindingMode: null, notice: "已解除眼镜绑定" });
           }
         });
       },

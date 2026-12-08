@@ -13,7 +13,7 @@ export interface InviteStats { inviteCode: string; invitedCount: number }
 export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean; avatarUrl?: string | null }
 export type SocialMetric = 'likes' | 'invites';
 export interface SocialRank { rank: number; userId: string; nickname: string; count: number; avatarUrl?: string | null }
-export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string }
+export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string; deviceBindingId?: string }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; bossCleared?: number; maxCombo: number; perfects: number; durationMs: number }
 export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string; avatarUrl?: string | null }
@@ -79,6 +79,9 @@ export interface Store {
   bindRokid(userId: string, accountHash: string, token: SessionToken): Promise<User>;
   recoverRokid(accountHash: string, token: SessionToken): Promise<User>;
   unbindRokid(userId: string, actor: Session): Promise<void>;
+  hasDeviceBinding(userId: string): Promise<boolean>;
+  bindDevice(userId: string, deviceHash: string, token: SessionToken): Promise<User>;
+  unbindDevice(userId: string, actor: Session): Promise<void>;
   createRun(userId: string, sessionHash: string): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;

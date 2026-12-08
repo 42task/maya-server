@@ -5,7 +5,7 @@
     <view class="best-summary">
       <view class="best-label">{{boardMetric === 'score' ? (boardPeriod === 'week' ? '我的本周公开榜成绩' : '我的公开榜成绩') : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '我的本周点赞' : '我的累计点赞') : (boardPeriod === 'week' ? '我的本周邀请' : '我的累计邀请'))}}</view>
       <view class="best-score">{{boardLoading ? '…' : (me ? (boardMetric === 'score' ? me.score : me.count) : '—')}}<text wx:if="{{boardMetric !== 'score' && me && !boardLoading}}" class="best-unit"> 人</text></view>
-      <view class="best-detail">{{boardLoading ? '正在查询' : (boardError ? '稍后刷新排行榜' : (me ? '第 ' + me.rank + ' 名' : (boardMetric === 'score' ? (user ? (rokidBound ? '暂无公开榜成绩' : '待你开局') : '登录后记下你的最好成绩') : (user ? (boardMetric === 'likes' ? '暂无好友点赞排名' : '暂无有效邀请排名') : '登录后查看我的排名'))))}}</view>
+      <view class="best-detail">{{boardLoading ? '正在查询' : (boardError ? '稍后刷新排行榜' : (me ? '第 ' + me.rank + ' 名' : (boardMetric === 'score' ? (user ? (glassesBound ? '暂无公开榜成绩' : '待你开局') : '登录后记下你的最好成绩') : (user ? (boardMetric === 'likes' ? '暂无好友点赞排名' : '暂无有效邀请排名') : '登录后查看我的排名'))))}}</view>
     </view>
     <image class="maya-programmer" src="/assets/maya-programmer.png" mode="aspectFit" aria-label="敲键盘的码鸭" />
   </view>
@@ -23,7 +23,7 @@
   </view>
 
   <button wx:if="{{!singlePage}}" class="bind-cta primary" bindtap="toggleBindingPanel" aria-expanded="{{bindingPanelOpen}}">
-    <text class="cta-label">{{bindingPanelOpen ? '收起绑定面板' : (rokidBound ? '眼镜已绑定' : (user ? '绑定眼镜' : '登录并绑定眼镜'))}}</text>
+    <text class="cta-label">{{bindingPanelOpen ? '收起绑定面板' : (glassesBound ? '眼镜已绑定' : (user ? '绑定眼镜' : '登录并绑定眼镜'))}}</text>
     <image wx:if="{{!bindingPanelOpen}}" class="cta-arrow" src="/assets/arrow-right.png" mode="aspectFit" />
   </button>
 
@@ -63,9 +63,9 @@
         <view wx:if="{{profileError}}" class="alert" role="alert">{{profileError}}</view>
         <view wx:if="{{profileNotice}}" class="notice" role="status">{{profileNotice}}</view>
       </form>
-      <block wx:if="{{user.phoneVerified && rokidBound}}">
-        <view class="body binding-instruction">已绑定 Rokid 账号。</view>
-        <button class="text-button panel-button" disabled="{{busy}}" bindtap="confirmUnlinkRokid">解除眼镜绑定</button>
+      <block wx:if="{{user.phoneVerified && glassesBound}}">
+        <view class="body binding-instruction">已绑定眼镜设备。更换设备或重新扫码时，请先解除绑定，再生成新码。</view>
+        <button class="text-button panel-button" disabled="{{busy}}" bindtap="confirmUnlink">解除眼镜绑定</button>
       </block>
       <block wx:elif="{{user.phoneVerified}}">
         <view class="body binding-instruction">在眼镜里打开码鸭制造，选择扫码绑定。</view>

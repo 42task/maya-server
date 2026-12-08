@@ -235,7 +235,10 @@ export function createApp(o: AppOptions) {
   });
   route('get', '/me', async req => {
     const { user, session } = await account(req);
-    return { user: presentUser(user), rokidBound: session.kind === 'mini' ? await o.store.hasRokidBinding(user.id) : !!session.rokidBindingId };
+    const [rokidBound, deviceBound] = session.kind === 'mini'
+      ? await Promise.all([o.store.hasRokidBinding(user.id), o.store.hasDeviceBinding(user.id)])
+      : [!!session.rokidBindingId, !!session.deviceBindingId];
+    return { user: presentUser(user), rokidBound, deviceBound, bound: rokidBound || deviceBound };
   });
   route('patch', '/me', async req => {
     const { user } = await account(req, ['mini']);
@@ -275,9 +278,28 @@ export function createApp(o: AppOptions) {
     const user = await o.store.recoverRokid(accountHash, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
     return { ...token, user: presentUser(user), rokidBound: true };
   });
+  route('post', '/bindings/device/claim', async req => {
+    await ipLimit(req, 'device-claim', 30);
+    const ticket = stringField(req.body.ticket, '绑定二维码', 64);
+    if (!/^[a-f0-9]{64}$/.test(ticket)) throw new ApiError(422, 'INVALID_TICKET', '绑定二维码无效');
+    const agentDeviceId = stringField(req.body.agentDeviceId, '眼镜设备标识', 255);
+    if (/[\s\p{Cc}\p{Cf}]/u.test(req.body.agentDeviceId)) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
+    const binding = await o.tickets.take(hash(ticket));
+    if (!binding || Date.parse(binding.expiresAt) <= Date.now()) throw new ApiError(410, 'TICKET_EXPIRED', '二维码已使用或已过期，请在小程序刷新');
+    // The QR proves the WeChat owner's authorization. navigator.id only labels
+    // the device; it is never accepted as a login or recovery credential.
+    const token = newToken(180);
+    const user = await o.store.bindDevice(binding.userId, hash('agent-device:' + agentDeviceId), { hash: hash(token.accessToken), expiresAt: token.expiresAt });
+    return { ...token, user: presentUser(user), deviceBound: true };
+  });
   route('delete', '/bindings/rokid', async req => {
     const { user, session } = await account(req);
     await o.store.unbindRokid(user.id, session);
+    return { ok: true };
+  });
+  route('delete', '/bindings/device', async req => {
+    const { user, session } = await account(req);
+    await o.store.unbindDevice(user.id, session);
     return { ok: true };
   });
   route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });

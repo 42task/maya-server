@@ -13,6 +13,7 @@ export class MemoryStore implements Store {
   shareLikes = new Map<string, { ownerId: string; likerId: string; createdAt: string }>();
   sessions = new Map<string, Session>();
   rokidBindings = new Map<string, { id: string; accountHash: string }>();
+  deviceBindings = new Map<string, { id: string; deviceHash: string }>();
   attempts = new Map<string, Run>();
   adminAuthorities = new Map<string, AdminAuthority>();
   audit: { id: string; reason: string; actor: string }[] = [];
@@ -98,6 +99,7 @@ export class MemoryStore implements Store {
   }
   async revoke(tokenHash: string) { this.sessions.delete(tokenHash); }
   async hasRokidBinding(userId: string) { return this.rokidBindings.has(userId); }
+  async hasDeviceBinding(userId: string) { return this.deviceBindings.has(userId); }
   private verifiedRokidOwner(userId: string) {
     const user = this.accounts.get(userId);
     if (!user?.phone) throw new ApiError(403, 'PHONE_REQUIRED', '请先授权微信手机号');
@@ -109,6 +111,7 @@ export class MemoryStore implements Store {
   }
   async bindRokid(userId: string, accountHash: string, token: SessionToken) {
     const user = this.verifiedRokidOwner(userId);
+    if (this.deviceBindings.has(userId)) throw new ApiError(409, 'DEVICE_ALREADY_BOUND', '眼镜已有绑定，请先解除原绑定');
     let binding = this.rokidBindings.get(userId);
     if (binding?.accountHash !== accountHash) {
       if (binding || [...this.rokidBindings.values()].some(entry => entry.accountHash === accountHash)) {
@@ -138,6 +141,33 @@ export class MemoryStore implements Store {
     }
     for (const [hash, session] of this.sessions) if (session.rokidBindingId === binding.id) this.sessions.delete(hash);
     this.rokidBindings.delete(userId);
+  }
+  async bindDevice(userId: string, deviceHash: string, token: SessionToken) {
+    if (!/^[a-f0-9]{64}$/.test(deviceHash)) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
+    const user = this.verifiedRokidOwner(userId);
+    if ([...this.deviceBindings].some(([ownerId, binding]) => ownerId !== userId && binding.deviceHash === deviceHash)) {
+      throw new ApiError(409, 'DEVICE_ALREADY_BOUND', '眼镜已有绑定，请先解除原绑定');
+    }
+    for (const [hash, session] of this.sessions) if (session.kind === 'device' && session.userId === userId) this.sessions.delete(hash);
+    this.rokidBindings.delete(userId);
+    const id = randomBytes(16).toString('hex');
+    this.deviceBindings.set(userId, { id, deviceHash });
+    this.sessions.set(token.hash, { ...token, kind: 'device', userId, agentDeviceId: deviceHash, deviceBindingId: id });
+    this.qualifyBinding(userId);
+    return user;
+  }
+  async unbindDevice(userId: string, actor: Session) {
+    const binding = this.deviceBindings.get(userId);
+    if (!binding || (actor.kind === 'device' && actor.deviceBindingId !== binding.id)) {
+      throw new ApiError(404, 'DEVICE_NOT_BOUND', '当前账号尚未绑定眼镜');
+    }
+    const session = this.sessions.get(actor.hash);
+    if (!session || session.userId !== userId || session.kind !== actor.kind || Date.parse(session.expiresAt) <= Date.now() ||
+        !(session.kind === 'mini' || (session.kind === 'device' && session.deviceBindingId === binding.id))) {
+      throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
+    }
+    for (const [hash, session] of this.sessions) if (session.deviceBindingId === binding.id) this.sessions.delete(hash);
+    this.deviceBindings.delete(userId);
   }
   async createRun(userId: string, sessionHash: string) {
     const id = randomBytes(16).toString('hex');
@@ -200,9 +230,9 @@ export class MemoryStore implements Store {
     return { period, items: ranked.slice(0, limit), me, ...(period === 'week' ? { window } : {}) };
   }
   async overview() {
-    const boundOwners = new Set(this.rokidBindings.keys());
+    const boundOwners = new Set([...this.rokidBindings.keys(), ...this.deviceBindings.keys()]);
     for (const session of this.sessions.values()) {
-      if (session.kind === 'device' && !session.rokidBindingId && session.userId && this.accounts.get(session.userId)?.phone && Date.parse(session.expiresAt) > Date.now()) {
+      if (session.kind === 'device' && !session.rokidBindingId && !session.deviceBindingId && session.userId && this.accounts.get(session.userId)?.phone && Date.parse(session.expiresAt) > Date.now()) {
         boundOwners.add(session.userId);
       }
     }
