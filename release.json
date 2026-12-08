@@ -9,6 +9,6 @@
     "api": "hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:8cb7b1eef4fe283838cfb77b45b1d77eb70b7eb644f6739bbe81e972c3fcdfeb",
     "admin": "hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:956db2b1d90d4879c6a3bd5fb3eef7dd010545f9d610b2e517a384ea88564b93"
   },
-  "publishedAt": "2026-12-08T04:12:08.298Z",
+  "publishedAt": "2026-12-08T04:26:12.736Z",
   "runUrl": "https://github.com/42task/maya-server/actions/runs/47984322839"
 }
