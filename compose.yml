@@ -4,7 +4,7 @@
 name: maya
 services:
   admin:
-    image: hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:90a9cebdf746e64ebb351b1ea50b35e15f042c0ca465a9c05717b36b9c82a07d
+    image: hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:e910f898eb6827824a21661baa157001552d6ff1b6bc5029e0e7a80807021665
     platform: linux/amd64
     pull_policy: always
     restart: unless-stopped
@@ -31,7 +31,7 @@ services:
       traefik.http.services.maya.loadbalancer.server.port: "8080"
 
   api:
-    image: hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:8dedb2aa710671eaff28d48b39b44cd5ac4be27ef1b831b50aa9752f4d7e49f9
+    image: hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:32079c9bf2d2f062f9dc4b4ca73f1cf2376b8ef94ab8a3fb6f77eee69b68f302
     platform: linux/amd64
     pull_policy: always
     restart: unless-stopped
@@ -45,8 +45,10 @@ services:
       NODE_OPTIONS: --max-old-space-size=192
       WECHAT_APP_ID: ${WECHAT_APP_ID:-wx2675a606d3bd242c}
       WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:?Set WECHAT_APP_SECRET in Portainer}
+      ROKID_DEVELOPER_SK: ${ROKID_DEVELOPER_SK:-}
       PUBLIC_ORIGIN: https://g.4mr.cn
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a unique ADMIN_PASSWORD of at least 16 characters}
+      ROOT_PHONE: ${ROOT_PHONE:-}
+      ADMIN_LOGIN_ENV_VERSION: ${ADMIN_LOGIN_ENV_VERSION:-release}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-maya}
