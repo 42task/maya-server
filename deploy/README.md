@@ -2,6 +2,8 @@
 
 目标环境：`https://port.f.01xr.com` environment 2 / Docker Standalone / linux amd64。域名 `https://g.4mr.cn`。保持栈名 `maya`、外部网络 `proxy`、HTTPS entrypoint `websecure`、证书解析器 `letsencrypt`。不修改或删除既有租借服务、数据库、卷或 Traefik。
 
+DNSPod 为 `g.4mr.cn` 配置独立 A 记录 `146.56.194.31`，TTL 600 秒；该记录覆盖旧的通配解析。若 ACME 的 HTTP 验证返回 404，先核对公共 DNS 是否已指向当前入口，并等待旧缓存刷新。修正解析后可仅重启 `maya-admin`，触发该应用路由重新加载及证书重试。
+
 ## 首次接入
 
 1. 将代码推送 `publish`，等待 CI 验证并发布两镜像、生成 `deploy` 分支。核对工作流摘要与 `deploy/release.json`。
