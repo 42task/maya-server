@@ -91,6 +91,11 @@ export async function migrate(store: MysqlStore) {
     const [feedbackParent] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='parent_id' LIMIT 1");
     if (!feedbackParent.length) await db.query(addThread);
     await db.query(createReactions);
+    const [feedbackTitle] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='title' LIMIT 1");
+    if (!feedbackTitle.length) {
+      await db.query(await readFile(new URL('../database/014-design-feedback-title.sql', import.meta.url), 'utf8'));
+    }
   } catch (error) {
     failed = true;
     migrationError = error;

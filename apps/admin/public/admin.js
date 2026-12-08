@@ -36,6 +36,7 @@ const feedbackSubmissionMessages = {
 let currentPage = 'overview';
 let leaderboardPeriod = 'all';
 let leaderboardMetric = 'score';
+let feedbackQuery = '';
 const leaderboardMetrics = {
   score: { label: '成绩榜', column: '最佳成绩', empty: '排行榜暂无成绩。',
     all: '按玩家历史最佳成绩排序，分数相同的玩家共享名次。',
@@ -246,6 +247,7 @@ async function startLogin(view, message = '') {
 }
 function showLogin(message = '') {
   stopLogin(); signedIn = false; generation++;
+  feedbackQuery = '';
   clearTimeout(noticeTimer); notice.hidden = true;
   document.querySelectorAll('dialog').forEach(dialog => dialog.close());
   const main = node('main', 'login'), card = node('section', 'login-card');
@@ -341,6 +343,8 @@ function playerCell(player) {
 async function loadPage(page = currentPage) {
   if (!signedIn || !Object.hasOwn(pageInfo, page)) return;
   currentPage = page;
+  if (page !== 'feedbackBoard') feedbackQuery = '';
+  const requestedQuery = feedbackQuery;
   const epoch = ++generation;
   const requestedPeriod = leaderboardPeriod;
   const requestedMetric = leaderboardMetric;
@@ -370,7 +374,8 @@ async function loadPage(page = currentPage) {
   const refresh = button('刷新', () => loadPage(page)); refresh.disabled = true;
   head.append(title, refresh);
   const result = node('div'); result.append(node('p', 'empty', '正在加载…')); result.setAttribute('aria-busy', 'true');
-  content.replaceChildren(head, result);
+  if (page === 'feedbackBoard') content.replaceChildren(head, feedbackSearchForm(requestedQuery), result);
+  else content.replaceChildren(head, result);
   try {
     const paths = {
       overview: '/admin/overview',
@@ -380,16 +385,18 @@ async function loadPage(page = currentPage) {
       feedbackBoard: DESIGN_FEEDBACK_PATH + '/board',
       designFeedback: DESIGN_FEEDBACK_PATH,
     };
-    const data = await request(paths[page]);
+    const data = requestedQuery
+      ? await request(DESIGN_FEEDBACK_PATH + '/search', { method: 'POST', body: { query: requestedQuery } })
+      : await request(paths[page]);
     if (epoch !== generation || !signedIn) return;
     if (page === 'leaderboard' && ((data.metric !== undefined && data.metric !== requestedMetric) || (data.period !== undefined && data.period !== requestedPeriod))) throw new Error('服务返回的排行榜类型或周期不匹配，请刷新后重试。');
-    result.replaceChildren(renderPage(page, data, requestedMetric));
+    result.replaceChildren(renderPage(page, data, requestedMetric, Boolean(requestedQuery)));
   } catch (failure) {
     if (epoch !== generation || !signedIn) return;
     const error = node('div', 'error', failure.message); error.setAttribute('role', 'alert'); result.replaceChildren(error);
   } finally { refresh.disabled = false; result.setAttribute('aria-busy', 'false'); }
 }
-function renderPage(page, data, metric = 'score') {
+function renderPage(page, data, metric = 'score', searching = false) {
   if (page === 'overview') {
     const cards = node('div', 'cards');
     for (const [key, title] of [['users', '玩家总数'], ['verifiedUsers', '已验证手机号'], ['boundDevices', '已绑定账号'], ['submittedRuns', '已提交成绩']]) {
@@ -413,21 +420,59 @@ function renderPage(page, data, metric = 'score') {
     row.append(cell(run.id, 'wrap'), cell((run.nickname || '未设置昵称') + ' · ' + run.userId, 'wrap'), cell(run.score, 'num'), status, cell(date(run.createdAt)), action);
     return row;
   }), '还没有已提交的成绩。');
-  if (page === 'feedbackBoard') return renderFeedbackBoard(data);
+  if (page === 'feedbackBoard') return renderFeedbackBoard(data, searching);
   if (page === 'designFeedback') return renderDesignFeedback(data);
   const board = leaderboardMetrics[metric];
   return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
     const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), playerCell(entry), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
   }), board.empty);
 }
+function feedbackSearchForm(query) {
+  const form = node('form', 'feedback-search');
+  form.setAttribute('role', 'search');
+  const label = node('label', 'sr-only', '标题、昵称或完整手机号');
+  const input = node('input');
+  input.id = 'feedback-search-query';
+  input.type = 'search';
+  input.required = true;
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  input.placeholder = '标题、昵称或完整手机号';
+  input.value = query;
+  label.htmlFor = input.id;
+  const search = button('搜索');
+  search.type = 'submit';
+  form.append(label, input, search);
+  function refreshSearch(value) {
+    feedbackQuery = value;
+    loadPage('feedbackBoard');
+    document.querySelector('#feedback-search-query')?.focus();
+  }
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    const value = input.value.trim();
+    const error = feedbackShortTextError(value, '搜索词');
+    if (error) { input.setCustomValidity(error); input.reportValidity(); input.setCustomValidity(''); return; }
+    refreshSearch(value);
+  });
+  if (query) form.append(button('清除搜索', () => refreshSearch('')));
+  return form;
+}
+function feedbackExcerpt(text, limit) {
+  const characters = Array.from(text.trim().replace(/\s+/g, ' '));
+  return characters.length > limit ? characters.slice(0, limit).join('') + '…' : characters.join('');
+}
+function feedbackTitle(item) {
+  if (item.title) return item.title;
+  const content = typeof item.content === 'string' ? item.content.trim() : '';
+  const firstLine = content.split('\n', 1)[0].trim();
+  return Array.from(firstLine).slice(0, 60).join('');
+}
 function feedbackParentContext(feedback) {
   if (typeof feedback.parentId !== 'string' || !feedback.parentId) return '';
   const reference = '原留言 #' + feedback.parentId;
   const parentContent = typeof feedback.parentContent === 'string' ? feedback.parentContent.trim() : '';
-  if (!parentContent) return reference;
-  const characters = Array.from(parentContent.replace(/\s+/g, ' '));
-  const excerpt = characters.length > 100 ? characters.slice(0, 100).join('') + '…' : characters.join('');
-  return reference + ' · ' + excerpt;
+  return [reference, feedback.parentTitle, feedbackExcerpt(parentContent, 100)].filter(Boolean).join(' · ');
 }
 function feedbackStatusBadge(status) {
   const known = Object.hasOwn(feedbackStatuses, status);
@@ -452,19 +497,22 @@ function renderDesignFeedback(data) {
     }
     const actionCell = cell('—');
     if (actions.children.length) actionCell.replaceChildren(actions);
-    const content = cell(feedback.content, 'feedback-content');
+    const content = cell('', 'feedback-content');
     const parentContext = feedbackParentContext(feedback);
     if (parentContext) {
       const context = node('div', 'feedback-parent');
       context.append(node('span', 'badge', '回复'), node('small', '', parentContext));
-      content.replaceChildren(context, node('p', '', feedback.content));
+      content.append(context);
+    } else if (feedback.title) {
+      content.append(node('strong', 'feedback-title', feedback.title));
     }
+    content.append(node('p', '', feedback.content));
     row.append(cell(feedback.nickname || '未设置昵称', 'wrap'), content, cell(date(feedback.createdAt)), status, actionCell);
     return row;
   });
   return table(['昵称', '留言内容', '提交时间', '审核状态', '操作'], rows, '还没有留言。');
 }
-function feedbackEntry(item, privateEntry = false) {
+function feedbackEntry(item, { privateEntry = false, reply = false } = {}) {
   const entry = node('div', 'feedback-board-entry');
   const meta = node('div', 'feedback-board-meta');
   if (privateEntry) {
@@ -475,10 +523,11 @@ function feedbackEntry(item, privateEntry = false) {
     meta.append(node('strong', '', item.nickname || '未设置昵称'));
   }
   meta.append(node('small', '', date(item.createdAt)));
+  if (!reply) entry.append(node('h3', 'feedback-title', feedbackTitle(item)));
   entry.append(meta, node('p', 'feedback-board-text', item.content));
   return entry;
 }
-function renderFeedbackBoard(data) {
+function renderFeedbackBoard(data, searching) {
   const board = node('div', 'feedback-board');
   const canPost = data.canPost === true;
   if (canPost) {
@@ -491,7 +540,7 @@ function renderFeedbackBoard(data) {
   const mine = node('details', 'panel feedback-thread');
   mine.append(node('summary', '', '我的投稿'));
   if (Array.isArray(data.mine) && data.mine.length) {
-    for (const item of data.mine) mine.append(feedbackEntry(item, true));
+    for (const item of data.mine) mine.append(feedbackEntry(item, { privateEntry: true, reply: Boolean(item.parentId) }));
   } else {
     mine.append(node('p', 'muted feedback-board-entry', '还没有投稿。'));
   }
@@ -500,7 +549,7 @@ function renderFeedbackBoard(data) {
   const approved = items(data);
   if (!approved.length) {
     const empty = node('div', 'panel');
-    empty.append(node('p', 'empty', '还没有已上墙的留言。'));
+    empty.append(node('p', 'empty', searching ? '没有符合条件的留言。' : '还没有已上墙的留言。'));
     board.append(empty);
   }
   for (const item of approved) {
@@ -510,7 +559,7 @@ function renderFeedbackBoard(data) {
     if (Array.isArray(item.replies) && item.replies.length) {
       const replies = node('div', 'feedback-replies');
       replies.setAttribute('aria-label', '已上墙的回复');
-      for (const reply of item.replies) replies.append(feedbackEntry(reply));
+      for (const reply of item.replies) replies.append(feedbackEntry(reply, { reply: true }));
       thread.append(replies);
     }
     board.append(thread);
@@ -522,22 +571,30 @@ function feedbackTextError(text) {
   return length < 3 || length > 500 || /[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\t]/g, ''))
     ? '请输入 3–500 个有效字符。' : '';
 }
+function feedbackShortTextError(text, label) {
+  return !text || Array.from(text).length > 60 || /[\p{Cc}\p{Cs}]/u.test(text)
+    ? '请输入 1–60 个有效字符作为' + label + '。' : '';
+}
 function composeFeedback(parent) {
   const parentId = parent?.id;
-  const parentContext = feedbackParentContext({ parentId, parentContent: parent?.content });
+  const parentContext = feedbackParentContext({ parentId, parentTitle: parent?.title, parentContent: parent?.content });
+  const titleField = { label: '留言标题', placeholder: '输入 1–60 个字符', singleLine: true, error: text => feedbackShortTextError(text, '标题') };
+  const contentField = { label: parent ? '回复内容' : '留言正文', placeholder: '输入 3–500 个字符', error: feedbackTextError };
   let draft;
   mutationDialog({
     title: parent ? '回复留言' : '写留言',
     description: ['内容通过审核后会显示在设计师留言板。', parentContext].filter(Boolean).join('\n\n'),
     submitText: '提交审核',
     submitClass: 'primary',
-    field: { label: parent ? '回复内容' : '留言内容', placeholder: '输入 3–500 个字符', error: feedbackTextError },
-    async action(content) {
-      if (draft?.content !== content) draft = { content, submissionId: crypto.randomUUID() };
+    fields: parent ? [contentField] : [titleField, contentField],
+    async action(...values) {
+      const [title, content] = parent ? [undefined, values[0]] : values;
+      if (!draft || draft.content !== content || draft.title !== title) {
+        const submissionId = crypto.randomUUID();
+        draft = parent ? { content, submissionId, parentId } : { title, content, submissionId };
+      }
       try {
-        const response = await request(DESIGN_FEEDBACK_PATH, {
-          method: 'POST', body: parentId ? { ...draft, parentId } : draft,
-        });
+        const response = await request(DESIGN_FEEDBACK_PATH, { method: 'POST', body: draft });
         const status = response?.item?.status;
         if (!Object.hasOwn(feedbackSubmissionMessages, status)) throw new Error('提交结果未确认，请重试。');
         return feedbackSubmissionMessages[status];
@@ -548,23 +605,23 @@ function composeFeedback(parent) {
     },
   });
 }
-function mutationDialog({ title, description, submitText, field, action, successText, submitClass = 'danger' }) {
+function mutationDialog({ title, description, submitText, fields = [], action, successText, submitClass = 'danger' }) {
   const epoch = generation;
   const isCurrentPage = () => signedIn && epoch === generation;
   const dialog = node('dialog');
   const form = node('form');
   const heading = node('h2', '', title); heading.id = 'mutation-title'; dialog.setAttribute('aria-labelledby', heading.id);
   form.append(heading, node('p', 'muted', description));
-  let input;
-  if (field) {
+  const inputs = fields.map(field => {
     const label = node('label', 'field', field.label);
-    input = node('textarea');
+    const input = node(field.singleLine ? 'input' : 'textarea');
     input.required = true;
     if (field.maxLength) input.maxLength = field.maxLength;
     input.placeholder = field.placeholder;
     label.append(input);
     form.append(label);
-  }
+    return { input, validate: field.error };
+  });
   const error = node('div', 'error'); error.hidden = true; error.setAttribute('role', 'alert');
   const controls = node('div', 'dialog-actions'), cancel = button('取消', () => dialog.close()), submit = button(submitText, null, submitClass); submit.type = 'submit';
   controls.append(cancel, submit); form.append(error, controls); dialog.append(form); document.body.append(dialog);
@@ -574,24 +631,32 @@ function mutationDialog({ title, description, submitText, field, action, success
   form.addEventListener('submit', async event => {
     event.preventDefault();
     if (pending || !isCurrentPage() || !form.reportValidity()) return;
-    const text = input?.value.trim();
-    const inputError = field?.error(text);
-    if (inputError) { input.setCustomValidity(inputError); input.reportValidity(); input.setCustomValidity(''); return; }
-    pending = true; cancel.disabled = true; submit.disabled = true; if (input) input.disabled = true; error.hidden = true;
+    const values = [];
+    for (const { input, validate } of inputs) {
+      const value = input.value.trim();
+      const inputError = validate(value);
+      if (inputError) { input.setCustomValidity(inputError); input.reportValidity(); input.setCustomValidity(''); return; }
+      values.push(value);
+    }
+    pending = true; cancel.disabled = true; submit.disabled = true; error.hidden = true;
+    for (const { input } of inputs) input.disabled = true;
     try {
-      const outcome = await action(text);
+      const outcome = await action(...values);
       dialog.close();
       if (isCurrentPage()) { notify(successText ?? outcome); await loadPage(); }
     }
     catch (failure) { if (isCurrentPage() && dialog.isConnected) { error.textContent = failure.message; error.hidden = false; } }
-    finally { pending = false; cancel.disabled = false; submit.disabled = false; if (input) input.disabled = false; }
+    finally {
+      pending = false; cancel.disabled = false; submit.disabled = false;
+      for (const { input } of inputs) input.disabled = false;
+    }
   });
   dialog.showModal();
-  (input || cancel).focus();
+  (inputs[0]?.input || cancel).focus();
 }
 function voidRun(run) {
   mutationDialog({ title: '作废这条成绩？', description: '成绩 ' + run.id + '，得分 ' + run.score + '。原始记录会保留，排行榜将重新计算。', submitText: '确认作废',
-    field: { label: '作废理由', placeholder: '填写可供追溯的理由', maxLength: 256, error: text => text ? '' : '请填写作废理由。' },
+    fields: [{ label: '作废理由', placeholder: '填写可供追溯的理由', maxLength: 256, error: text => text ? '' : '请填写作废理由。' }],
     action: reason => request('/admin/runs/' + encodeURIComponent(run.id) + '/void', { method: 'POST', body: { reason } }), successText: '成绩已作废，排行榜已更新。' });
 }
 function revokeUser(user) {
@@ -603,7 +668,7 @@ function decideDesignFeedback(feedback, decision) {
   const parentContext = feedbackParentContext(feedback);
   mutationDialog({
     title: label + (parentContext ? '这条回复？' : '这条留言？'),
-    description: [description, parentContext, feedback.content].filter(Boolean).join('\n\n'),
+    description: [description, parentContext, feedback.title, feedback.content].filter(Boolean).join('\n\n'),
     submitText: '确认' + label,
     submitClass: className || 'primary',
     action: () => request(DESIGN_FEEDBACK_PATH + '/' + encodeURIComponent(feedback.id) + '/' + decision, {

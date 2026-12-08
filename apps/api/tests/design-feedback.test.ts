@@ -8,13 +8,22 @@ import { MemoryStore, MemoryTickets, TestWeChat } from './support/memory.ts';
 
 test('feedback validates Unicode length, normalizes newlines and rejects malformed submission keys', () => {
   const submissionId = 'feedback-test-key-1';
-  assert.deepEqual(feedbackBody({ content: '  想加教程🦆\r\n谢谢！ ', submissionId }), { content: '想加教程🦆\n谢谢！', submissionId, parentId: null });
-  assert.equal(feedbackBody({ content: '🦆'.repeat(500), submissionId }).content.length, 1000);
-  for (const content of ['两个', '🦆'.repeat(501), '含\0控制符', '含\uD800孤立代理', ['不应接受数组']]) {
-    assert.throws(() => feedbackBody({ content, submissionId }), { code: 'INVALID_DESIGN_FEEDBACK' });
+  const title = '练习模式';
+  assert.deepEqual(feedbackBody({ title: '  练习模式 ', content: '  想加教程🦆\r\n谢谢！ ', submissionId }),
+    { title, content: '想加教程🦆\n谢谢！', submissionId, parentId: null });
+  assert.equal(feedbackBody({ title: '🦆'.repeat(60), content: '🦆'.repeat(500), submissionId }).title?.length, 120);
+  assert.equal(feedbackBody({ title, content: '🦆'.repeat(500), submissionId }).content.length, 1000);
+  for (const value of [undefined, null, '', '   ', '🦆'.repeat(61), '两\0字', '孤立\uD800', ['不应接受数组']]) {
+    assert.throws(() => feedbackBody({ title: value, content: '想加教程', submissionId }), { code: 'INVALID_DESIGN_FEEDBACK_TITLE' });
   }
-  assert.throws(() => feedbackBody({ content: '想加教程', submissionId: 'forged key !' }), { code: 'INVALID_SUBMISSION_ID' });
+  for (const content of ['两个', '🦆'.repeat(501), '含\0控制符', '含\uD800孤立代理', ['不应接受数组']]) {
+    assert.throws(() => feedbackBody({ title, content, submissionId }), { code: 'INVALID_DESIGN_FEEDBACK' });
+  }
+  assert.throws(() => feedbackBody({ title, content: '想加教程', submissionId: 'forged key !' }), { code: 'INVALID_SUBMISSION_ID' });
   assert.throws(() => feedbackBody({ content: '想加教程', submissionId, parentId: '' }), { code: 'INVALID_DESIGN_FEEDBACK_PARENT' });
+  const reply = { content: '想加教程', submissionId, parentId: 'a'.repeat(32) };
+  assert.deepEqual(feedbackBody(reply), { ...reply, title: null });
+  assert.throws(() => feedbackBody({ ...reply, title }), { code: 'INVALID_DESIGN_FEEDBACK_TITLE' });
   assert.equal(feedbackReaction({ reaction: null }), null);
   assert.throws(() => feedbackReaction({}), { code: 'INVALID_DESIGN_FEEDBACK_REACTION' });
   assert.throws(() => feedbackReaction({ reaction: 'up' }), { code: 'INVALID_DESIGN_FEEDBACK_REACTION' });
@@ -25,30 +34,37 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const owner = await store.login(appId, 'verified-openid'), origin = 'https://feedback.test';
   const token = secret();
   await store.createSession({ hash: hash(token), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
-  const item = { id: 'a'.repeat(32), parentId: 'c'.repeat(32), content: '眼镜上可以加练习模式', status: 'pending' as const, createdAt: new Date().toISOString() };
+  const item = { id: 'a'.repeat(32), parentId: null, title: '练习模式', content: '眼镜上可以加练习模式', status: 'pending' as const, createdAt: new Date().toISOString() };
+  const reply = { ...item, id: 'c'.repeat(32), parentId: item.id, title: null };
   const attempt = { item, nickname: '真玩家', openid: 'verified-openid', attemptId: 'b'.repeat(32) };
+  const replyAttempt = { ...attempt, item: reply };
   const adminToken = secret(), adminHash = hash(adminToken);
   await store.createSession({ hash: adminHash, userId: null, kind: 'admin', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   let bound = false;
   const repository: DesignFeedbackRepository = {
-    async start(actualApp, userId, content, submissionId, parentId) {
+    async start(actualApp, userId, content, submissionId, parentId, title) {
+      const submitted = parentId === null ? attempt : replyAttempt;
       assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(content, item.content);
-      assert.equal(submissionId, 'feedback-test-key-2'); assert.equal(parentId, item.parentId);
+      assert.equal(submissionId, 'feedback-test-key-2'); assert.equal(parentId, submitted.item.parentId);
+      assert.equal(title, submitted.item.title);
       if (!bound) throw new ApiError(403, 'DESIGN_FEEDBACK_BINDING_REQUIRED', '请先绑定');
-      return { item, attempt };
+      return { item: submitted.item, attempt: submitted };
     },
-    async finish(actualAttempt, status) { assert.equal(actualAttempt, attempt); return { ...item, status }; },
+    async finish(actualAttempt, status) {
+      assert.ok(actualAttempt === attempt || actualAttempt === replyAttempt);
+      return { ...actualAttempt.item, status };
+    },
     async list(actualApp, userId) {
       assert.equal(actualApp, appId); assert.ok(userId === null || userId === owner.id);
       return { items: [], mine: [], canPost: userId !== null && bound };
     },
     async react(actualApp, userId, id, reaction) {
-      assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(id, item.parentId); assert.equal(bound, false);
+      assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(id, item.id); assert.equal(bound, false);
       return { id, likes: reaction === 'like' ? 1 : 0, dislikes: reaction === 'dislike' ? 1 : 0, myReaction: reaction };
     },
     async queue(actualApp, limit) {
       assert.equal(actualApp, appId); assert.equal(limit, 50);
-      return [{ ...item, status: 'error', nickname: attempt.nickname, retryable: true, parentContent: '练习模式建议' }];
+      return [{ ...reply, status: 'error', nickname: attempt.nickname, retryable: true, parentContent: item.content, parentTitle: item.title }];
     },
     async decide() { throw new Error('Unauthenticated admin request reached the store'); },
     async retry(actualApp, itemId, actor) {
@@ -57,11 +73,12 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
     },
   };
   type TestDecision = 'pass' | 'risky' | 'review' | 'failure' | 'unrecognized';
-  let result: TestDecision, calls = 0;
+  let result: TestDecision, calls = 0, expectedModerationTitle: string | null = item.title;
   const wechat: WeChat = new TestWeChat();
   wechat.checkText = async (payload, openid) => {
     calls++;
-    assert.equal(payload, '[nickname]真玩家\n[content]' + item.content);
+    const titleLine = expectedModerationTitle === null ? '' : '[title]' + expectedModerationTitle + '\n';
+    assert.equal(payload, '[nickname]真玩家\n' + titleLine + '[content]' + item.content);
     assert.equal(openid, 'verified-openid');
     if (result === 'failure') throw new Error('sensitive provider error');
     return result as 'pass' | 'risky' | 'review';
@@ -74,7 +91,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const path = `/games/${GAME_ID}/design-feedback`;
   const submit = (bearer?: string) => fetch(base + path, { method: 'POST', headers: {
     'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}),
-  }, body: JSON.stringify({ content: item.content, parentId: item.parentId, submissionId: 'feedback-test-key-2', openid: 'attacker', status: 'approved', userId: 'wrong' }) });
+  }, body: JSON.stringify({ title: ' ' + item.title + ' ', content: item.content, submissionId: 'feedback-test-key-2', openid: 'attacker', status: 'approved', userId: 'wrong' }) });
   assert.equal((await submit()).status, 401);
   assert.equal((await submit(token)).status, 403);
   assert.equal(calls, 0);
@@ -82,12 +99,12 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.deepEqual(await (await feed()).json(), { items: [], mine: [], canPost: false });
   assert.deepEqual(await (await feed(token)).json(), { items: [], mine: [], canPost: false });
   assert.equal((await feed('not-verified')).status, 401);
-  const react = (reaction: unknown, bearer?: string) => fetch(base + path + '/' + item.parentId + '/reaction', { method: 'POST', headers: {
+  const react = (reaction: unknown, bearer?: string) => fetch(base + path + '/' + item.id + '/reaction', { method: 'POST', headers: {
     'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}),
   }, body: JSON.stringify({ reaction, userId: 'untrusted' }) });
   assert.equal((await react('like')).status, 401);
   assert.equal((await react('invalid', token)).status, 422);
-  assert.deepEqual(await (await react('dislike', token)).json(), { id: item.parentId, likes: 0, dislikes: 1, myReaction: 'dislike' });
+  assert.deepEqual(await (await react('dislike', token)).json(), { id: item.id, likes: 0, dislikes: 1, myReaction: 'dislike' });
   assert.equal((await fetch(base + '/admin/design-feedback', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
   bound = true;
   assert.deepEqual(await (await feed(token)).json(), { items: [], mine: [], canPost: true });
@@ -103,7 +120,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const cookie = 'leqi_admin=' + adminToken;
   const queue = await fetch(base + '/admin/design-feedback', { headers: { Cookie: cookie } });
   assert.equal(queue.status, 200);
-  assert.deepEqual(await queue.json(), { items: [{ ...item, status: 'error', nickname: attempt.nickname, retryable: true, parentContent: '练习模式建议' }] });
+  assert.deepEqual(await queue.json(), { items: [{ ...reply, status: 'error', nickname: attempt.nickname, retryable: true, parentContent: item.content, parentTitle: item.title }] });
   const retry = (requestOrigin: string) => fetch(base + '/admin/design-feedback/' + item.id + '/retry', { method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: requestOrigin }, body: '{}' });
   assert.equal((await retry('https://other.test')).status, 403);
@@ -114,9 +131,9 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.equal(calls, 6);
   const adminBoard = (adminCookie: string) => fetch(base + '/admin/design-feedback/board', { headers: { Cookie: adminCookie } });
   assert.deepEqual(await (await adminBoard(cookie)).json(), { items: [], mine: [], canPost: false });
-  const adminSubmit = (adminCookie: string, requestOrigin = origin) => fetch(base + '/admin/design-feedback', { method: 'POST', headers: {
+  const adminSubmit = (adminCookie: string, requestOrigin = origin, replying = false) => fetch(base + '/admin/design-feedback', { method: 'POST', headers: {
     'Content-Type': 'application/json', Cookie: adminCookie, Origin: requestOrigin,
-  }, body: JSON.stringify({ content: item.content, parentId: item.parentId, submissionId: 'feedback-test-key-2' }) });
+  }, body: JSON.stringify({ content: item.content, submissionId: 'feedback-test-key-2', ...(replying ? { parentId: item.id } : { title: item.title }) }) });
   assert.equal((await adminSubmit(cookie)).status, 403);
   const miniAdmin = secret();
   await store.createSession({ hash: hash(miniAdmin), userId: owner.id, kind: 'admin', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -128,5 +145,83 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const adminPosted = await adminSubmit(miniAdminCookie);
   assert.equal(adminPosted.status, 200);
   assert.deepEqual(await adminPosted.json(), { item: { ...item, status: 'approved' } });
-  assert.equal(calls, 7);
+  expectedModerationTitle = null;
+  const adminReplied = await adminSubmit(miniAdminCookie, origin, true);
+  assert.equal(adminReplied.status, 200);
+  assert.deepEqual(await adminReplied.json(), { item: { ...reply, status: 'approved' } });
+  assert.equal(calls, 8);
+});
+
+test('HTTP feedback search requires mini login for complete phone numbers, keeps search bodies private and rate-limits', async t => {
+  const store = new MemoryStore(), tickets = new MemoryTickets(), appId = 'wx-test-feedback-search';
+  const origin = 'https://feedback.test';
+  const owner = await store.login(appId, 'search-viewer'), admin = await store.login(appId, 'search-admin');
+  const miniToken = secret(), adminToken = secret(), deviceToken = secret();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  await store.createSession({ hash: hash(miniToken), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt });
+  await store.createSession({ hash: hash(adminToken), userId: admin.id, kind: 'admin', agentDeviceId: null, expiresAt });
+  await store.createSession({ hash: hash(deviceToken), userId: owner.id, kind: 'device', agentDeviceId: null, expiresAt });
+  const calls: { app: string; userId: string | null; search: Parameters<DesignFeedbackRepository['list']>[2] }[] = [];
+  const responseShape = { items: [], mine: [], canPost: false };
+  const unexpected = async () => { throw new Error('Search must only call the read method'); };
+  const repository: DesignFeedbackRepository = {
+    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected,
+    async list(app, userId, search) { calls.push({ app, userId, search }); return responseShape; },
+  };
+  const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, publicOrigin: origin,
+    adminPassword: 'design-feedback-test-password', designFeedback: repository });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = `http://127.0.0.1:${address.port}/api/v1`;
+  const playerPath = `/games/${GAME_ID}/design-feedback/search`, adminPath = '/admin/design-feedback/search';
+  const phone = '13800138023', normalized = '+86' + phone;
+  const international = '+12025550123';
+  const phoneQueries = [[phone, normalized], [normalized, normalized],
+    [international, international], ['+1 (202) 555-0123', international]];
+  const bearer = { Authorization: 'Bearer ' + miniToken };
+  const cookie = { Cookie: 'leqi_admin=' + adminToken };
+  const search = (path: string, query: unknown, headers?: Record<string, string>) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ query }),
+  });
+  async function expectError(result: Response, status: number, code: string) {
+    assert.equal(result.status, status);
+    const body = await result.json();
+    assert.equal(body.error.code, code);
+    for (const [value] of phoneQueries) assert.equal(JSON.stringify(body).includes(value), false);
+  }
+
+  assert.deepEqual(await (await search(playerPath, ' 教程 ')).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: null, search: { kind: 'text', value: '教程' } });
+  for (const query of ['', '  ', '🦆'.repeat(61), ['教程']]) {
+    await expectError(await search(playerPath, query), 422, 'INVALID_DESIGN_FEEDBACK_SEARCH');
+  }
+  const beforeRejected = calls.length;
+  for (const [query] of phoneQueries) {
+    await expectError(await search(playerPath, query), 401, 'DESIGN_FEEDBACK_SEARCH_LOGIN_REQUIRED');
+  }
+  await expectError(await search(playerPath, normalized, { Authorization: 'Bearer ' + deviceToken }), 401, 'LOGIN_REQUIRED');
+  assert.equal(calls.length, beforeRejected);
+  for (const [query, value] of phoneQueries) {
+    assert.deepEqual(await (await search(playerPath, query, bearer)).json(), responseShape);
+    assert.deepEqual(calls.at(-1), { app: appId, userId: owner.id, search: { kind: 'phone', value } });
+  }
+
+  await expectError(await search(adminPath, normalized, { Origin: origin }), 401, 'ADMIN_LOGIN_REQUIRED');
+  assert.equal((await search(adminPath, normalized, { ...cookie, Origin: 'https://other.test' })).status, 403);
+  assert.deepEqual(await (await search(adminPath, international, { ...cookie, Origin: origin })).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: admin.id, search: { kind: 'phone', value: international } });
+
+  let limited = false;
+  for (let i = 0; i < 120; i++) {
+    const result = await search(playerPath, `1380013${String(i).padStart(4, '0')}`, bearer);
+    if (result.status === 429) {
+      limited = true;
+      break;
+    }
+    assert.equal(result.status, 200);
+    await result.body?.cancel();
+  }
+  assert.equal(limited, true);
+  assert.ok([...tickets.counts.keys()].every(key => !key.includes('1380013')));
 });

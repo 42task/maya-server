@@ -9,7 +9,7 @@ const source = await readFile(new URL('../public/admin.js', import.meta.url), 'u
 const challengePath = '/api/v1/admin/auth/challenges';
 
 class Element {
-  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.events = {}; this._text = ''; }
+  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.events = {}; this._text = ''; this.value = ''; }
   set textContent(value) { this.replaceChildren(); this._text = String(value); }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
   get isConnected() { return this.tag === 'body' || this.parent?.isConnected === true; }
@@ -485,15 +485,20 @@ async function openFeedbackBoard(data) {
 }
 
 const parentNote = {
-  id: 'a'.repeat(32), nickname: '<b>作者</b>', content: '<img>已上墙原文', createdAt,
+  id: 'a'.repeat(32), title: '<b>原留言标题</b>', nickname: '<b>作者</b>', content: '<img>已上墙原文', createdAt,
   replies: [{ id: 'b'.repeat(32), nickname: '回复者', content: '<script>已上墙回复', createdAt }],
 };
 
 test('the Admin board renders plain text threads and own statuses without offering an unbound account authoring', async () => {
-  const h = await openFeedbackBoard({ items: [parentNote], mine: [feedbackRow(1, 'review')], canPost: false });
+  const legacyNote = { ...parentNote, id: 'c'.repeat(32), title: null, content: '旧帖第一句。\n还有正文', replies: [] };
+  const ownReply = { ...feedbackRow(2, 'review'), title: null, parentId: parentNote.id, content: '我的回复' };
+  const h = await openFeedbackBoard({ items: [parentNote, legacyNote], mine: [feedbackRow(1, 'review'), ownReply], canPost: false });
   assert.match(h.app.textContent, /已绑定眼镜的小程序账号/);
   assert.match(h.app.textContent, /<b>作者<\/b>.*<img>已上墙原文.*<script>已上墙回复/u);
-  assert.match(h.app.textContent, /我的投稿待人工复核/);
+  assert.match(h.app.textContent, /我的投稿第一行待人工复核/);
+  assert.deepEqual(h.app.all().filter(element => element.tag === 'h3').map(element => element.textContent), [
+    '第一行', '<b>原留言标题</b>', '旧帖第一句。',
+  ]);
   assert.equal(h.app.all().some(element => ['img', 'b', 'script'].includes(element.tag)), false);
   assert.equal(h.app.all().some(element => element.tag === 'button' && ['写留言', '回复'].includes(element.textContent)), false);
 });
@@ -505,11 +510,19 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
   let dialog = h.document.querySelectorAll('dialog')[0];
   let form = dialog.children[0];
   let field = dialog.all().find(element => element.tag === 'textarea');
+  const titleField = dialog.all().find(element => element.tag === 'input');
+  assert.ok(titleField);
   const event = { preventDefault() {} };
   field.value = '字';
+  titleField.value = '初始标题';
   await form.events.submit(event);
   assert.equal(h.requests.length, 3);
   field.value = '  🐤设计建议  ';
+  titleField.value = '🐤'.repeat(61);
+  await form.events.submit(event);
+  assert.equal(h.requests.length, 3, 'titles longer than 60 Unicode characters are rejected');
+  const title = '🐤'.repeat(60);
+  titleField.value = '  ' + title + '  ';
   const uncertain = form.events.submit(event);
   await form.events.submit(event);
   assert.equal(h.requests.length, 4);
@@ -518,7 +531,7 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
   assert.equal(first.url, feedbackPath);
   assert.equal(first.options.method, 'POST');
   assert.equal(first.options.credentials, 'same-origin');
-  assert.deepEqual(body, { content: '🐤设计建议', submissionId: body.submissionId });
+  assert.deepEqual(body, { title, content: '🐤设计建议', submissionId: body.submissionId });
   assert.match(body.submissionId, /^[0-9a-f-]{36}$/);
   await h.respond(first, { error: { message: '结果未确认' } }, 503);
   await uncertain;
@@ -527,36 +540,120 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
 
   const retry = form.events.submit(event);
   assert.deepEqual(JSON.parse(h.requests[4].options.body), body);
-  const item = { ...feedbackRow(1, 'review'), content: body.content, parentId: null };
-  await h.respond(h.requests[4], { item });
-  assert.equal(h.requests[5].url, feedbackPath + '/board');
-  await h.respond(h.requests[5], { ...boardData, mine: [item] });
+  await h.respond(h.requests[4], { error: { message: '结果仍未确认' } }, 503);
   await retry;
+  titleField.value = '修改后的标题';
+  const edited = form.events.submit(event);
+  const updatedBody = JSON.parse(h.requests[5].options.body);
+  assert.equal(updatedBody.title, '修改后的标题');
+  assert.equal(updatedBody.content, body.content);
+  assert.notEqual(updatedBody.submissionId, body.submissionId, 'a title-only edit receives a new submission identifier');
+  const item = { ...feedbackRow(1, 'review'), title: updatedBody.title, content: body.content, parentId: null };
+  await h.respond(h.requests[5], { item });
+  assert.equal(h.requests[6].url, feedbackPath + '/board');
+  await h.respond(h.requests[6], { ...boardData, mine: [item] });
+  await edited;
   assert.match(h.document.querySelector('#notice').textContent, /等待人工复核/);
-  assert.match(h.app.textContent, /我的投稿待人工复核.*🐤设计建议/u);
+  assert.match(h.app.textContent, /我的投稿修改后的标题待人工复核.*🐤设计建议/u);
 
   click(h.app, '回复');
   dialog = h.document.querySelectorAll('dialog')[0];
   form = dialog.children[0];
   field = dialog.all().find(element => element.tag === 'textarea');
-  assert.match(dialog.textContent, /原留言 #a+ · <img>已上墙原文/);
+  assert.equal(dialog.all().some(element => element.tag === 'input'), false);
+  assert.match(dialog.textContent, /原留言 #a+ · <b>原留言标题<\/b> · <img>已上墙原文/);
   field.value = '<b>回复内容';
   const reply = form.events.submit(event);
-  const replyBody = JSON.parse(h.requests[6].options.body);
+  const replyBody = JSON.parse(h.requests[7].options.body);
   assert.equal(replyBody.parentId, parentNote.id);
   assert.equal(replyBody.content, '<b>回复内容');
+  assert.equal(Object.hasOwn(replyBody, 'title'), false);
   assert.notEqual(replyBody.submissionId, body.submissionId);
-  await h.respond(h.requests[6], { item: { ...feedbackRow(2, 'approved'), parentId: parentNote.id } });
-  await h.respond(h.requests[7], boardData);
+  await h.respond(h.requests[7], { item: { ...feedbackRow(2, 'approved'), title: null, parentId: parentNote.id } });
+  await h.respond(h.requests[8], boardData);
   await reply;
   assert.match(h.document.querySelector('#notice').textContent, /已通过审核并上墙/);
+});
+
+function searchFeedback(h, value) {
+  const form = h.find('feedback-search');
+  const input = h.document.querySelector('#feedback-search-query');
+  input.value = value;
+  form.events.submit({ preventDefault() {} });
+  return h.requests.at(-1);
+}
+
+test('feedback search uses the same-origin POST body and ignores late responses', async () => {
+  const board = { items: [parentNote], mine: [], canPost: false };
+  const h = await openFeedbackBoard(board);
+  const first = searchFeedback(h, '旧搜索');
+  const recent = searchFeedback(h, '  +8613800000000  ');
+  assert.equal(recent.url, feedbackPath + '/search');
+  assert.equal(recent.options.method, 'POST');
+  assert.equal(recent.options.credentials, 'same-origin');
+  assert.deepEqual(JSON.parse(recent.options.body), { query: '+8613800000000' });
+  assert.equal(h.document.querySelector('#feedback-search-query').autocomplete, 'off');
+  assert.doesNotMatch(h.app.textContent, /13800000000/);
+  const matched = { ...parentNote, title: '搜索结果标题' };
+  await h.respond(recent, { ...board, items: [matched] });
+  await h.respond(first, { error: { message: '旧请求已失效' } }, 401);
+  assert.equal(h.signedIn(), true);
+  assert.match(h.app.textContent, /搜索结果标题/);
+  assert.doesNotMatch(h.app.textContent, /旧请求已失效/);
+
+  click(h.app, '刷新');
+  const refresh = h.requests.at(-1);
+  assert.equal(refresh.url, feedbackPath + '/search');
+  assert.equal(refresh.options.body, recent.options.body);
+  await h.respond(refresh, { ...board, items: [] });
+  assert.match(h.app.textContent, /没有符合条件的留言/);
+  click(h.app, '清除搜索');
+  const cleared = h.requests.at(-1);
+  assert.equal(cleared.url, feedbackPath + '/board');
+  assert.equal(cleared.options.method, 'GET');
+  assert.equal(h.document.querySelector('#feedback-search-query').value, '');
+  await h.respond(cleared, board);
+  assert.match(h.app.textContent, /原留言标题/);
+});
+
+test('search failure can be retried and changing pages or signing out clears the term', async () => {
+  const board = { items: [], mine: [], canPost: false };
+  const h = await openFeedbackBoard(board);
+  searchFeedback(h, '  ');
+  searchFeedback(h, '🐤'.repeat(61));
+  assert.equal(h.requests.length, 3);
+  const failed = searchFeedback(h, '测试关键词');
+  await h.respond(failed, { error: { message: '搜索暂不可用' } }, 503);
+  assert.match(h.app.textContent, /搜索暂不可用/);
+  assert.equal(h.document.querySelector('#feedback-search-query').value, '测试关键词');
+  click(h.app, '刷新');
+  const retry = h.requests.at(-1);
+  assert.equal(retry.options.body, failed.options.body);
+  click(h.app, '玩家');
+  await h.respond(h.requests.at(-1), { items: [] });
+  await h.respond(retry, { ...board, items: [parentNote] });
+  assert.doesNotMatch(h.app.textContent, /原留言标题/);
+  click(h.app, '设计师留言板');
+  assert.equal(h.requests.at(-1).url, feedbackPath + '/board');
+  await h.respond(h.requests.at(-1), board);
+
+  const pending = searchFeedback(h, '13800000000');
+  click(h.app, '退出登录');
+  await h.respond(h.requests.at(-1), { ok: true });
+  await h.respond(pending, { ...board, items: [parentNote] });
+  assert.equal(h.signedIn(), false);
+  assert.equal(h.document.querySelector('#feedback-search-query'), undefined);
+  vm.runInContext('showShell()', h.context);
+  assert.equal(h.requests.at(-1).url, feedbackPath + '/board');
+  assert.equal(h.document.querySelector('#feedback-search-query').value, '');
 });
 
 test('the feedback queue renders text literally and uses the server retry flag', async () => {
   const content = '<img src=x onerror=alert(1)>\n第二行';
   const nickname = '<b>昵称</b>';
+  const title = '<em>标题</em>';
   const h = await openFeedbackQueue([
-    { ...feedbackRow(1, 'review'), content, nickname }, feedbackRow(2, 'error', true),
+    { ...feedbackRow(1, 'review'), title, content, nickname }, feedbackRow(2, 'error', true),
     feedbackRow(3, 'pending'), feedbackRow(4, 'pending', true),
     feedbackRow(5, 'approved', true), feedbackRow(6, 'rejected'),
   ]);
@@ -566,15 +663,19 @@ test('the feedback queue renders text literally and uses the server retry flag',
     ['通过', '拒绝'], ['重新审核'], [], ['重新审核'], [], [],
   ]);
   assert.equal(rows[0].children[0].textContent, nickname);
-  assert.equal(rows[0].children[1].textContent, content);
-  assert.equal(h.app.all().some(element => ['img', 'b'].includes(element.tag)), false);
+  assert.equal(rows[0].children[1].children[0].textContent, title);
+  assert.equal(rows[0].children[1].children[1].textContent, content);
+  assert.equal(h.app.all().some(element => ['img', 'b', 'em'].includes(element.tag)), false);
+  click(rows[0], '通过');
+  const dialog = h.document.querySelectorAll('dialog')[0];
+  assert.ok(dialog.textContent.includes(title + '\n\n' + content));
 });
 
 test('reply rows and decisions show a bounded literal excerpt of the original note', async () => {
   const parentContent = '<b>原文</b>\n' + '🐤'.repeat(110);
   const h = await openFeedbackQueue([
     feedbackRow(2, 'approved'),
-    { ...feedbackRow(3, 'review'), content: '<img>回复正文', parentId: '2', parentContent },
+    { ...feedbackRow(3, 'review'), content: '<img>回复正文', parentId: '2', parentTitle: '<b>原标题</b>', parentContent },
     { ...feedbackRow(4, 'pending'), parentId: '1' },
   ]);
   const rows = h.app.all().find(element => element.tag === 'tbody').children;
@@ -582,8 +683,8 @@ test('reply rows and decisions show a bounded literal excerpt of the original no
   const context = rows[1].all().find(element => element.className === 'feedback-parent');
   assert.equal(context.children[0].textContent, '回复');
   const excerpt = context.children[1].textContent;
-  assert.match(excerpt, /^原留言 #2 · <b>原文<\/b> 🐤/);
-  assert.equal(Array.from(excerpt.split(' · ')[1]).length, 101);
+  assert.match(excerpt, /^原留言 #2 · <b>原标题<\/b> · <b>原文<\/b> 🐤/);
+  assert.equal(Array.from(excerpt.split(' · ')[2]).length, 101);
   assert.ok(excerpt.endsWith('🐤…'));
   assert.match(rows[2].textContent, /回复原留言 #1/);
   assert.equal(h.app.all().some(element => ['img', 'b'].includes(element.tag)), false);

@@ -52,6 +52,9 @@
 .badge[data-status="error"], .badge[data-status="rejected"] { background: #fff1ef; color: #a22d29; }
 
 .feedback-board { display: grid; gap: 14px; }
+.feedback-search { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.feedback-search input { flex: 1; min-width: min(100%, 220px); max-width: 420px; }
+.feedback-title { display: block; margin: 0 0 4px; font-size: 16px; overflow-wrap: anywhere; }
 .feedback-thread { padding: 16px 18px; }
 .feedback-thread summary { cursor: pointer; font-weight: 650; }
 .feedback-thread summary + .feedback-board-entry, .feedback-board-entry + .feedback-board-entry { margin-top: 12px; }

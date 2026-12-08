@@ -6,7 +6,7 @@ import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
-import { feedbackBody, feedbackReaction, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
+import { feedbackBody, feedbackReaction, feedbackSearch, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'react' | 'queue' | 'retry' | 'decide'>;
 
@@ -312,7 +312,8 @@ export function createApp(o: AppOptions) {
   async function moderateFeedback(repository: DesignFeedbackRepository, attempt: FeedbackAttempt) {
     let result: 'pass' | 'review' | 'risky' | undefined;
     try {
-      result = await o.wechat.checkText?.(`[nickname]${attempt.nickname}\n[content]${attempt.item.content}`, attempt.openid);
+      const title = attempt.item.title === null ? '' : `[title]${attempt.item.title}\n`;
+      result = await o.wechat.checkText?.(`[nickname]${attempt.nickname}\n${title}[content]${attempt.item.content}`, attempt.openid);
     } catch {
       // Persist a private error state. Provider details may include user data.
     }
@@ -321,9 +322,9 @@ export function createApp(o: AppOptions) {
   }
   async function submitFeedback(userId: string, body: Record<string, unknown>) {
     await o.tickets.limit('design-feedback-write:' + userId, 5, 60);
-    const { content, submissionId, parentId } = feedbackBody(body);
+    const { content, submissionId, parentId, title } = feedbackBody(body);
     const repository = feedbackStore();
-    const { item, attempt } = await repository.start(o.appId, userId, content, submissionId, parentId);
+    const { item, attempt } = await repository.start(o.appId, userId, content, submissionId, parentId, title);
     return { item: attempt ? await moderateFeedback(repository, attempt) : item };
   }
   route('get', '/games/:gameId/design-feedback', async req => {
@@ -337,6 +338,17 @@ export function createApp(o: AppOptions) {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req, ['mini']);
     return submitFeedback(user.id, req.body);
+  });
+  route('post', '/games/:gameId/design-feedback/search', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const userId = req.headers.authorization === undefined ? null : (await account(req, ['mini'])).user.id;
+    if (userId === null) await ipLimit(req, 'design-feedback-search-anonymous', 30);
+    else await o.tickets.limit('design-feedback-search:' + userId, 30, 60);
+    const search = feedbackSearch(req.body);
+    if (search.kind === 'phone' && userId === null) {
+      throw new ApiError(401, 'DESIGN_FEEDBACK_SEARCH_LOGIN_REQUIRED', '请先微信登录后搜索手机号');
+    }
+    return feedbackStore().list(o.appId, userId, search);
   });
   route('post', '/games/:gameId/design-feedback/:id/reaction', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
@@ -404,6 +416,11 @@ export function createApp(o: AppOptions) {
     const session = await admin(req);
     if (!session.userId) throw new ApiError(403, 'DESIGN_FEEDBACK_MINI_ACCOUNT_REQUIRED', '请使用已绑定眼镜的微信小程序账号登录');
     return submitFeedback(session.userId, req.body);
+  });
+  route('post', '/admin/design-feedback/search', async req => {
+    const session = await admin(req);
+    await o.tickets.limit('design-feedback-search-admin:' + session.hash, 30, 60);
+    return feedbackStore().list(o.appId, session.userId, feedbackSearch(req.body));
   });
   route('post', '/admin/design-feedback/:id/:action', async req => {
     const session = await admin(req);
