@@ -61,7 +61,9 @@ before(async () => {
   // Verify the live connection as well as constructor inputs before any DDL/DML.
   const identity = await store.rows('SELECT DATABASE() AS db');
   assert.equal(identity[0].db, 'leqi_test');
-  await migrate(store);
+  // CI starts with an empty disposable schema. Concurrent first startups must
+  // serialize the index check and creation instead of racing ALTER TABLE.
+  await Promise.all(Array.from({ length: 4 }, () => migrate(store)));
 });
 
 after(async () => {
@@ -82,9 +84,9 @@ after(async () => {
   }
 });
 
-test('migration can run repeatedly and preserves existing users and schema constraints', async () => {
+test('migration can run concurrently and preserves existing users and schema constraints', async () => {
   const existing = await user('migration');
-  await migrate(store);
+  await Promise.all(Array.from({ length: 4 }, () => migrate(store)));
   await migrate(store);
   assert.deepEqual(await store.user(existing.id), existing);
   const tables = await store.rows('SHOW TABLES');
