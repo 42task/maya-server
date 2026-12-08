@@ -1,6 +1,7 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
 import { ApiError, GAME_ID, sameMetrics, type Binding, type Metrics, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
+import type { AdminAuthority } from '../../src/admin-login-store.ts';
 
 export class MemoryStore implements Store {
   accounts = new Map<string, User>();
@@ -11,6 +12,7 @@ export class MemoryStore implements Store {
   sessions = new Map<string, Session>();
   rokidBindings = new Map<string, { id: string; accountHash: string }>();
   attempts = new Map<string, Run>();
+  adminAuthorities = new Map<string, AdminAuthority>();
   audit: { id: string; reason: string; actor: string }[] = [];
   failPing = false;
   async ping() { if (this.failPing) throw new Error('test DB failure'); }
@@ -104,12 +106,16 @@ export class MemoryStore implements Store {
     if (result.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
     Object.assign(run, result, { status: 'finished', finishedAt: new Date().toISOString() });
   }
+  async bestScore(userId: string) {
+    return Math.max(0, ...[...this.attempts.values()].filter(run => run.userId === userId && run.status === 'finished').map(run => run.score));
+  }
   async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
     const beijing = new Date(Date.now() + 8 * 3_600_000);
     const monday = Date.UTC(beijing.getUTCFullYear(), beijing.getUTCMonth(), beijing.getUTCDate() - (beijing.getUTCDay() + 6) % 7) - 8 * 3_600_000;
     const nextMonday = monday + 7 * 86_400_000;
     const best = new Map<string, number>();
     for (const run of this.attempts.values()) {
+      if ([...this.adminAuthorities.values()].some(authority => authority.userId === run.userId && authority.appId === this.accountApps.get(run.userId))) continue;
       const finishedAt = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
       if (run.status === 'finished' && (period === 'all' || (finishedAt >= monday && finishedAt < nextMonday))) best.set(run.userId, Math.max(best.get(run.userId) ?? 0, run.score));
     }

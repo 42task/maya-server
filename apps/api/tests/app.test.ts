@@ -4,6 +4,7 @@ import test, { type TestContext } from 'node:test';
 import { createApp, proxyHops } from '../src/app.ts';
 import { hash, secret } from '../src/domain.ts';
 import { MemoryStore, MemoryTickets, TestWeChat } from './support/memory.ts';
+import { MemoryAdminLogin } from './support/admin-memory.ts';
 
 const ORIGIN = 'https://leqi.test';
 const PASSWORD = 'test-admin-password-at-least-16';
@@ -185,6 +186,49 @@ test('score submission binds to both account and device session; exact retry suc
   const board = await f.req('/leaderboard?gameId=leqi-manufacturing&limit=1', { token: a.accessToken });
   assert.deepEqual(board.data.items, [{ rank: 1, userId: alice.user.id, nickname: '', score: 250 }]); assert.deepEqual(board.data.me, board.data.items[0]);
   assert.equal((await f.req('/leaderboard')).data.me, null);
+});
+
+test('persistent administrators keep their results and personal best but never occupy public all-time or weekly ranks', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('administrator', true), ownerDevice = await f.device(owner.accessToken);
+  const old = await f.run(ownerDevice.accessToken, { ...RESULT, score: 500 });
+  assert.equal(old.data.rank, 1);
+  const roles = new MemoryAdminLogin(f.store);
+  assert.equal((await roles.bootstrap('wx-test-app', '+8613800138000'))?.userId, owner.user.id);
+  for (const period of ['all', 'week']) {
+    const empty = await f.req('/leaderboard?period=' + period, { token: owner.accessToken });
+    assert.deepEqual(empty.data.items, []); assert.equal(empty.data.me, null);
+  }
+  const submitted = await f.run(ownerDevice.accessToken, { ...RESULT, score: 600 });
+  assert.equal(submitted.data.score, 600); assert.equal(submitted.data.bestScore, 600); assert.equal(submitted.data.rank, null);
+  const lower = await f.run(ownerDevice.accessToken, { ...RESULT, score: 550 });
+  assert.equal(lower.data.bestScore, 600); assert.equal(lower.data.rank, null);
+  const players = [];
+  for (const [index, score] of [400, 400, 300].entries()) {
+    const mini = await f.login('public-' + index, true), eye = await f.device(mini.accessToken);
+    await f.run(eye.accessToken, { ...RESULT, score }); players.push(mini);
+  }
+  const verify = async () => {
+    for (const period of ['all', 'week']) {
+      const board = await f.req('/leaderboard?period=' + period, { token: owner.accessToken });
+      assert.equal(board.status, 200); assert.equal(board.data.me, null);
+      assert.deepEqual(board.data.items.map((row: any) => row.userId), players.map(player => player.user.id));
+      assert.deepEqual(board.data.items.map((row: any) => row.rank), [1, 1, 3]);
+      const limited = await f.req('/leaderboard?period=' + period + '&limit=2', { token: players[2].accessToken });
+      assert.deepEqual(limited.data.items.map((row: any) => row.rank), [1, 1]);
+      assert.equal(limited.data.me.rank, 3);
+      assert.equal((await f.req('/leaderboard?period=' + period + '&limit=1')).data.items[0].userId, players[0].user.id);
+    }
+  };
+  await verify();
+  roles.authorities.get('wx-test-app')!.active = false;
+  await f.store.updatePhone(owner.user.id, '+8613900139000');
+  await verify();
+  assert.equal(await f.store.bestScore(owner.user.id), 600);
+  const admin = await f.admin();
+  const records = (await f.req('/admin/runs', { cookie: admin.cookie })).data.items.filter((row: any) => row.userId === owner.user.id);
+  assert.equal(records.length, 3); assert.ok(records.some((row: any) => row.id === old.id && row.score === 500));
+  assert.equal(f.store.attempts.get(old.id)?.status, 'finished');
 });
 
 test('score validation and leaderboard protocol reject invalid values; ties use shared competition ranks', async t => {

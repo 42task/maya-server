@@ -161,13 +161,24 @@ export class MysqlStore implements Store {
       await db.execute('INSERT INTO game_best(game_id,user_id,score) VALUES (?,?,?) ON DUPLICATE KEY UPDATE score=GREATEST(score,?)', [GAME_ID, userId, value.score, value.score]);
     });
   }
+  async bestScore(userId: string) {
+    const row = (await this.rows('SELECT score FROM game_best WHERE game_id=? AND user_id=?', [GAME_ID, userId]))[0];
+    return row ? Number(row.score) : 0;
+  }
   async leaderboard(userId: string | null, limit: number, period: Period = 'all') {
     const window = weekWindow();
     const params: any[] = period === 'week' ? [GAME_ID, window.start.slice(0, 23).replace('T', ' '), window.end.slice(0, 23).replace('T', ' ')] : [GAME_ID];
     const source = period === 'week'
       ? "SELECT user_id,MAX(score) AS score FROM game_run WHERE game_id=? AND status='finished' AND finished_at>=? AND finished_at<? GROUP BY user_id"
       : 'SELECT user_id,score FROM game_best WHERE game_id=?';
-    const ranked = 'WITH scores AS (' + source + '), ranked AS (SELECT RANK() OVER (ORDER BY score DESC) AS `rank`,user_id,score FROM scores) ';
+    // Authority rows remain after revocation. An established administrator/root
+    // identity stays ineligible without deleting results or rewriting history.
+    // Filter the candidate set before RANK and LIMIT so public ranks have no gaps
+    // caused by staff records, including scores submitted before role bootstrap.
+    const ranked = 'WITH scores AS (' + source + '), eligible AS (' +
+      'SELECT s.* FROM scores s JOIN game_user u ON u.id=s.user_id ' +
+      'WHERE NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.user_id=s.user_id AND a.appid=u.appid)' +
+      '), ranked AS (SELECT RANK() OVER (ORDER BY score DESC) AS `rank`,user_id,score FROM eligible) ';
     const rows = await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id ORDER BY r.score DESC,r.user_id ASC LIMIT ' + limit, params);
     const own = userId ? (await this.rows(ranked + 'SELECT r.*,u.nickname FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId]))[0] : null;
     return { items: rows.map(rankRow), me: own ? rankRow(own) : null };

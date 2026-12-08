@@ -9,12 +9,12 @@ const expired = () => new ApiError(410, 'ADMIN_CHALLENGE_EXPIRED', '登录二维
 
 /** HTTP-test adapter; durable and transactional behavior is tested against MySQL separately. */
 export class MemoryAdminLogin implements AdminLoginRepository {
-  authorities = new Map<string, AdminAuthority>();
+  authorities: Map<string, AdminAuthority>;
   challenges = new Map<string, Entry>();
   asserted: { appId: string; userId: string }[] = [];
   private consuming = new Set<string>();
   private store: MemoryStore;
-  constructor(store: MemoryStore) { this.store = store; }
+  constructor(store: MemoryStore) { this.store = store; this.authorities = store.adminAuthorities; }
 
   async authority(appId: string) { return this.authorities.get(appId) ?? null; }
   async bootstrap(appId: string, phone?: string) {

@@ -153,8 +153,8 @@ export function createApp(o: AppOptions) {
     const { user, session } = await account(req, ['device']); await o.tickets.limit('result:' + user.id, 30, 60);
     const runId = validId(req.params.runId); const result = metrics(req.body);
     await o.store.finishRun(runId, user.id, session.hash, result);
-    const rank = (await o.store.leaderboard(user.id, 1)).me;
-    return { runId, score: result.score, bestScore: rank?.score ?? 0, rank: rank?.rank ?? null };
+    const [bestScore, board] = await Promise.all([o.store.bestScore(user.id), o.store.leaderboard(user.id, 1)]);
+    return { runId, score: result.score, bestScore, rank: board.me?.rank ?? null };
   });
   route('get', '/leaderboard', async req => {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');

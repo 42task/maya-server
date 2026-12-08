@@ -60,6 +60,7 @@ export interface Store {
   unbindRokid(userId: string, actor: Session): Promise<void>;
   createRun(userId: string, sessionHash: string): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<void>;
+  bestScore(userId: string): Promise<number>;
   leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null }>;
   overview(): Promise<{ users: number; verifiedUsers: number; boundDevices: number; submittedRuns: number }>;
   users(limit: number): Promise<User[]>;
