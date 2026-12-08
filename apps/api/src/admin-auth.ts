@@ -49,6 +49,7 @@ export function registerAdminAuth(app: Express, options: {
   tickets: Tickets;
   authenticateMini: (req: Request) => Promise<{ session: Session; user: User }>;
   login: AdminLoginOptions;
+  canManageAnnouncements?: boolean;
 }) {
   const { repository, codeProvider, rootPhone: configuredPhone, envVersion = 'release' } = options.login;
   const secure = new URL(options.publicOrigin).protocol === 'https:';
@@ -132,6 +133,6 @@ export function registerAdminAuth(app: Express, options: {
       sessionHash: hash(token), expiresAt, ...(previous ? { previousSessionHash: hash(previous) } : {}) });
     setCookie(res, ADMIN_COOKIE, token, SESSION_MS, '/api/v1/admin');
     setCookie(res, BROWSER_COOKIE, '', 0, BASE);
-    res.json({ ok: true });
+    res.json({ ok: true, ...(options.canManageAnnouncements ? { canManageAnnouncements: true } : {}) });
   });
 }

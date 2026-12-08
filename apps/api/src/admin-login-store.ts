@@ -106,12 +106,19 @@ export class AdminLoginStore {
     }, 'REPEATABLE READ');
   }
 
-  private async requireAdmin(db: Pool | PoolConnection, appId: string, userId: string, lock = false): Promise<void> {
+  private async requireAdmin(db: Pool | PoolConnection, appId: string, userId: string, lock = false): Promise<string> {
     const rows = await this.rows(db,
-      'SELECT a.user_id FROM game_admin_authority a JOIN game_user u ON u.id=a.user_id WHERE a.appid=? AND a.user_id=? AND a.active=1 AND u.appid=? AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL' + (lock ? ' FOR UPDATE' : ''),
+      'SELECT u.openid FROM game_admin_authority a JOIN game_user u ON u.id=a.user_id WHERE a.appid=? AND a.user_id=? AND a.active=1 AND u.appid=? AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL' + (lock ? ' FOR UPDATE' : ''),
       [appId, userId, appId]);
     if (!rows.length) throw required();
+    return rows[0].openid;
   }
+
+  async lockRootOpenId(appId: string, userId: string, db: PoolConnection) {
+    app(appId); user(userId);
+    return this.requireAdmin(db, appId, userId, true);
+  }
+
   async assertAdmin(appId: string, userId: string): Promise<void> {
     app(appId); user(userId);
     await this.requireAdmin(this.pool, appId, userId);

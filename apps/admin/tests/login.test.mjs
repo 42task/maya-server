@@ -145,8 +145,9 @@ test('scanned and confirmed states consume once before opening the authenticated
   assert.equal(h.signedIn(), false);
   h.refresh().events.click();
   assert.equal(h.requests.length, 5);
-  await h.respond(consume, { ok: true });
+  await h.respond(consume, { ok: true, canManageAnnouncements: true });
   assert.equal(h.signedIn(), true);
+  assert.ok(h.app.all().some(element => element.dataset.page === 'announcements'));
   assert.equal(h.requests[5].url, '/api/v1/admin/overview');
   await h.respond(h.requests[5], { users: 0, verifiedUsers: 0, boundDevices: 0, submittedRuns: 0 });
   assert.equal(h.timers.size, 0);
@@ -843,4 +844,151 @@ test('a feedback mutation response from a logged-out session cannot notify or re
   assert.equal(h.requests.length, 7);
   assert.equal(h.document.querySelector('#notice').hidden, true);
   assert.match(h.app.textContent, /运营总览/);
+});
+
+const announcementsPath = '/api/v1/admin/announcements';
+const rootSession = { ok: true, canManageAnnouncements: true };
+
+function announcementRow(id, status, retryable = false) {
+  return {
+    id: String(id).padStart(32, '0'), title: '通告 ' + id, content: '活动第一行\n活动第二行', createdAt,
+    publishedAt: status === 'published' ? createdAt : null, status, retryable,
+  };
+}
+
+async function openAnnouncements(data = { items: [], nextCursor: null }) {
+  const h = harness();
+  await h.respond(h.requests[0], rootSession);
+  await h.respond(h.requests[1], overview);
+  click(h.app, '通告');
+  assert.equal(h.requests[2].url, announcementsPath);
+  await h.respond(h.requests[2], data);
+  return h;
+}
+
+test('the announcements area requires an explicit Root capability in an admin session', async () => {
+  for (const capability of [undefined, false, 'true']) {
+    const h = harness();
+    await h.respond(h.requests[0], { ok: true, canManageAnnouncements: capability });
+    await h.respond(h.requests[1], overview);
+    assert.equal(h.app.all().some(element => element.dataset.page === 'announcements'), false);
+    await vm.runInContext("loadPage('announcements')", h.context);
+    assert.equal(h.requests.length, 2);
+  }
+  const h = await openAnnouncements();
+  assert.match(h.app.textContent, /官方通告|还没有通告/);
+  click(h.app, '退出登录');
+  await h.respond(h.requests.at(-1), { ok: true });
+  vm.runInContext('showShell({ ok: true })', h.context);
+  assert.equal(h.requests.at(-1).url, '/api/v1/admin/overview');
+  assert.equal(h.app.all().some(element => element.dataset.page === 'announcements'), false);
+});
+
+test('announcement pagination keeps the cursor on failure, deduplicates and ignores late pages after refresh', async () => {
+  const first = { ...announcementRow(2, 'published'), title: '<i>最新</i>', content: '<img>第一行\n第二行' };
+  const older = announcementRow(1, 'published');
+  const initial = { items: [first], nextCursor: 'old+/' };
+  const h = await openAnnouncements(initial);
+  const more = feedbackLoadButton(h.app, '加载更多通告');
+  more.events.click();
+  more.events.click();
+  assert.equal(h.requests.length, 4);
+  assert.equal(h.requests[3].url, announcementsPath + '?cursor=old%2B%2F');
+  assert.equal(h.requests[3].options.credentials, 'same-origin');
+  await h.respond(h.requests[3], { error: { message: '旧通告暂不可读' } }, 503);
+  assert.match(h.app.textContent, /旧通告暂不可读/);
+  more.events.click();
+  assert.equal(h.requests[4].url, h.requests[3].url);
+  await h.respond(h.requests[4], { items: [first, older], nextCursor: 'oldest' });
+  assert.deepEqual(h.app.all().filter(element => element.tag === 'h3').map(element => element.textContent), [first.title, older.title]);
+  assert.ok(h.app.textContent.includes(first.content));
+  assert.equal(h.app.all().some(element => ['img', 'i'].includes(element.tag)), false);
+  more.events.click();
+  const stale = h.requests[5];
+  click(h.app, '刷新');
+  await h.respond(h.requests[6], initial);
+  await h.respond(stale, { error: { message: '过时的授权响应' } }, 401);
+  assert.equal(h.signedIn(), true);
+  assert.doesNotMatch(h.app.textContent, /过时的授权响应|通告 1/);
+});
+
+function announcementDraft(h, title, content) {
+  click(h.app, '发布通告');
+  const dialog = h.document.querySelectorAll('dialog')[0];
+  const input = dialog.all().find(element => element.tag === 'input');
+  const textarea = dialog.all().find(element => element.tag === 'textarea');
+  input.value = title;
+  textarea.value = content;
+  return { dialog, input, textarea, submit: () => dialog.children[0].events.submit({ preventDefault() {} }) };
+}
+
+test('announcement composition validates Unicode fields and retries an unconfirmed submission with the same ID', async () => {
+  const h = await openAnnouncements();
+  const title = '🦆'.repeat(60), content = '🦆'.repeat(500);
+  let draft = announcementDraft(h, title + '🦆', '有效正文');
+  await draft.submit();
+  assert.equal(h.requests.length, 3);
+  draft.input.value = ' ' + title + ' ';
+  draft.textarea.value = content + '🦆';
+  await draft.submit();
+  assert.equal(h.requests.length, 3);
+  draft.textarea.value = ' ' + content + ' ';
+  const firstSubmit = draft.submit();
+  await draft.submit();
+  const first = h.requests[3];
+  const submission = JSON.parse(first.options.body);
+  assert.equal(h.requests.length, 4);
+  assert.equal(first.url, announcementsPath);
+  assert.equal(first.options.method, 'POST');
+  assert.equal(first.options.credentials, 'same-origin');
+  assert.match(submission.submissionId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(submission, { title, content, submissionId: submission.submissionId });
+  await h.respond(first, { error: { message: '提交结果不明' } }, 503);
+  await firstSubmit;
+  assert.match(draft.dialog.textContent, /提交结果不明/);
+
+  click(draft.dialog, '取消');
+  draft = announcementDraft(h, title, content);
+  const submitted = draft.submit();
+  assert.deepEqual(JSON.parse(h.requests[4].options.body), submission);
+  const item = { ...announcementRow(1, 'review'), title, content };
+  await h.respond(h.requests[4], { item });
+  assert.equal(h.requests[5].url, announcementsPath);
+  await h.respond(h.requests[5], { items: [item], nextCursor: null });
+  await submitted;
+  assert.equal(h.document.querySelectorAll('dialog').length, 0);
+  assert.match(h.document.querySelector('#notice').textContent, /尚未公开/);
+  assert.match(h.app.textContent, /待复核 · 未公开/);
+  draft = announcementDraft(h, title, content);
+  const next = draft.submit();
+  assert.notEqual(JSON.parse(h.requests[6].options.body).submissionId, submission.submissionId);
+  await h.respond(h.requests[6], { error: { message: '操作未完成' } }, 503);
+  await next;
+});
+
+test('announcements show private states and only retry when the backend permits it', async () => {
+  const rows = [announcementRow(1, 'pending'), announcementRow(2, 'error', true), announcementRow(3, 'rejected')];
+  const h = await openAnnouncements({ items: rows, nextCursor: null });
+  const articles = h.app.all().filter(element => element.tag === 'article');
+  assert.deepEqual(articles.map(article => article.all().find(element => element.className === 'badge').textContent), [
+    '审核中', '审核失败 · 未公开', '未通过 · 未公开',
+  ]);
+  assert.deepEqual(articles.map(article => article.all().filter(element => element.tag === 'button').map(element => element.textContent)), [
+    [], ['重新审核'], [],
+  ]);
+  click(articles[1], '重新审核');
+  const dialog = h.document.querySelectorAll('dialog')[0];
+  assert.equal(h.requests.length, 3, 'a retry needs confirmation');
+  const submitted = dialog.children[0].events.submit({ preventDefault() {} });
+  const retry = h.requests[3];
+  assert.equal(retry.url, announcementsPath + '/' + rows[1].id + '/retry');
+  assert.equal(retry.options.method, 'POST');
+  assert.equal(retry.options.body, '{}');
+  assert.equal(retry.options.credentials, 'same-origin');
+  const published = announcementRow(2, 'published');
+  await h.respond(retry, { item: published });
+  await h.respond(h.requests[4], { items: [published], nextCursor: null });
+  await submitted;
+  assert.match(h.app.textContent, /已发布/);
+  assert.equal(h.app.all().some(element => element.tag === 'button' && element.textContent === '重新审核'), false);
 });

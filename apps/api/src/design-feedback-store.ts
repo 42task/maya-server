@@ -1,7 +1,8 @@
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { ApiError, normalizePhone } from './domain.ts';
 import type { MysqlStore } from './store.ts';
+import { optionalCursor, TimeIdCursor } from './time-id-cursor.ts';
 
 type FeedbackStatus = 'pending' | 'approved' | 'review' | 'rejected' | 'error';
 type ReviewResult = Exclude<FeedbackStatus, 'pending'>;
@@ -29,6 +30,8 @@ const reactionColumns = `(SELECT COUNT(*) FROM game_design_feedback_reaction r W
   (SELECT r.reaction FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.user_id=?) AS my_reaction`;
 const boardPageSize = 40;
 const replyPageSize = 10;
+const positionColumns = { time: 'f.created_at', id: 'f.id' };
+const createdAt = (item: { createdAt: string }) => item.createdAt;
 const newId = () => randomBytes(16).toString('hex');
 const notFound = () => new ApiError(404, 'DESIGN_FEEDBACK_NOT_FOUND', '留言不存在');
 const invalidCursor = () => new ApiError(422, 'INVALID_DESIGN_FEEDBACK_CURSOR', '分页位置已失效，请刷新后重试');
@@ -72,9 +75,7 @@ export function feedbackSearch(body: Record<string, unknown>): FeedbackSearch {
 }
 
 export function feedbackCursor(value: unknown): string | null {
-  if (value === undefined || value === null) return null;
-  if (typeof value !== 'string' || !value || value.length > 128) throw invalidCursor();
-  return value;
+  return optionalCursor(value, invalidCursor);
 }
 
 export function feedbackThreadId(value: unknown): string {
@@ -106,36 +107,11 @@ function publicItem(row: RowDataPacket) {
 
 export class DesignFeedbackStore {
   private readonly store: MysqlStore;
-  private readonly cursorKey: Buffer;
+  private readonly cursors: TimeIdCursor;
 
   constructor(store: MysqlStore, cursorSecret: string | Buffer = randomBytes(32)) {
     this.store = store;
-    this.cursorKey = createHmac('sha256', cursorSecret).update('maya/design-feedback/cursor/v1').digest();
-  }
-
-  private signCursor(scope: readonly string[], position: string) {
-    return createHmac('sha256', this.cursorKey).update(JSON.stringify([scope, position])).digest('base64url');
-  }
-
-  private cursorCondition(cursor: string | null, scope: readonly string[]) {
-    if (cursor === null) return { sql: '', values: [] };
-    // The signed position contains only the UTC timestamp and public item ID.
-    const match = /^([A-Za-z0-9_-]{76})\.([A-Za-z0-9_-]{43})$/.exec(cursor);
-    if (!match) throw invalidCursor();
-    const [, encoded, signature] = match;
-    const expected = this.signCursor(scope, encoded);
-    if (!timingSafeEqual(Buffer.from(signature, 'ascii'), Buffer.from(expected, 'ascii'))) throw invalidCursor();
-    const [time, id] = Buffer.from(encoded, 'base64url').toString('ascii').split('|');
-    const sqlTime = time.slice(0, -1).replace('T', ' ');
-    return { sql: 'AND (f.created_at<? OR (f.created_at=? AND f.id<?))', values: [sqlTime, sqlTime, id] };
-  }
-
-  private page<T extends { createdAt: string; id: string }>(rows: T[], limit: number, scope: readonly string[]) {
-    const items = rows.slice(0, limit);
-    if (rows.length <= limit) return { items, nextCursor: null };
-    const { createdAt, id } = items[limit - 1];
-    const encoded = Buffer.from(createdAt + '|' + id, 'ascii').toString('base64url');
-    return { items, nextCursor: encoded + '.' + this.signCursor(scope, encoded) };
+    this.cursors = new TimeIdCursor(cursorSecret, 'maya/design-feedback/cursor/v1', invalidCursor);
   }
 
   private async player(db: Pool | PoolConnection, appId: string, userId: string, lock = false) {
@@ -153,7 +129,7 @@ export class DesignFeedbackStore {
   async list(appId: string, userId: string | null, search?: FeedbackSearch, cursor: string | null = null) {
     if (userId !== null) await this.player(this.store.pool, appId, userId);
     const scope = search ? [appId, 'search', search.kind, search.value] : [appId, 'board'];
-    const boundary = this.cursorCondition(cursor, scope);
+    const boundary = this.cursors.condition(cursor, scope, positionColumns);
     let searchFilter = '';
     const searchValues: string[] = [];
     if (search?.kind === 'phone') {
@@ -195,9 +171,9 @@ export class DesignFeedbackStore {
         replies.set(row.parent_id, thread);
       }
     }
-    const page = this.page(heads, boardPageSize, scope);
+    const page = this.cursors.page(heads, boardPageSize, scope, createdAt);
     const items = page.items.map(item => {
-      const preview = this.page(replies.get(item.id) ?? [], replyPageSize, [appId, 'replies', item.id]);
+      const preview = this.cursors.page(replies.get(item.id) ?? [], replyPageSize, [appId, 'replies', item.id], createdAt);
       return { ...item, replies: preview.items, nextReplyCursor: preview.nextCursor };
     });
     return { items, mine: mine.map(ownItem), canPost, nextCursor: page.nextCursor };
@@ -206,7 +182,7 @@ export class DesignFeedbackStore {
   async replies(appId: string, userId: string | null, parentId: string, cursor: string | null = null) {
     if (userId !== null) await this.player(this.store.pool, appId, userId);
     const scope = [appId, 'replies', parentId];
-    const boundary = this.cursorCondition(cursor, scope);
+    const boundary = this.cursors.condition(cursor, scope, positionColumns);
     const rows = await this.store.rows(`WITH parent AS (
       SELECT p.id FROM game_design_feedback p JOIN game_user a ON a.id=p.user_id
       WHERE p.id=? AND a.appid=? AND p.parent_id IS NULL AND p.status='approved'
@@ -220,7 +196,7 @@ export class DesignFeedbackStore {
     ORDER BY f.created_at DESC,f.id DESC`, [parentId, appId, userId, appId, ...boundary.values]);
     if (rows.length === 0) throw notFound();
     // The visible parent still produces one null-extended row when no replies match.
-    return this.page(rows[0].id === null ? [] : rows.map(publicItem), replyPageSize, scope);
+    return this.cursors.page(rows[0].id === null ? [] : rows.map(publicItem), replyPageSize, scope, createdAt);
   }
 
   async start(appId: string, userId: string, content: string, submissionId: string,

@@ -4,6 +4,7 @@ const API_BASE = '/api/v1';
 const AVATAR_COS_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
 const GAME_ID = 'leqi-manufacturing';
 const DESIGN_FEEDBACK_PATH = '/admin/design-feedback';
+const ANNOUNCEMENTS_PATH = '/admin/announcements';
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const pageInfo = {
@@ -13,6 +14,7 @@ const pageInfo = {
   leaderboard: ['排行榜', '按玩家最佳成绩排序，分数相同的玩家共享名次。'],
   feedbackBoard: ['设计师留言板', '查看已上墙的留言与回复，提交新的设计建议。'],
   designFeedback: ['留言审核', '查看设计留言板的留言与回复，处理待复核或审核失败的内容。'],
+  announcements: ['通告', '管理小程序首页的官方通告。'],
 };
 const feedbackStatuses = {
   pending: '审核中',
@@ -33,6 +35,13 @@ const feedbackSubmissionMessages = {
   approved: '内容已通过审核并上墙。',
   rejected: '内容未通过审核，可在「我的投稿」查看。',
 };
+const announcementStatuses = {
+  pending: ['审核中', '通告已保存，等待审核通过后发布。'],
+  published: ['已发布', '通告已发布。'],
+  review: ['待复核 · 未公开', '微信建议复核，通告尚未公开。'],
+  rejected: ['未通过 · 未公开', '通告未通过审核，尚未公开。'],
+  error: ['审核失败 · 未公开', '通告已保存，审核暂不可用。可在列表中重新审核。'],
+};
 let currentPage = 'overview';
 let leaderboardPeriod = 'all';
 let leaderboardMetric = 'score';
@@ -50,6 +59,8 @@ const leaderboardMetrics = {
 };
 let generation = 0;
 let signedIn = false;
+let canManageAnnouncements = false;
+let pendingAnnouncement = null;
 let noticeTimer;
 let loginFlow = null;
 let loginView = null;
@@ -197,7 +208,7 @@ async function pollLogin(flow) {
       const result = await request(LOGIN_CHALLENGES + '/' + encodeURIComponent(flow.id) + '/consume', { method: 'POST', body: {}, signal: flow.controller?.signal });
       if (!currentLogin(flow)) return;
       if (result?.ok !== true) throw new Error('登录未完成，请刷新二维码重试。');
-      showShell();
+      showShell(result);
       return;
     }
     const terminal = {
@@ -248,6 +259,8 @@ async function startLogin(view, message = '') {
 function showLogin(message = '') {
   stopLogin(); signedIn = false; generation++;
   feedbackQuery = '';
+  canManageAnnouncements = false;
+  pendingAnnouncement = null;
   clearTimeout(noticeTimer); notice.hidden = true;
   document.querySelectorAll('dialog').forEach(dialog => dialog.close());
   const main = node('main', 'login'), card = node('section', 'login-card');
@@ -283,9 +296,11 @@ document.addEventListener?.('visibilitychange', () => {
   else if (!signedIn && !loginView) boot();
 });
 if (typeof window !== 'undefined') window.addEventListener?.('pagehide', pauseLogin);
-function showShell() {
+function showShell(session) {
   stopLogin(); loginView = null; generation++;
   signedIn = true;
+  canManageAnnouncements = session?.canManageAnnouncements === true;
+  if (!canManageAnnouncements && currentPage === 'announcements') currentPage = 'overview';
   const layout = node('main', 'layout');
   const header = node('header', 'header');
   const copy = node('div', 'header-copy'); copy.append(node('p', 'eyebrow', 'MAYA MANUFACTURING'), node('h1', '', '码鸭制造 · 管理后台'), node('small', '', '玩家身份、游戏成绩与留言管理'));
@@ -298,6 +313,7 @@ function showShell() {
   header.append(copy, logout);
   const tabs = node('nav', 'tabs'); tabs.setAttribute('aria-label', '管理页面');
   for (const [key, [title]] of Object.entries(pageInfo)) {
+    if (key === 'announcements' && !canManageAnnouncements) continue;
     const tab = button(title, () => loadPage(key)); tab.dataset.page = key; tabs.append(tab);
   }
   const content = node('section'); content.id = 'content'; content.setAttribute('aria-live', 'polite');
@@ -340,15 +356,15 @@ function playerCell(player) {
   }
   identity.append(node('span', '', player.nickname || '未设置昵称')); result.append(identity); return result;
 }
-function feedbackCursorParam(cursor) {
+function cursorQuery(cursor) {
   return cursor ? '?cursor=' + encodeURIComponent(cursor) : '';
 }
 function requestFeedbackBoard(query, cursor) {
-  if (!query) return request(DESIGN_FEEDBACK_PATH + '/board' + feedbackCursorParam(cursor));
+  if (!query) return request(DESIGN_FEEDBACK_PATH + '/board' + cursorQuery(cursor));
   return request(DESIGN_FEEDBACK_PATH + '/search', { method: 'POST', body: cursor ? { query, cursor } : { query } });
 }
 async function loadPage(page = currentPage) {
-  if (!signedIn || !Object.hasOwn(pageInfo, page)) return;
+  if (!signedIn || !Object.hasOwn(pageInfo, page) || (page === 'announcements' && !canManageAnnouncements)) return;
   currentPage = page;
   if (page !== 'feedbackBoard') feedbackQuery = '';
   const requestedQuery = feedbackQuery;
@@ -390,6 +406,7 @@ async function loadPage(page = currentPage) {
       runs: '/admin/runs?limit=100',
       leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100',
       designFeedback: DESIGN_FEEDBACK_PATH,
+      announcements: ANNOUNCEMENTS_PATH,
     };
     const data = page === 'feedbackBoard' ? await requestFeedbackBoard(requestedQuery) : await request(paths[page]);
     if (epoch !== generation || !signedIn) return;
@@ -426,6 +443,7 @@ function renderPage(page, data, metric = 'score', query = '') {
   }), '还没有已提交的成绩。');
   if (page === 'feedbackBoard') return renderFeedbackBoard(data, query);
   if (page === 'designFeedback') return renderDesignFeedback(data);
+  if (page === 'announcements') return renderAnnouncements(data);
   const board = leaderboardMetrics[metric];
   return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
     const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), playerCell(entry), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
@@ -455,7 +473,7 @@ function feedbackSearchForm(query) {
   form.addEventListener('submit', event => {
     event.preventDefault();
     const value = input.value.trim();
-    const error = feedbackShortTextError(value, '搜索词');
+    const error = shortTextError(value, '搜索词');
     if (error) { input.setCustomValidity(error); input.reportValidity(); input.setCustomValidity(''); return; }
     refreshSearch(value);
   });
@@ -531,18 +549,18 @@ function feedbackEntry(item, { privateEntry = false, reply = false } = {}) {
   entry.append(meta, node('p', 'feedback-board-text', item.content));
   return entry;
 }
-function feedbackCursor(value) {
+function nextPageCursor(value) {
   if (value == null) return null;
   if (typeof value !== 'string' || !value) throw new Error('服务返回的分页数据格式异常。');
   return value;
 }
-function feedbackPager(initialCursor, label, load, append) {
-  let cursor = feedbackCursor(initialCursor);
+function pageControls(initialCursor, label, load, append) {
+  let cursor = nextPageCursor(initialCursor);
   if (cursor === null) return null;
 
   const epoch = generation;
   const isCurrentPage = () => signedIn && generation === epoch;
-  const controls = node('div', 'feedback-pagination');
+  const controls = node('div', 'pagination');
   const status = node('p', 'muted');
   status.setAttribute('role', 'status');
   const more = button(label, async () => {
@@ -553,7 +571,7 @@ function feedbackPager(initialCursor, label, load, append) {
     try {
       const data = await load(cursor);
       if (!isCurrentPage()) return;
-      const next = feedbackCursor(data?.nextCursor);
+      const next = nextPageCursor(data?.nextCursor);
       if (next === cursor) throw new Error('分页未更新，请重试。');
       append(items(data));
       cursor = next;
@@ -571,7 +589,7 @@ function feedbackPager(initialCursor, label, load, append) {
   controls.append(more, status);
   return controls;
 }
-function appendFeedback(list, seen, entries, render) {
+function appendUniqueItems(list, seen, entries, render) {
   for (const item of entries) {
     if (seen.has(item.id)) continue;
     list.append(render(item));
@@ -586,10 +604,10 @@ function renderFeedbackThread(item, canPost) {
   const group = node('div', 'feedback-replies'), replies = node('div');
   const seen = new Set();
   group.setAttribute('aria-label', '已上墙的回复');
-  const append = entries => appendFeedback(replies, seen, entries, reply => feedbackEntry(reply, { reply: true }));
+  const append = entries => appendUniqueItems(replies, seen, entries, reply => feedbackEntry(reply, { reply: true }));
   append(visibleReplies);
-  const load = cursor => request(DESIGN_FEEDBACK_PATH + '/' + encodeURIComponent(item.id) + '/replies' + feedbackCursorParam(cursor));
-  const pager = feedbackPager(item.nextReplyCursor, '加载更多回复', load, append);
+  const load = cursor => request(DESIGN_FEEDBACK_PATH + '/' + encodeURIComponent(item.id) + '/replies' + cursorQuery(cursor));
+  const pager = pageControls(item.nextReplyCursor, '加载更多回复', load, append);
   if (visibleReplies.length || pager) {
     group.append(replies);
     if (pager) group.append(pager);
@@ -624,27 +642,27 @@ function renderFeedbackBoard(data, query) {
     return board;
   }
   const threads = node('div', 'feedback-board'), seen = new Set();
-  const append = entries => appendFeedback(threads, seen, entries, item => renderFeedbackThread(item, canPost));
+  const append = entries => appendUniqueItems(threads, seen, entries, item => renderFeedbackThread(item, canPost));
   append(approved);
   board.append(threads);
-  const pager = feedbackPager(data.nextCursor, '加载更多留言', cursor => requestFeedbackBoard(query, cursor), append);
+  const pager = pageControls(data.nextCursor, '加载更多留言', cursor => requestFeedbackBoard(query, cursor), append);
   if (pager) board.append(pager);
   return board;
 }
-function feedbackTextError(text) {
+function bodyTextError(text, minimum) {
   const length = Array.from(text).length;
-  return length < 3 || length > 500 || /[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\t]/g, ''))
-    ? '请输入 3–500 个有效字符。' : '';
+  return length < minimum || length > 500 || /[\p{Cc}\p{Cs}]/u.test(text.replace(/[\r\n\t]/g, ''))
+    ? '请输入 ' + minimum + '–500 个有效字符。' : '';
 }
-function feedbackShortTextError(text, label) {
+function shortTextError(text, label) {
   return !text || Array.from(text).length > 60 || /[\p{Cc}\p{Cs}]/u.test(text)
     ? '请输入 1–60 个有效字符作为' + label + '。' : '';
 }
 function composeFeedback(parent) {
   const parentId = parent?.id;
   const parentContext = feedbackParentContext({ parentId, parentTitle: parent?.title, parentContent: parent?.content });
-  const titleField = { label: '留言标题', placeholder: '输入 1–60 个字符', singleLine: true, error: text => feedbackShortTextError(text, '标题') };
-  const contentField = { label: parent ? '回复内容' : '留言正文', placeholder: '输入 3–500 个字符', error: feedbackTextError };
+  const titleField = { label: '留言标题', placeholder: '输入 1–60 个字符', singleLine: true, error: text => shortTextError(text, '标题') };
+  const contentField = { label: parent ? '回复内容' : '留言正文', placeholder: '输入 3–500 个字符', error: text => bodyTextError(text, 3) };
   let draft;
   mutationDialog({
     title: parent ? '回复留言' : '写留言',
@@ -668,6 +686,80 @@ function composeFeedback(parent) {
         throw failure;
       }
     },
+  });
+}
+function announcementOutcome(response) {
+  const status = response?.item?.status;
+  if (!Object.hasOwn(announcementStatuses, status)) throw new Error('通告提交结果未确认，请重试。');
+  return announcementStatuses[status][1];
+}
+function renderAnnouncement(item) {
+  const article = node('article', 'panel announcement');
+  const status = node('span', 'badge', Object.hasOwn(announcementStatuses, item.status) ? announcementStatuses[item.status][0] : '未知状态');
+  status.dataset.status = item.status;
+  const meta = node('div', 'announcement-meta');
+  meta.append(status, node('small', '', '提交于 ' + date(item.createdAt)));
+  if (item.status === 'published' && item.publishedAt) meta.append(node('small', '', '发布于 ' + date(item.publishedAt)));
+  article.append(node('h3', '', item.title), meta, node('p', 'announcement-content', item.content));
+  if (item.retryable === true) article.append(button('重新审核', () => retryAnnouncement(item)));
+  return article;
+}
+function renderAnnouncements(data) {
+  const board = node('div', 'announcement-list');
+  const actions = node('div');
+  actions.append(button('发布通告', composeAnnouncement, 'primary'));
+  board.append(actions);
+  const firstPage = items(data);
+  if (!firstPage.length) {
+    const empty = node('div', 'panel');
+    empty.append(node('p', 'empty', '还没有通告。'));
+    board.append(empty);
+  }
+  const entries = node('div', 'announcement-list');
+  const seen = new Set();
+  const append = page => appendUniqueItems(entries, seen, page, renderAnnouncement);
+  append(firstPage);
+  board.append(entries);
+  const pager = pageControls(data.nextCursor, '加载更多通告', cursor => request(ANNOUNCEMENTS_PATH + cursorQuery(cursor)), append);
+  if (pager) board.append(pager);
+  return board;
+}
+function composeAnnouncement() {
+  mutationDialog({
+    title: '发布官方通告',
+    description: '标题和正文通过微信审核后，通告将显示在小程序首页。',
+    submitText: '提交审核',
+    submitClass: 'primary',
+    fields: [
+      { label: '通告标题', placeholder: '输入 1–60 个字符', singleLine: true, error: text => shortTextError(text, '标题') },
+      { label: '通告正文', placeholder: '输入 1–500 个字符', error: text => bodyTextError(text, 1) },
+    ],
+    async action(title, body) {
+      const content = body.replace(/\r\n?/g, '\n');
+      if (!pendingAnnouncement || pendingAnnouncement.title !== title || pendingAnnouncement.content !== content) {
+        pendingAnnouncement = { title, content, submissionId: crypto.randomUUID() };
+      }
+      const draft = pendingAnnouncement;
+      try {
+        const outcome = announcementOutcome(await request(ANNOUNCEMENTS_PATH, { method: 'POST', body: draft }));
+        if (pendingAnnouncement === draft) pendingAnnouncement = null;
+        return outcome;
+      } catch (failure) {
+        if (failure.code === 'ANNOUNCEMENT_SUBMISSION_CONFLICT' && pendingAnnouncement === draft) pendingAnnouncement = null;
+        throw failure;
+      }
+    },
+  });
+}
+function retryAnnouncement(item) {
+  mutationDialog({
+    title: '重新审核这条通告？',
+    description: '将「' + item.title + '」重新提交给微信内容安全服务。',
+    submitText: '确认重新审核',
+    submitClass: 'primary',
+    action: async () => announcementOutcome(await request(ANNOUNCEMENTS_PATH + '/' + encodeURIComponent(item.id) + '/retry', {
+      method: 'POST', body: {},
+    })),
   });
 }
 function mutationDialog({ title, description, submitText, fields = [], action, successText, submitClass = 'danger' }) {
@@ -744,7 +836,10 @@ function decideDesignFeedback(feedback, decision) {
 }
 async function boot() {
   const epoch = ++generation;
-  try { await request('/admin/session'); if (epoch === generation && !document.hidden) showShell(); }
+  try {
+    const session = await request('/admin/session');
+    if (epoch === generation && !document.hidden) showShell(session);
+  }
   catch (failure) { if (epoch === generation && !document.hidden) showLogin(failure.status === 401 ? '' : failure.message); }
 }
 boot();

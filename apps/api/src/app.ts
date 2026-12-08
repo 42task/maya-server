@@ -7,10 +7,12 @@ import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
+import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
+export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
 export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'react' | 'queue' | 'retry' | 'decide'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -309,14 +311,16 @@ export function createApp(o: AppOptions) {
     if (!o.designFeedback) throw new ApiError(503, 'DESIGN_FEEDBACK_UNAVAILABLE', '留言板暂不可用，请稍后再试');
     return o.designFeedback;
   };
-  async function moderateFeedback(repository: DesignFeedbackRepository, attempt: FeedbackAttempt) {
-    let result: 'pass' | 'review' | 'risky' | undefined;
-    try {
-      const title = attempt.item.title === null ? '' : `[title]${attempt.item.title}\n`;
-      result = await o.wechat.checkText?.(`[nickname]${attempt.nickname}\n${title}[content]${attempt.item.content}`, attempt.openid);
-    } catch {
+  async function checkModeratedText(content: string, openid: string) {
+    try { return await o.wechat.checkText?.(content, openid); }
+    catch {
       // Persist a private error state. Provider details may include user data.
+      return undefined;
     }
+  }
+  async function moderateFeedback(repository: DesignFeedbackRepository, attempt: FeedbackAttempt) {
+    const title = attempt.item.title === null ? '' : `[title]${attempt.item.title}\n`;
+    const result = await checkModeratedText(`[nickname]${attempt.nickname}\n${title}[content]${attempt.item.content}`, attempt.openid);
     const status = result === 'pass' ? 'approved' : result === 'risky' ? 'rejected' : result === 'review' ? 'review' : 'error';
     return repository.finish(attempt, status);
   }
@@ -362,6 +366,16 @@ export function createApp(o: AppOptions) {
     await o.tickets.limit('design-feedback-reaction:' + user.id, 30, 60);
     return feedbackStore().react(o.appId, user.id, validId(req.params.id), feedbackReaction(req.body));
   });
+  const announcementStore = () => {
+    if (!o.announcements) throw new ApiError(503, 'ANNOUNCEMENT_UNAVAILABLE', '通告暂不可用，请稍后再试');
+    return o.announcements;
+  };
+  route('get', '/games/:gameId/announcements', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    await ipLimit(req, 'announcement-read', 60);
+    return announcementStore().list(o.appId, announcementCursor(req.query.cursor));
+  });
+
   route('get', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req);
@@ -400,7 +414,50 @@ export function createApp(o: AppOptions) {
     const previous = cookie(req); if (previous) await o.store.revoke(hash(previous));
     const session = await issue('admin', null, 1 / 3); setAdminCookie(res, session.accessToken, day / 3); return { ok: true };
   });
-  route('get', '/admin/session', async req => { await admin(req); return { ok: true }; });
+  const canManageAnnouncements = Boolean(o.adminLogin && o.announcements);
+  route('get', '/admin/session', async req => {
+    await admin(req);
+    return { ok: true, ...(canManageAnnouncements ? { canManageAnnouncements: true } : {}) };
+  });
+
+  async function announcementRoot(req: Request) {
+    const session = await admin(req);
+    if (!o.adminLogin || session.userId === null) {
+      throw new ApiError(403, 'ANNOUNCEMENT_ROOT_REQUIRED', '请使用 Root 微信账号扫码登录后管理通告');
+    }
+    return { userId: session.userId, hash: session.hash };
+  }
+  async function announcementWrite<T>(req: Request, operation: (userId: string) => Promise<T>) {
+    const { userId } = await announcementRoot(req);
+    await o.tickets.limit('announcement-write:' + userId, 10, 60);
+    try {
+      return await operation(userId);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'ADMIN_REQUIRED') throw error;
+      throw new ApiError(401, 'ADMIN_LOGIN_REQUIRED', '管理权限已变更，请重新登录');
+    }
+  }
+  async function moderateAnnouncement(repository: AnnouncementRepository, userId: string, attempt: AnnouncementAttempt) {
+    const result = await checkModeratedText(`[title]${attempt.item.title}\n[content]${attempt.item.content}`, attempt.openid);
+    const status = result === 'pass' ? 'published' : result === 'risky' ? 'rejected' : result === 'review' ? 'review' : 'error';
+    return repository.finish(o.appId, userId, attempt, status);
+  }
+  route('get', '/admin/announcements', async req => {
+    const { hash: sessionHash } = await announcementRoot(req);
+    await o.tickets.limit('announcement-admin-read:' + sessionHash, 60, 60);
+    return announcementStore().listAdmin(o.appId, announcementCursor(req.query.cursor));
+  });
+  route('post', '/admin/announcements', req => announcementWrite(req, async userId => {
+    const { title, content, submissionId } = announcementBody(req.body);
+    const repository = announcementStore();
+    const { item, attempt } = await repository.start(o.appId, userId, title, content, submissionId);
+    return { item: attempt ? await moderateAnnouncement(repository, userId, attempt) : item };
+  }));
+  route('post', '/admin/announcements/:id/retry', req => announcementWrite(req, async userId => {
+    const repository = announcementStore();
+    const attempt = await repository.retry(o.appId, userId, announcementId(req.params.id));
+    return { item: await moderateAnnouncement(repository, userId, attempt) };
+  }));
   route('post', '/admin/logout', async (req, res) => { const s = await admin(req); await o.store.revoke(s.hash); setAdminCookie(res, '', 0); return { ok: true }; });
   route('get', '/admin/overview', async req => { await admin(req); return o.store.overview(); });
   route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...presentUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt })) }; });
@@ -445,7 +502,7 @@ export function createApp(o: AppOptions) {
     throw new ApiError(404, 'NOT_FOUND', '接口不存在');
   });
   route('post', '/admin/sessions/revoke-user', async req => { await admin(req); await o.store.revokeDevices(validId(req.body.userId, true)); return { ok: true }; });
-  if (o.adminLogin) registerAdminAuth(app, { appId: o.appId, publicOrigin: o.publicOrigin, tickets: o.tickets, authenticateMini: req => account(req, ['mini']), login: o.adminLogin });
+  if (o.adminLogin) registerAdminAuth(app, { appId: o.appId, publicOrigin: o.publicOrigin, tickets: o.tickets, authenticateMini: req => account(req, ['mini']), login: o.adminLogin, canManageAnnouncements });
   app.get('/bind', (_req, res) => res.type('html').send('<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>码鸭制造</title><p>请在码鸭制造眼镜游戏内选择「扫码绑定」，扫描小程序中的二维码。</p>'));
   app.get('/health', async (_req, res) => { try { await Promise.all([o.store.ping(), o.tickets.ping()]); res.json({ ok: true, gitCommit: o.gitCommit || 'development' }); } catch { res.status(503).json({ ok: false, gitCommit: o.gitCommit || 'development' }); } });
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', '接口不存在')));
