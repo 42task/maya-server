@@ -13,10 +13,12 @@ Admin 使用密码与 HttpOnly / Secure / SameSite Cookie 登录，提供脱敏�
 - `main` / `develop` / `publish` 先运行 API 单元、真实 MySQL/Redis 集成、TypeScript 构建和 Admin 测试，再构建两个 `linux/amd64` 镜像。
 - 镜像仓库为 `hkccr.ccs.tencentyun.com/gdgeek/maya-api` 和 `.../maya-admin`，沿用 `TENCENT_DOCKER_USERNAME` / `TENCENT_DOCKER_PASSWORD` Actions Secrets。微信、Admin 和生产数据库密码不进入 CI。
 - 只有 `publish` 分支晋级生产。CI 验证两镜像的 digest 和内置提交号后，一次提交两条不可变 `@sha256` 镜像引用到 `deploy` 分支的 `compose.yml`，并记录 `release.json`。晋级串行执行、检查源分支最新提交，避免旧流水线覆盖新发布。
-- Portainer environment 2 的独立 `maya` 栈跟踪 `refs/heads/deploy` / `compose.yml`。私有 Git Source 只需要本仓库 Contents 只读凭据；管理权限仅限 administrators。
+- Portainer environment 2 的独立 `maya` 栈匿名读取本公开仓库的 `refs/heads/deploy` / `compose.yml`；管理权限仅限 administrators。
 - 配置栈专属 webhook 到 Actions Secret `PORTAINER_MAYA_WEBHOOK` 后，CI 触发更新并轮询 `/health` 的 API `gitCommit` 和 `/version.json` 的 Admin `gitCommit`，两者均等于本次提交才算部署成功。首次未配置 webhook 时只发布镜像与部署清单，明确记录尚未部署。
 
 完整设置与恢复操作见 [deploy/README.md](deploy/README.md)。发布工作流见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。不要手工覆盖 `deploy` 分支或依赖可变标签判断线上版本。
+
+`42task` 使用 GitHub Free，组织级 Secrets 不能注入私有仓库。此仓库按用户授权公开源码，直接复用与租赁 API 相同的组织级 TCR Secrets；若以后改为私有，需先配置同名仓库级 Secrets 或调整组织套餐。所有生产密钥仍只在部署环境中配置。
 
 ## 本机启动
 

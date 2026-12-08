@@ -5,7 +5,7 @@
 ## 首次接入
 
 1. 将代码推送 `publish`，等待 CI 验证并发布两镜像、生成 `deploy` 分支。核对工作流摘要与 `deploy/release.json`。
-2. Portainer Sources 添加私有 Git 源 `https://github.com/42task/maya-server`。使用仅该仓库 Contents: Read 的只读凭据；保持 TLS 校验，访问限制 administrators。不要复用广泛授权的个人令牌。
+2. Portainer Sources 添加公开 Git 源 `https://github.com/42task/maya-server`，关闭 Authentication，匿名读取。保持 TLS 校验，访问限制 administrators，不配置个人令牌。
 3. 新建 Repository 栈 `maya`，选择上述源，reference `refs/heads/deploy`，Compose path `compose.yml`，开启 Git stack 的 webhook。使用已经配置的腾讯香港 Registry 拉取凭据。
 4. 在 Stack 环境变量区配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、`ADMIN_PASSWORD`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`。AppID 固定为 `wx2675a606d3bd242c`，库名和用户建议 `maya`。两个数据库密码不同；API 不使用 root。密钥只保存在受控配置中，不提交 Git，不交给 CI。
 5. 部署后检查四服务健康。API→MySQL/Redis、Admin→API 的依赖均须就绪；特别确认远端原生 x86 Redis 健康。

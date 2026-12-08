@@ -40,7 +40,7 @@ export async function redeploy({ env = process.env, request = fetch, pause = del
   if (!env.PORTAINER_MAYA_WEBHOOK) {
     output('deployment_status', 'pending_initial_setup');
     console.log('Images and deployment manifest are published. Initial Portainer Git-stack/webhook setup is pending; no deployment was requested or verified.');
-    summary(`### Maya initial Portainer configuration pending\n\nSource \`${sha}\` and its deployment manifest are published. Configure the private deploy branch as the Maya Git stack, then save its dedicated URL as PORTAINER_MAYA_WEBHOOK. No stack deployment was requested or verified by this run.`);
+    summary(`### Maya initial Portainer configuration pending\n\nSource \`${sha}\` and its deployment manifest are published. Configure the deploy branch as the Maya Git stack, then save its dedicated URL as PORTAINER_MAYA_WEBHOOK. No stack deployment was requested or verified by this run.`);
     return 'pending_initial_setup';
   }
   const url = validateWebhook(env.PORTAINER_MAYA_WEBHOOK);
