@@ -175,6 +175,7 @@ export function createApp(o: AppOptions) {
   route('get', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req);
+    await o.tickets.limit('personal-runs:' + user.id, 60, 60);
     const period = periodParam(req.query.period);
     const limit = limitParam(req.query.limit, 20, 100);
     return { period, items: await o.store.personalRuns(user.id, limit, period) };

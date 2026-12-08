@@ -362,3 +362,30 @@ test('weekly ranking uses Beijing Monday completion boundaries and recalculates 
   const audits = await store.rows('SELECT target_id FROM game_admin_audit WHERE target_id IN (?,?)', [weeklyLow, weeklyHigh]);
   assert.equal(audits.length, 2);
 });
+
+test('personal TopN uses stable ids for identical score/time ties and enforces the same owners week boundaries', async t => {
+  const anchor = Date.parse('2026-12-09T04:00:00.000Z');
+  const { start, end } = weekWindow(anchor);
+  const timestamp = (value: number) => new Date(value).toISOString().slice(0, 23).replace('T', ' ');
+  const owner = await user('personal-stable-order'), credential = await session(owner);
+  async function completed(score: number, when: number) {
+    const id = await run(owner, credential);
+    await store.finishRun(id, owner.id, credential.hash, result(score));
+    await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [timestamp(when), id]);
+    return id;
+  }
+  const first = await completed(1750, Date.parse(start));
+  const second = await completed(1750, Date.parse(start));
+  const before = await completed(2500, Date.parse(start) - 1);
+  const last = await completed(1500, Date.parse(end) - 1);
+  const after = await completed(2750, Date.parse(end));
+  await run(owner, credential);
+  t.mock.method(Date, 'now', () => anchor);
+  const tied = [first, second].sort();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    assert.deepEqual((await store.personalRuns(owner.id, 100, 'week')).map(row => [row.rank, row.runId]),
+      [[1, tied[0]], [1, tied[1]], [3, last]]);
+  }
+  assert.deepEqual((await store.personalRuns(owner.id, 100, 'all')).map(row => row.runId), [after, before, ...tied, last]);
+  assert.deepEqual((await store.personalRuns(owner.id, 1, 'week')).map(row => [row.rank, row.runId]), [[1, tied[0]]]);
+});

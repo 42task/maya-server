@@ -270,6 +270,68 @@ test('personal ranked history is private, limits results and ranks every valid s
   assert.deepEqual((await f.req(path, { token: newPlayer.accessToken })).data, { period: 'all', items: [] });
 });
 
+test('personal history rejects expired and revoked device sessions while valid sessions share the account history', async t => {
+  const f = await fixture(t), owner = await f.login('history-session-owner', true);
+  const expired = await f.device(owner.accessToken), revoked = await f.device(owner.accessToken), active = await f.device(owner.accessToken);
+  const finished = await f.run(active.accessToken);
+  const path = '/games/leqi-manufacturing/runs';
+  f.store.sessions.get(hash(expired.accessToken))!.expiresAt = new Date(Date.now() - 1000).toISOString();
+  assert.equal((await f.req(path, { token: expired.accessToken })).status, 401);
+  assert.equal((await f.req('/auth/logout', { method: 'POST', token: revoked.accessToken, body: {} })).status, 200);
+  assert.equal((await f.req(path, { token: revoked.accessToken })).status, 401);
+  assert.equal((await f.req(path, { token: secret() })).status, 401);
+  for (const token of [owner.accessToken, active.accessToken]) {
+    const response = await f.req(path, { token });
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.data.items.map((row: any) => row.runId), [finished.id]);
+  }
+});
+
+test('personal history has a shared per-user 60-per-minute limit across sessions and periods', async t => {
+  const f = await fixture(t), owner = await f.login('history-rate-owner', true), other = await f.login('history-rate-other');
+  const eye = await f.device(owner.accessToken);
+  for (let index = 0; index < 60; index++) {
+    const response = await f.req('/games/leqi-manufacturing/runs?period=' + (index % 2 ? 'all' : 'week'),
+      { token: index % 2 ? owner.accessToken : eye.accessToken });
+    assert.equal(response.status, 200);
+  }
+  const limited = await f.req('/games/leqi-manufacturing/runs', { token: owner.accessToken });
+  assert.equal(limited.status, 429); assert.equal(limited.data.error.code, 'TOO_MANY_REQUESTS');
+  assert.equal((await f.req('/games/leqi-manufacturing/runs', { token: eye.accessToken })).status, 429);
+  assert.equal((await f.req('/games/leqi-manufacturing/runs', { token: other.accessToken })).status, 200);
+});
+
+test('personal history uses stable run ids for equal scores and times and excludes both outside-week boundaries', async t => {
+  const f = await fixture(t), owner = await f.login('history-boundaries', true), eye = await f.device(owner.accessToken);
+  const [first, second, before, last, after] = await Promise.all([400, 400, 1000, 200, 1200].map(score => f.run(eye.accessToken, { ...RESULT, score })));
+  const { start, end } = weekWindow();
+  for (const [run, when] of [[first, Date.parse(start)], [second, Date.parse(start)], [before, Date.parse(start) - 1],
+    [last, Date.parse(end) - 1], [after, Date.parse(end)]] as const) f.store.attempts.get(run.id)!.finishedAt = new Date(when).toISOString();
+  const orderedTies = [first.id, second.id].sort();
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const response = await f.req('/games/leqi-manufacturing/runs?period=week', { token: owner.accessToken });
+    assert.deepEqual(response.data.items.map((row: any) => [row.rank, row.runId]), [[1, orderedTies[0]], [1, orderedTies[1]], [3, last.id]]);
+  }
+  const all = await f.req('/games/leqi-manufacturing/runs', { token: eye.accessToken });
+  assert.deepEqual(all.data.items.map((row: any) => row.runId), [after.id, before.id, ...orderedTies, last.id]);
+});
+
+test('personal history defaults to Top20 and caps explicit results at Top100', async t => {
+  const f = await fixture(t), owner = await f.login('history-top-limit');
+  const finishedAt = new Date().toISOString();
+  for (let index = 0; index < 101; index++) {
+    const id = index.toString(16).padStart(32, '0');
+    f.store.attempts.set(id, { id, userId: owner.user.id, sessionHash: 'history-fixture', gameId: 'leqi-manufacturing',
+      status: 'finished', createdAt: finishedAt, finishedAt, ...RESULT });
+  }
+  const path = '/games/leqi-manufacturing/runs', options = { token: owner.accessToken };
+  const defaults = await f.req(path, options), maximum = await f.req(path + '?limit=100', options);
+  assert.equal(defaults.data.items.length, 20); assert.equal(maximum.data.items.length, 100);
+  assert.equal(maximum.data.items[0].runId, '0'.repeat(32));
+  assert.equal(maximum.data.items[99].runId, (99).toString(16).padStart(32, '0'));
+  assert.ok(maximum.data.items.every((row: any) => row.rank === 1));
+});
+
 test('score validation and leaderboard protocol reject invalid values; ties use shared competition ranks', async t => {
   const f = await fixture(t); const alice = await f.login('alice', true), bob = await f.login('bob', true), carol = await f.login('carol', true);
   const a = await f.device(alice.accessToken), b = await f.device(bob.accessToken), c = await f.device(carol.accessToken);
