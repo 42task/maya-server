@@ -1,6 +1,6 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, type Binding, type Metrics, type Rank, type Run, type Session, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
+import { ApiError, GAME_ID, sameMetrics, type Binding, type Metrics, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
 
 export class MemoryStore implements Store {
   accounts = new Map<string, User>();
@@ -9,6 +9,7 @@ export class MemoryStore implements Store {
   inviteCodes = new Map<string, string>();
   referrals = new Map<string, { inviterId: string; qualifiedAt: string | null }>();
   sessions = new Map<string, Session>();
+  rokidBindings = new Map<string, { id: string; accountHash: string }>();
   attempts = new Map<string, Run>();
   audit: { id: string; reason: string; actor: string }[] = [];
   failPing = false;
@@ -32,12 +33,61 @@ export class MemoryStore implements Store {
   async user(id: string) { return this.accounts.get(id) ?? null; }
   async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
   async updateNickname(id: string, nickname: string) { const user = this.accounts.get(id)!; user.nickname = nickname; return user; }
-  async createSession(session: Session) { this.sessions.set(session.hash, { ...session }); }
+  private qualifyBinding(userId: string) {
+    const referral = this.referrals.get(userId);
+    if (referral && !referral.qualifiedAt && this.accounts.get(userId)?.phone) referral.qualifiedAt = new Date().toISOString();
+  }
+  async createSession(session: Session) {
+    this.sessions.set(session.hash, { ...session });
+    if (session.kind === 'device' && session.userId) this.qualifyBinding(session.userId);
+  }
   async session(tokenHash: string) {
     const session = this.sessions.get(tokenHash);
     return session && Date.parse(session.expiresAt) > Date.now() ? session : null;
   }
   async revoke(tokenHash: string) { this.sessions.delete(tokenHash); }
+  async hasRokidBinding(userId: string) { return this.rokidBindings.has(userId); }
+  private verifiedRokidOwner(userId: string) {
+    const user = this.accounts.get(userId);
+    if (!user?.phone) throw new ApiError(403, 'PHONE_REQUIRED', '请先授权微信手机号');
+    return user;
+  }
+  private rokidSession(userId: string, bindingId: string, token: SessionToken) {
+    this.sessions.set(token.hash, { ...token, kind: 'device', userId, agentDeviceId: null, rokidBindingId: bindingId });
+    this.qualifyBinding(userId);
+  }
+  async bindRokid(userId: string, accountHash: string, token: SessionToken) {
+    const user = this.verifiedRokidOwner(userId);
+    let binding = this.rokidBindings.get(userId);
+    if (binding?.accountHash !== accountHash) {
+      if (binding || [...this.rokidBindings.values()].some(entry => entry.accountHash === accountHash)) {
+        throw new ApiError(409, 'ROKID_ALREADY_BOUND', '账号已有绑定，请先解除原绑定');
+      }
+      binding = { id: randomBytes(16).toString('hex'), accountHash };
+      this.rokidBindings.set(userId, binding);
+    }
+    this.rokidSession(userId, binding.id, token);
+    return user;
+  }
+  async recoverRokid(accountHash: string, token: SessionToken) {
+    const entry = [...this.rokidBindings].find(([, binding]) => binding.accountHash === accountHash);
+    if (!entry) throw new ApiError(404, 'ROKID_NOT_BOUND', '该 Rokid 账号尚未绑定');
+    const [userId, binding] = entry;
+    const user = this.verifiedRokidOwner(userId);
+    this.rokidSession(userId, binding.id, token);
+    return user;
+  }
+  async unbindRokid(userId: string, actor: Session) {
+    const binding = this.rokidBindings.get(userId);
+    if (!binding || (actor.kind === 'device' && actor.rokidBindingId !== binding.id)) {
+      throw new ApiError(404, 'ROKID_NOT_BOUND', '当前账号尚未绑定');
+    }
+    if (actor.kind === 'device' && this.sessions.get(actor.hash)?.rokidBindingId !== binding.id) {
+      throw new ApiError(401, 'LOGIN_REQUIRED', '请先登录');
+    }
+    for (const [hash, session] of this.sessions) if (session.rokidBindingId === binding.id) this.sessions.delete(hash);
+    this.rokidBindings.delete(userId);
+  }
   async createRun(userId: string, sessionHash: string) {
     const id = randomBytes(16).toString('hex');
     this.attempts.set(id, { id, userId, sessionHash, gameId: GAME_ID, status: 'started', createdAt: new Date().toISOString(), score: 0, attempted: 0, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 0 });
@@ -53,8 +103,6 @@ export class MemoryStore implements Store {
     }
     if (result.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
     Object.assign(run, result, { status: 'finished', finishedAt: new Date().toISOString() });
-    const referral = this.referrals.get(userId);
-    if (referral && !referral.qualifiedAt && this.accounts.get(userId)?.phone && this.sessions.get(sessionHash)?.kind === 'device') referral.qualifiedAt = run.finishedAt!;
   }
   async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
     const beijing = new Date(Date.now() + 8 * 3_600_000);
@@ -70,8 +118,14 @@ export class MemoryStore implements Store {
     return { period, items: ranked.slice(0, limit), me: ranked.find(rank => rank.userId === userId) ?? null };
   }
   async overview() {
+    const boundOwners = new Set(this.rokidBindings.keys());
+    for (const session of this.sessions.values()) {
+      if (session.kind === 'device' && !session.rokidBindingId && session.userId && this.accounts.get(session.userId)?.phone && Date.parse(session.expiresAt) > Date.now()) {
+        boundOwners.add(session.userId);
+      }
+    }
     return { users: this.accounts.size, verifiedUsers: [...this.accounts.values()].filter(user => user.phone).length,
-      boundDevices: [...this.sessions.values()].filter(session => session.kind === 'device' && Date.parse(session.expiresAt) > Date.now()).length,
+      boundDevices: boundOwners.size,
       submittedRuns: [...this.attempts.values()].filter(run => run.status !== 'started').length };
   }
   async users(limit: number) { return [...this.accounts.values()].reverse().slice(0, limit).map(user => ({ ...user, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === user.id && referral.qualifiedAt).length })); }

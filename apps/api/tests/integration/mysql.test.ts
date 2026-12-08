@@ -45,6 +45,10 @@ async function session(owner: User, kind: Session['kind'] = 'device'): Promise<S
   return result;
 }
 
+function rokidToken() {
+  return { hash: hash('rokid-test-' + randomBytes(32).toString('hex')), expiresAt: new Date(Date.now() + 60_000).toISOString() };
+}
+
 async function run(owner: User, credential: Session): Promise<string> {
   const id = await store.createRun(owner.id, credential.hash);
   runIds.push(id);
@@ -75,7 +79,7 @@ after(async () => {
     }
     if (userIds.length) {
       const placeholders = userIds.map(() => '?').join(',');
-      for (const table of ['game_best', 'game_run', 'game_session'])
+      for (const table of ['game_best', 'game_run', 'game_session', 'game_rokid_binding'])
         await pool.execute(`DELETE FROM ${table} WHERE user_id IN (${placeholders})`, userIds);
       await pool.execute(`DELETE FROM game_user WHERE id IN (${placeholders})`, userIds);
     }
@@ -91,7 +95,7 @@ test('migration can run concurrently and preserves existing users and schema con
   assert.deepEqual(await store.user(existing.id), existing);
   const tables = await store.rows('SHOW TABLES');
   const names = tables.map(row => Object.values(row)[0]);
-  for (const name of ['game_user', 'game_session', 'game_run', 'game_best', 'game_admin_audit'])
+  for (const name of ['game_user', 'game_session', 'game_run', 'game_best', 'game_admin_audit', 'game_rokid_binding'])
     assert.ok(names.includes(name), `Missing migrated table ${name}`);
   const index = await store.rows("SHOW INDEX FROM game_user WHERE Key_name='uq_wechat_identity'");
   assert.deepEqual(index.map(row => row.Column_name), ['appid', 'openid']);
@@ -140,6 +144,59 @@ test('session lookup uses a digest, expiration and revocation; device revocation
   const expired = { ...credential, hash: hash(rawToken + '-expired'), expiresAt: new Date(Date.now() - 60_000).toISOString() };
   await store.createSession(expired);
   assert.equal(await store.session(expired.hash), null);
+});
+
+test('Rokid uniqueness and durable session changes stay atomic across concurrent MySQL transactions', async () => {
+  const owners = await Promise.all(Array.from({ length: 10 }, (_, index) => user('rokid-owner-' + index)));
+  const digest = hash(namespace + '-shared-account');
+  await assert.rejects(store.bindRokid(owners[0].id, digest, rokidToken()), errorCode('PHONE_REQUIRED'));
+  await Promise.all(owners.map(owner => store.updatePhone(owner.id, '+8613800138000')));
+  const claims = owners.map(owner => ({ owner, token: rokidToken() }));
+  const claimResults = await Promise.allSettled(claims.map(({ owner, token }, index) =>
+    store.bindRokid(owner.id, index < 5 ? digest : hash(namespace + '-distinct-' + index), token)));
+  const sharedWinner = claimResults.slice(0, 5).findIndex(result => result.status === 'fulfilled');
+  assert.notEqual(sharedWinner, -1);
+  assert.equal(claimResults.filter(result => result.status === 'fulfilled').length, 6);
+  assert.ok((await store.overview()).boundDevices >= 6);
+  claimResults.slice(0, 5).forEach((result, index) => {
+    if (index !== sharedWinner) {
+      assert.equal(result.status, 'rejected');
+      assert.ok(errorCode('ROKID_ALREADY_BOUND')(result.reason));
+    }
+  });
+
+  const winner = claims[sharedWinner];
+  const old = await store.session(winner.token.hash);
+  assert.ok(old?.rokidBindingId);
+  assert.equal(old.agentDeviceId, null);
+  const legacy = await session(winner.owner);
+  await assert.rejects(store.unbindRokid(winner.owner.id, legacy), errorCode('ROKID_NOT_BOUND'));
+  await assert.rejects(store.bindRokid(winner.owner.id, hash(namespace + '-other-account'), rokidToken()), errorCode('ROKID_ALREADY_BOUND'));
+  const renewed = rokidToken(), recovered = rokidToken();
+  await store.bindRokid(winner.owner.id, digest, renewed);
+  assert.equal((await store.recoverRokid(digest, recovered)).id, winner.owner.id);
+  assert.equal((await store.session(renewed.hash))?.rokidBindingId, old.rokidBindingId);
+  assert.equal((await store.session(recovered.hash))?.rokidBindingId, old.rokidBindingId);
+
+  // Either recovery commits before removal and is revoked, or it sees no binding.
+  const racingToken = rokidToken();
+  const racing = await Promise.allSettled([store.recoverRokid(digest, racingToken), store.unbindRokid(winner.owner.id, old)]);
+  assert.equal(racing[1].status, 'fulfilled');
+  if (racing[0].status === 'rejected') assert.ok(errorCode('ROKID_NOT_BOUND')(racing[0].reason));
+  for (const token of [winner.token, renewed, recovered, racingToken]) assert.equal(await store.session(token.hash), null);
+  assert.ok(await store.session(legacy.hash));
+  assert.equal(await store.hasRokidBinding(winner.owner.id), false);
+
+  const next = claims[(sharedWinner + 1) % 5].owner;
+  await assert.rejects(store.bindRokid(next.id, digest, { ...rokidToken(), hash: legacy.hash }),
+    (error: unknown) => !!error && typeof error === 'object' && 'code' in error && error.code === 'ER_DUP_ENTRY');
+  assert.equal(await store.hasRokidBinding(next.id), false);
+  const rebound = rokidToken();
+  await store.bindRokid(next.id, digest, rebound);
+  await assert.rejects(store.unbindRokid(next.id, old), errorCode('ROKID_NOT_BOUND'));
+  assert.ok(await store.session(rebound.hash));
+  await store.unbindRokid(next.id, await session(next, 'mini'));
+  assert.equal(await store.session(rebound.hash), null);
 });
 
 test('concurrent finishes preserve the highest score and rank ties share the same position', async () => {

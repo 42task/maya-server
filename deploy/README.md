@@ -9,10 +9,24 @@ DNSPod 为 `g.4mr.cn` 配置独立 A 记录 `146.56.194.31`，TTL 600 秒；该�
 1. 将代码推送 `publish`，等待 CI 验证并发布两镜像、生成 `deploy` 分支。核对工作流摘要与 `deploy/release.json`。
 2. Portainer Sources 添加公开 Git 源 `https://github.com/42task/maya-server`，关闭 Authentication，匿名读取。保持 TLS 校验，访问限制 administrators，不配置个人令牌。
 3. 新建 Repository 栈 `maya`，选择上述源，reference `refs/heads/deploy`，Compose path `compose.yml`，开启 Git stack 的 webhook。使用已经配置的腾讯香港 Registry 拉取凭据。
-4. 在 Stack 环境变量区配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、`ADMIN_PASSWORD`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`。AppID 固定为 `wx2675a606d3bd242c`，库名和用户建议 `maya`。两个数据库密码不同；API 不使用 root。密钥只保存在受控配置中，不提交 Git，不交给 CI。
+4. 在 Stack 环境变量区配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、`ROOT_PHONE`、`ADMIN_LOGIN_ENV_VERSION`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`。AppID 固定为 `wx2675a606d3bd242c`，库名和用户建议 `maya`。两个数据库密码不同；API 不使用 root。密钥和管理员手机号只保存在受控配置中，不提交 Git，不交给 CI。
 5. 部署后检查四服务健康。API→MySQL/Redis、Admin→API 的依赖均须就绪；特别确认远端原生 x86 Redis 健康。
 6. 将栈专属 webhook 保存为本仓库 Actions Secret `PORTAINER_MAYA_WEBHOOK`。该 URL 允许更新此栈，是凭据，不贴聊天或日志。不要提供 Portainer 全环境管理员 API key。
 7. 后续推送或合并至 `publish` 会自动发布、更新和验收。首次接入完成后重新运行 `publish` 工作流，确认 CI 实际触发 webhook 并核对线上两端提交号。
+
+## 管理员扫码登录
+
+将首个管理员的手机号只填写在本机 `.env` 与 Portainer 的 `ROOT_PHONE`，支持 11 位中国大陆号码或 E.164 格式。该用户须在码鸭制造小程序登录并完成微信手机号授权。第一次扫码时，服务器只在当前 AppID 内找到唯一已验证账号才初始化角色；手机重号会拒绝，既有或撤销角色均不因更换环境变量转移。无配置时网页明确提示，普通玩家不能登录后台。
+
+`ADMIN_LOGIN_ENV_VERSION` 默认 `release`，要求小程序 `pages/admin/login` 已正式发布；联调选择 `develop` 或 `trial`，扫码微信须有相应开发/体验权限。未发布页面的微信错误返回安全提示 `ADMIN_CODE_PAGE_NOT_READY`。不要将开发版本冒充正式发布，也不要通过关闭微信路径检查来声称 release 已可用。
+
+扫码后在小程序核对域名和六位确认码并确认，原浏览器消费一次后获八小时 Cookie。生产关闭旧密码入口，原 `ADMIN_PASSWORD` 不再参与启动或鉴权；Portainer 中残留旧值不会启用密码登录。`006-admin-login.sql` 只增量创建管理权限、审计和挑战表，不清理现有玩家/成绩/绑定数据。挑战五分钟过期，超过 24 小时按 AppID 有界清理；角色与权限审计保留。每个管理请求重查角色，撤销即时阻断已签 Cookie。
+
+## Rokid 账号绑定
+
+在 Portainer 的 `maya` 栈环境变量中配置 `ROKID_DEVELOPER_SK`，值来自创建此智能体的中国版 Rokid 开发者账号中心。AIUI Studio 需为该智能体声明「Rokid 账号信息」权限并保存新版本，用户需在 Rokid AI App 完成三方服务授权。服务端向 Rokid 校验一次性账号码，缺少 `ROKID_DEVELOPER_SK` 时账号绑定和恢复不可用。 [Rokid 账号授权文档](https://open.rokid.com/aiui/guide/account/authorization?lang=zh-CN&version=latest)
+
+邀请在首次成功绑定眼镜时计数，用户需已通过微信验证手机号。增量数据迁移 `005-invite-binding-qualification.sql` 会为已存在 Rokid 绑定或历史 device 会话的已验证受邀用户补记一次；不要求历史会话仍有效。迁移只更新尚未计数的记录，可重复运行，不清数据，也不改变已有资格时间戳。仅登录、查看分享或只授权手机号不会计数。
 
 ## 隔离与验收
 

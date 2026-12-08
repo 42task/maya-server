@@ -8,10 +8,12 @@ import { MemoryStore, MemoryTickets, TestWeChat } from './support/memory.ts';
 const ORIGIN = 'https://leqi.test';
 const PASSWORD = 'test-admin-password-at-least-16';
 const RESULT = { score: 250, attempted: 2, cleared: 2, maxCombo: 2, perfects: 0, durationMs: 1000 };
+const rokidCredential = (accountId: string) => ({ accountId, accountCode: 'verified-' + accountId });
 
-async function fixture(t: TestContext, trustProxy: boolean | number = false) {
+async function fixture(t: TestContext, trustProxy: boolean | number = false, rokidEnabled = true) {
   const store = new MemoryStore(), tickets = new MemoryTickets(), wechat = new TestWeChat();
-  const app = createApp({ store, tickets, wechat, appId: 'wx-test-app', publicOrigin: ORIGIN, adminPassword: PASSWORD, trustProxy, gitCommit: 'a'.repeat(40) });
+  const rokid = rokidEnabled ? { verify: async (accountId: string, accountCode: string) => accountCode === rokidCredential(accountId).accountCode } : undefined;
+  const app = createApp({ store, tickets, wechat, rokid, appId: 'wx-test-app', publicOrigin: ORIGIN, adminPassword: PASSWORD, trustProxy, gitCommit: 'a'.repeat(40) });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const base = `http://127.0.0.1:${address.port}`;
@@ -34,9 +36,9 @@ async function fixture(t: TestContext, trustProxy: boolean | number = false) {
     const response = await req('/bindings', { method: 'POST', token, body: {} }); assert.equal(response.status, 200);
     return { ...response.data, ticket: new URL(response.data.qrText).searchParams.get('ticket')! };
   }
-  async function device(token: string, id = 'cid_test_device') {
+  async function device(token: string, id = 'rokid-fixture-' + store.sessions.get(hash(token))?.userId) {
     const qr = await binding(token);
-    const response = await req('/bindings/claim', { method: 'POST', body: { ticket: qr.ticket, agentDeviceId: id } }); assert.equal(response.status, 200);
+    const response = await req('/bindings/claim', { method: 'POST', body: { ticket: qr.ticket, ...rokidCredential(id) } }); assert.equal(response.status, 200);
     return response.data;
   }
   async function admin() {
@@ -72,20 +74,86 @@ test('WeChat login uses server identity; phone authorization gates QR and never 
   assert.equal(JSON.stringify(qr).includes('13800138000'), false); assert.equal(JSON.stringify(qr).includes(alice.accessToken), false);
 });
 
-test('pairing ticket is short-lived, single-use, atomic under concurrent claims and separate from device ID', async t => {
+test('Rokid verification precedes consumption of the short-lived, single-use pairing ticket', async t => {
   const f = await fixture(t); const alice = await f.login('alice', true); const qr = await f.binding(alice.accessToken);
+  const credential = rokidCredential('rokid-fixture-atomic');
+  const claim = (ticket: string, fields = credential) => f.req('/bindings/claim', { method: 'POST', body: { ticket, ...fields } });
   assert.equal(f.tickets.bindings.has(hash(qr.ticket)), true); assert.equal(f.tickets.bindings.has(qr.ticket), false);
-  const claims = await Promise.all(Array.from({ length: 5 }, () => f.req('/bindings/claim', { method: 'POST', body: { ticket: qr.ticket, agentDeviceId: 'cid_same' } })));
+  const malformed = await claim(qr.ticket, { ...credential, accountId: '  ' });
+  assert.equal(malformed.status, 422);
+  const rejected = await claim(qr.ticket, { ...credential, accountCode: 'invalid-code' });
+  assert.equal(rejected.status, 401); assert.equal(rejected.data.error.code, 'ROKID_VERIFICATION_FAILED');
+  assert.equal(f.tickets.bindings.has(hash(qr.ticket)), true);
+  const claims = await Promise.all(Array.from({ length: 5 }, () => claim(qr.ticket)));
   assert.deepEqual(claims.map(r => r.status).sort(), [200, 410, 410, 410, 410]);
   const device = claims.find(r => r.status === 200)!.data;
   assert.notEqual(device.accessToken, qr.ticket); assert.notEqual(device.accessToken, alice.accessToken); assert.equal(device.user.id, alice.user.id);
-  assert.equal((await f.req('/me', { token: device.accessToken })).status, 200);
-  assert.equal((await f.req('/me', { token: 'cid_same' })).status, 401);
+  assert.equal(device.rokidBound, true);
+  assert.equal((await f.req('/me', { token: device.accessToken })).data.rokidBound, true);
+  assert.equal((await f.req('/me', { token: alice.accessToken })).data.rokidBound, true);
+  assert.equal((await f.req('/me', { token: credential.accountId })).status, 401);
+  assert.equal(JSON.stringify(device).includes(credential.accountId), false);
+  assert.equal(JSON.stringify([...f.store.rokidBindings]).includes(credential.accountId), false);
   const expired = secret(); await f.tickets.put(hash(expired), { userId: alice.user.id, expiresAt: new Date(Date.now() - 1000).toISOString() }, 120);
-  assert.equal((await f.req('/bindings/claim', { method: 'POST', body: { ticket: expired, agentDeviceId: '' } })).status, 410);
-  const fresh = await f.binding(alice.accessToken);
-  assert.equal((await f.req('/bindings/claim', { method: 'POST', body: { ticket: fresh.ticket, agentDeviceId: { uuid: 'spoof' } } })).status, 422);
-  assert.equal((await f.req('/bindings/claim', { method: 'POST', body: { ticket: fresh.ticket, agentDeviceId: '' } })).status, 200);
+  assert.equal((await claim(expired)).status, 410);
+});
+
+test('Rokid verification requires configuration and keeps existing sessions valid', async t => {
+  const f = await fixture(t, false, false); const mini = await f.login('legacy-owner', true);
+  const qr = await f.binding(mini.accessToken);
+  const credential = rokidCredential('rokid-fixture-disabled');
+  for (const [path, body] of [['/bindings/claim', { ticket: qr.ticket, ...credential }], ['/auth/rokid', credential]] as const) {
+    const response = await f.req(path, { method: 'POST', body });
+    assert.equal(response.status, 503); assert.equal(response.data.error.code, 'ROKID_NOT_CONFIGURED');
+  }
+  assert.equal(f.tickets.bindings.has(hash(qr.ticket)), true);
+  assert.equal((await f.req('/me', { token: mini.accessToken })).data.rokidBound, false);
+  assert.equal((await f.req('/leaderboard')).status, 200);
+});
+
+test('Rokid pairing is one to one, restores expired sessions and can be released only by its owner', async t => {
+  const f = await fixture(t); const alice = await f.login('alice', true), bob = await f.login('bob', true);
+  const credential = rokidCredential('rokid-fixture-persistent');
+  const claim = async (token: string, fields = credential) => {
+    const qr = await f.binding(token);
+    return f.req('/bindings/claim', { method: 'POST', body: { ticket: qr.ticket, ...fields } });
+  };
+  const restore = () => f.req('/auth/rokid', { method: 'POST', body: credential });
+  const unbind = (token: string) => f.req('/bindings/rokid', { method: 'DELETE', token });
+  const missing = await restore(); assert.equal(missing.status, 404); assert.equal(missing.data.error.code, 'ROKID_NOT_BOUND');
+  const results = await Promise.all([claim(alice.accessToken), claim(bob.accessToken)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [200, 409]);
+  const winnerIndex = results.findIndex(r => r.status === 200);
+  const owner = [alice, bob][winnerIndex], other = [alice, bob][1 - winnerIndex];
+  const initial = results[winnerIndex].data;
+  assert.equal(results[1 - winnerIndex].data.error.code, 'ROKID_ALREADY_BOUND');
+  const duplicate = await claim(owner.accessToken, rokidCredential('rokid-fixture-different'));
+  assert.equal(duplicate.status, 409); assert.equal(duplicate.data.error.code, 'ROKID_ALREADY_BOUND');
+  assert.equal((await unbind(other.accessToken)).status, 404);
+
+  const legacyToken = secret();
+  await f.store.createSession({ hash: hash(legacyToken), kind: 'device', userId: owner.user.id,
+    agentDeviceId: 'legacy-cid-metadata', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  const legacyUnbind = await unbind(legacyToken);
+  assert.equal(legacyUnbind.status, 404); assert.equal(legacyUnbind.data.error.code, 'ROKID_NOT_BOUND');
+  assert.equal((await f.req('/me', { token: legacyToken })).data.rokidBound, false);
+
+  f.store.sessions.get(hash(initial.accessToken))!.expiresAt = new Date(Date.now() - 1000).toISOString();
+  assert.equal((await f.req('/me', { token: initial.accessToken })).status, 401);
+  const restored = await restore(); assert.equal(restored.status, 200); assert.equal(restored.data.rokidBound, true);
+  assert.equal(restored.data.user.id, owner.user.id);
+  const secondary = await claim(owner.accessToken); assert.equal(secondary.status, 200);
+  assert.equal((await f.store.overview()).boundDevices, 1);
+  assert.equal((await unbind(restored.data.accessToken)).status, 200);
+  assert.equal((await f.req('/me', { token: secondary.data.accessToken })).status, 401);
+  assert.equal((await f.req('/me', { token: owner.accessToken })).data.rokidBound, false);
+  assert.equal((await f.req('/me', { token: legacyToken })).status, 200);
+  assert.equal((await restore()).status, 404);
+
+  const rebound = await claim(other.accessToken); assert.equal(rebound.status, 200);
+  assert.equal((await unbind(restored.data.accessToken)).status, 401);
+  assert.equal((await unbind(other.accessToken)).status, 200);
+  assert.equal((await f.req('/me', { token: rebound.data.accessToken })).status, 401);
 });
 
 test('mini and device credentials have disjoint write permissions; logout revokes the exact bearer', async t => {
@@ -99,6 +167,7 @@ test('mini and device credentials have disjoint write permissions; logout revoke
   assert.equal((await f.req('/auth/logout', { method: 'POST', token: device.accessToken, body: {} })).status, 200);
   assert.equal((await f.req('/me', { token: device.accessToken })).status, 401);
   assert.equal((await f.req('/me', { token: mini.accessToken })).status, 200);
+  assert.equal((await f.req('/me', { token: mini.accessToken })).data.rokidBound, true);
 });
 
 test('score submission binds to both account and device session; exact retry succeeds and conflicting retry fails', async t => {
@@ -232,7 +301,7 @@ test('all-time and Beijing weekly leaderboards use their own best score and week
   assert.equal((await f.req('/leaderboard?period=all')).data.items[0].score, 1000);
 });
 
-test('public invite codes count only a new friend who verifies phone, binds glasses and completes first game', async t => {
+test('public invites qualify immediately on successful verified eye binding and stay once through games and rebind', async t => {
   const f = await fixture(t); const alice = await f.login('alice', true), carol = await f.login('carol', true);
   assert.equal((await f.req('/invites')).status, 401);
   const own = await f.req('/invites', { token: alice.accessToken }), other = await f.req('/invites', { token: carol.accessToken });
@@ -246,24 +315,61 @@ test('public invite codes count only a new friend who verifies phone, binds glas
   assert.equal(f.store.referrals.get(bob.user.id)?.inviterId, alice.user.id);
   assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
   await f.req('/auth/phone', { method: 'POST', token: bob.accessToken, body: { code: 'wx-phone-authorized' } });
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
   const eye = await f.device(bob.accessToken);
+  const qualifiedAt = f.store.referrals.get(bob.user.id)!.qualifiedAt; assert.ok(qualifiedAt);
+  assert.equal(f.store.attempts.size, 0);
   assert.equal((await f.req('/invites', { token: eye.accessToken })).status, 401);
   assert.equal((await f.req('/invites', { token: own.data.inviteCode })).status, 401);
-  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
   const start = await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: eye.accessToken, body: {} });
   const finishes = await Promise.all(Array.from({ length: 4 }, () => f.req(`/runs/${start.data.runId}/result`, { method: 'POST', token: eye.accessToken, body: RESULT })));
   assert.ok(finishes.every(response => response.status === 200));
-  const completed = f.store.referrals.get(bob.user.id)!.qualifiedAt; assert.ok(completed);
+  assert.equal(f.store.referrals.get(bob.user.id)!.qualifiedAt, qualifiedAt);
   assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
   await f.run(eye.accessToken); await f.login('bob', false, other.data.inviteCode); await f.login('bob', false, own.data.inviteCode);
-  assert.equal(f.store.referrals.get(bob.user.id)!.qualifiedAt, completed);
+  assert.equal(f.store.referrals.get(bob.user.id)!.qualifiedAt, qualifiedAt);
   assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
   assert.equal((await f.req('/invites', { token: carol.accessToken })).data.invitedCount, 0);
   const admin = await f.admin();
-  await f.req(`/admin/runs/${start.data.runId}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '成绩复核不撤销首次入场事件' } });
+  await f.req(`/admin/runs/${start.data.runId}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '成绩复核不撤销首次绑定事件' } });
   assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
   const users = await f.req('/admin/users', { cookie: admin.cookie }); assert.equal(users.data.items.find((user: any) => user.id === alice.user.id).invitedCount, 1);
   assert.equal(JSON.stringify(users.data).includes(own.data.inviteCode), false);
+  assert.equal((await f.req('/bindings/rokid', { method: 'DELETE', token: bob.accessToken })).status, 200);
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
+  await f.device(bob.accessToken);
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
+  assert.equal(f.store.referrals.get(bob.user.id)!.qualifiedAt, qualifiedAt);
+});
+
+test('QR generation, rejected Rokid proof and conflicting binding never qualify an invitation', async t => {
+  const f = await fixture(t); const alice = await f.login('inviter', true);
+  const own = (await f.req('/invites', { token: alice.accessToken })).data;
+  const occupied = await f.login('occupied-owner', true); await f.device(occupied.accessToken, 'rokid-already-owned');
+  const friend = await f.login('new-friend', true, own.inviteCode);
+  const qr = await f.binding(friend.accessToken);
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
+  const invalid = await f.req('/bindings/claim', { method: 'POST', body: { ticket: qr.ticket, ...rokidCredential('rokid-already-owned'), accountCode: 'bad-proof' } });
+  assert.equal(invalid.status, 401); assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
+  const conflict = await f.req('/bindings/claim', { method: 'POST', body: { ticket: qr.ticket, ...rokidCredential('rokid-already-owned') } });
+  assert.equal(conflict.status, 409); assert.equal(f.store.rokidBindings.has(friend.user.id), false);
+  assert.equal(f.store.referrals.get(friend.user.id)!.qualifiedAt, null);
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
+});
+
+test('legacy device issuance qualifies once while login, mini sessions and phone authorization alone do not', async t => {
+  const f = await fixture(t); const alice = await f.login('legacy-inviter');
+  const own = (await f.req('/invites', { token: alice.accessToken })).data;
+  const friend = await f.login('legacy-friend', false, own.inviteCode);
+  await f.login('legacy-friend');
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
+  await f.req('/auth/phone', { method: 'POST', token: friend.accessToken, body: { code: 'wx-phone-authorized' } });
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 0);
+  const makeLegacy = () => f.store.createSession({ hash: hash(secret()), kind: 'device', userId: friend.user.id, agentDeviceId: 'legacy-binding-proof', expiresAt: new Date(Date.now() + 60_000).toISOString() });
+  await Promise.all([makeLegacy(), makeLegacy(), makeLegacy()]);
+  assert.equal((await f.req('/invites', { token: alice.accessToken })).data.invitedCount, 1);
+  assert.equal(f.store.attempts.size, 0);
 });
 
 test('invalid codes never block login; old users, self-invites and other AppIDs cannot be attributed', async t => {

@@ -15,6 +15,11 @@ let leaderboardPeriod = 'all';
 let generation = 0;
 let signedIn = false;
 let noticeTimer;
+let loginFlow = null;
+let loginView = null;
+const LOGIN_CHALLENGES = '/admin/auth/challenges';
+const REQUEST_TIMEOUT_MS = 15_000;
+const QR_TIMEOUT_MS = 30_000;
 
 function node(tag, className = '', text) {
   const element = document.createElement(tag);
@@ -34,54 +39,214 @@ function notify(message) {
   notice.hidden = false;
   noticeTimer = setTimeout(() => { notice.hidden = true; }, 4500);
 }
-async function request(path, { method = 'GET', body } = {}) {
-  let response;
-  try {
-    response = await fetch(API_BASE + path, {
+async function boundedRequest(url, { method = 'GET', body, signal, timeout = REQUEST_TIMEOUT_MS, accept = 'application/json' } = {}, read) {
+  if (signal?.aborted) throw new Error('请求已取消。');
+  const controller = typeof AbortController === 'function' ? new AbortController() : null;
+  let timer, cancel;
+  const cancelled = new Promise((_resolve, reject) => {
+    cancel = () => { clearTimeout(timer); reject(new Error('请求已取消。')); controller?.abort(); };
+    signal?.addEventListener('abort', cancel, { once: true });
+    timer = setTimeout(() => { reject(new Error('请求超时，请刷新后重试。')); controller?.abort(); }, timeout);
+  });
+  const operation = async () => {
+    let response;
+    try { response = await fetch(url, {
       method,
       credentials: 'same-origin',
       cache: 'no-store',
-      headers: { Accept: 'application/json', ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      redirect: 'error',
+      signal: controller?.signal || signal,
+      headers: { Accept: accept, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-  } catch { throw new Error('网络连接失败，请稍后重试。'); }
-  let data;
-  try { data = await response.json(); } catch { throw new Error('服务响应异常，请稍后重试。'); }
+    }); } catch { throw new Error('网络连接失败，请稍后重试。'); }
+    return read(response);
+  };
+  try { return await Promise.race([operation(), cancelled]); }
+  finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
+}
+async function request(path, { method = 'GET', body, signal } = {}) {
+  const requestGeneration = generation, wasSignedIn = signedIn;
+  const { response, data } = await boundedRequest(API_BASE + path, { method, body, signal }, async response => {
+    let data;
+    try { data = await response.json(); } catch { throw new Error('服务响应异常，请稍后重试。'); }
+    return { response, data };
+  });
   if (!response.ok) {
     const error = new Error(data?.error?.message || '操作未完成，请稍后重试。');
     error.status = response.status;
-    if (response.status === 401 && signedIn) showLogin('登录已过期，请重新登录。');
+    if (response.status === 401 && wasSignedIn && signedIn && requestGeneration === generation) showLogin('登录已过期，请重新扫码登录。');
     throw error;
   }
   return data;
 }
-function showLogin(message = '') {
-  signedIn = false;
-  generation++;
-  document.querySelectorAll('dialog').forEach(dialog => dialog.close());
-  const main = node('main', 'login');
-  const form = node('form', 'login-card');
-  form.append(node('p', 'eyebrow', '码鸭制造'), node('h1', '', '管理后台'), node('p', 'muted', '登录后管理玩家、查看成绩与排行榜。'));
-  const label = node('label', 'field', '管理密码');
-  const password = node('input');
-  password.type = 'password'; password.name = 'password'; password.autocomplete = 'current-password'; password.required = true; password.minLength = 16;
-  label.append(password);
-  const error = node('div', 'error', message); error.hidden = !message; error.setAttribute('role', 'alert');
-  const submit = button('登录', null, 'primary'); submit.type = 'submit';
-  form.append(label, error, submit);
-  let pending = false;
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    if (pending || !form.reportValidity()) return;
-    pending = true; submit.disabled = true; password.disabled = true; error.hidden = true;
-    const value = password.value; password.value = '';
-    try { await request('/admin/login', { method: 'POST', body: { password: value } }); showShell(); }
-    catch (failure) { error.textContent = failure.message; error.hidden = false; }
-    finally { pending = false; submit.disabled = false; password.disabled = false; if (form.isConnected) password.focus(); }
-  });
-  main.append(form); app.replaceChildren(main); password.focus();
+function stopLogin() {
+  if (!loginFlow) return;
+  clearTimeout(loginFlow.pollTimer);
+  clearTimeout(loginFlow.clockTimer);
+  loginFlow.controller?.abort();
+  if (loginFlow.imageUrl) URL.revokeObjectURL(loginFlow.imageUrl);
+  loginFlow.view.busy = false;
+  loginFlow = null;
 }
+function currentLogin(flow) {
+  return loginFlow === flow && flow.epoch === generation && !signedIn && !document.hidden;
+}
+function loginStatus(view, state, message) {
+  view.status.dataset.state = state;
+  view.status.textContent = message;
+}
+function finishLogin(flow, state, message) {
+  if (!currentLogin(flow)) return;
+  const view = flow.view;
+  stopLogin(); generation++;
+  view.qr.replaceChildren(node('p', 'muted', '请刷新二维码继续登录'));
+  view.verification.hidden = true;
+  view.expiry.textContent = '';
+  view.refresh.disabled = false;
+  loginStatus(view, state, message);
+}
+function failLogin(flow, message) {
+  if (!currentLogin(flow)) return;
+  const view = flow.view;
+  finishLogin(flow, 'error', '二维码暂不可用');
+  view.error.textContent = message;
+  view.error.hidden = false;
+}
+function updateLoginClock(flow) {
+  if (!currentLogin(flow)) return false;
+  const seconds = Math.max(0, Math.ceil((flow.expiresAt - Date.now()) / 1000));
+  if (!seconds) { finishLogin(flow, 'expired', '二维码已过期，请刷新后重新扫码。'); return false; }
+  flow.view.expiry.textContent = '二维码将在 ' + seconds + ' 秒后失效';
+  return true;
+}
+function loginClock(flow) {
+  if (updateLoginClock(flow)) flow.clockTimer = setTimeout(() => loginClock(flow), 1000);
+}
+function qrSource(value) {
+  if (typeof value !== 'string' || !value) throw new Error('二维码地址无效，请刷新后重试。');
+  let url;
+  try { url = new URL(value, window.location.origin); }
+  catch { throw new Error('二维码地址无效，请刷新后重试。'); }
+  if (url.origin !== window.location.origin || url.username || url.password || !['https:', 'http:'].includes(url.protocol)) throw new Error('二维码地址无效，请刷新后重试。');
+  return url.pathname + url.search;
+}
+async function qrImage(source, signal) {
+  return boundedRequest(source, { signal, timeout: QR_TIMEOUT_MS, accept: 'image/png, image/jpeg, application/json' }, async response => {
+    if (!response.ok) {
+      let data;
+      try { data = await response.json(); } catch { throw new Error('二维码服务响应异常，请刷新后重试。'); }
+      throw new Error(typeof data?.error?.message === 'string' ? data.error.message : '二维码暂不可用，请刷新后重试。');
+    }
+    const type = (response.headers.get('Content-Type') || '').split(';')[0].trim().toLowerCase();
+    if (!['image/png', 'image/jpeg'].includes(type)) throw new Error('二维码响应不是有效图片，请刷新后重试。');
+    let blob;
+    try { blob = await response.blob(); } catch { throw new Error('二维码图片读取失败，请刷新后重试。'); }
+    if (!blob.size || blob.size > 2 * 1024 * 1024) throw new Error('二维码图片无效，请刷新后重试。');
+    return blob;
+  });
+}
+async function pollLogin(flow) {
+  if (!updateLoginClock(flow)) return;
+  try {
+    const data = await request(LOGIN_CHALLENGES + '/' + encodeURIComponent(flow.id), { signal: flow.controller?.signal });
+    if (!currentLogin(flow)) return;
+    const expiresAt = Date.parse(data?.expiresAt);
+    if (!Number.isFinite(expiresAt)) throw new Error('登录状态无效，请刷新二维码重试。');
+    flow.expiresAt = Math.min(flow.expiresAt, expiresAt);
+    if (!updateLoginClock(flow)) return;
+    if (data.status === 'confirmed') {
+      flow.view.busy = true; flow.view.refresh.disabled = true;
+      loginStatus(flow.view, 'confirmed', '手机已确认，正在登录…');
+      const result = await request(LOGIN_CHALLENGES + '/' + encodeURIComponent(flow.id) + '/consume', { method: 'POST', body: {}, signal: flow.controller?.signal });
+      if (!currentLogin(flow)) return;
+      if (result?.ok !== true) throw new Error('登录未完成，请刷新二维码重试。');
+      showShell();
+      return;
+    }
+    const terminal = {
+      expired: '二维码已过期，请刷新后重新扫码。',
+      cancelled: '本次登录已取消，可刷新二维码重新登录。',
+      consumed: '此二维码已使用，请刷新后重新登录。',
+    };
+    if (Object.hasOwn(terminal, data.status)) { finishLogin(flow, data.status, terminal[data.status]); return; }
+    if (!['pending', 'scanned'].includes(data.status)) throw new Error('登录状态无效，请刷新二维码重试。');
+    loginStatus(flow.view, data.status, data.status === 'scanned' ? '已扫码，请在小程序中核对并确认登录。' : '等待小程序扫码');
+    flow.pollTimer = setTimeout(() => pollLogin(flow), 1500);
+  } catch (failure) { failLogin(flow, failure.message); }
+}
+async function startLogin(view, message = '') {
+  if (signedIn || loginView !== view || view.busy || document.hidden) return;
+  stopLogin();
+  const flow = { view, epoch: ++generation, controller: typeof AbortController === 'function' ? new AbortController() : null };
+  loginFlow = flow;
+  view.busy = true; view.refresh.disabled = true;
+  view.verification.hidden = true; view.expiry.textContent = '';
+  view.error.textContent = message; view.error.hidden = !message;
+  view.qr.replaceChildren(node('p', 'muted', '正在生成二维码…'));
+  loginStatus(view, 'creating', '正在准备小程序扫码登录');
+  try {
+    const data = await request(LOGIN_CHALLENGES, { method: 'POST', body: {}, signal: flow.controller?.signal });
+    if (!currentLogin(flow)) return;
+    if (typeof data?.id !== 'string' || !/^[a-zA-Z0-9_-]{1,128}$/.test(data.id) || !/^\d{6}$/.test(data.confirmationCode || '')) throw new Error('登录二维码信息无效，请刷新后重试。');
+    flow.id = data.id; flow.expiresAt = Date.parse(data.expiresAt);
+    if (!Number.isFinite(flow.expiresAt)) throw new Error('登录二维码有效期无效，请刷新后重试。');
+    const source = qrSource(data.qrcodeUrl);
+    if (!updateLoginClock(flow)) return;
+    loginClock(flow);
+    const blob = await qrImage(source, flow.controller?.signal);
+    if (!currentLogin(flow) || !updateLoginClock(flow)) return;
+    try { flow.imageUrl = URL.createObjectURL(blob); }
+    catch { throw new Error('二维码图片无法显示，请刷新后重试。'); }
+    const image = node('img'); image.alt = '使用码鸭制造小程序扫描的管理后台登录二维码'; image.width = 260; image.height = 260; image.referrerPolicy = 'no-referrer';
+    image.addEventListener('error', () => failLogin(flow, '二维码加载失败，请刷新后重试。'));
+    image.src = flow.imageUrl;
+    view.qr.replaceChildren(image);
+    view.code.textContent = data.confirmationCode;
+    view.verification.hidden = false;
+    view.busy = false; view.refresh.disabled = false;
+    loginStatus(view, 'pending', '等待小程序扫码');
+    flow.pollTimer = setTimeout(() => pollLogin(flow), 1500);
+  } catch (failure) { failLogin(flow, failure.message); }
+}
+function showLogin(message = '') {
+  stopLogin(); signedIn = false; generation++;
+  clearTimeout(noticeTimer); notice.hidden = true;
+  document.querySelectorAll('dialog').forEach(dialog => dialog.close());
+  const main = node('main', 'login'), card = node('section', 'login-card');
+  const title = node('h1', '', '管理后台'); title.id = 'admin-login-title'; card.setAttribute('aria-labelledby', title.id);
+  card.append(node('p', 'eyebrow', '码鸭制造'), title, node('p', 'muted', '使用码鸭制造小程序扫码，在手机上核对来源和确认码后登录。'));
+  const qr = node('div', 'login-qr');
+  const source = node('p', 'login-source'); source.append(node('span', '', '登录来源'), node('strong', '', 'g.4mr.cn'));
+  const verification = node('div', 'login-verification');
+  const code = node('strong', 'login-code'); code.setAttribute('aria-label', '六位确认码');
+  verification.append(node('span', 'muted', '请核对手机上的确认码'), code); verification.hidden = true;
+  const status = node('p', 'login-status'); status.setAttribute('role', 'status');
+  const expiry = node('p', 'login-expiry');
+  const error = node('div', 'error'); error.hidden = true; error.setAttribute('role', 'alert');
+  const view = { card, qr, verification, code, status, expiry, error, busy: false };
+  const refresh = button('刷新二维码', () => startLogin(view), 'primary'); view.refresh = refresh;
+  card.append(qr, source, verification, status, expiry, error, refresh, node('p', 'footnote', '仅已授权的管理员可确认登录。请勿确认并非本人发起的登录。'));
+  main.append(card); app.replaceChildren(main); loginView = view;
+  if (document.hidden) loginStatus(view, 'paused', '页面已暂停，请返回后刷新二维码。');
+  else startLogin(view, message);
+}
+function pauseLogin() {
+  if (signedIn) return;
+  const view = loginView;
+  stopLogin(); generation++;
+  if (!view) return;
+  view.qr.replaceChildren(node('p', 'muted', '请刷新二维码继续登录'));
+  view.verification.hidden = true; view.expiry.textContent = '';
+  view.refresh.disabled = false;
+  loginStatus(view, 'paused', '页面已暂停，请返回后刷新二维码。');
+}
+document.addEventListener?.('visibilitychange', () => {
+  if (document.hidden) pauseLogin();
+  else if (!signedIn && !loginView) boot();
+});
+if (typeof window !== 'undefined') window.addEventListener?.('pagehide', pauseLogin);
 function showShell() {
+  stopLogin(); loginView = null; generation++;
   signedIn = true;
   const layout = node('main', 'layout');
   const header = node('header', 'header');
@@ -159,7 +324,7 @@ async function loadPage(page = currentPage) {
 function renderPage(page, data) {
   if (page === 'overview') {
     const cards = node('div', 'cards');
-    for (const [key, title] of [['users', '玩家总数'], ['verifiedUsers', '已验证手机号'], ['boundDevices', '已绑定眼镜'], ['submittedRuns', '已提交成绩']]) {
+    for (const [key, title] of [['users', '玩家总数'], ['verifiedUsers', '已验证手机号'], ['boundDevices', '已绑定账号'], ['submittedRuns', '已提交成绩']]) {
       const value = data[key];
       if (!Number.isSafeInteger(value) || value < 0) throw new Error('服务返回的统计格式异常。');
       const card = node('article', 'stat'); card.append(node('p', 'muted', title), node('strong', '', value.toLocaleString('zh-CN'))); cards.append(card);
@@ -221,7 +386,8 @@ function revokeUser(user) {
     action: () => request('/admin/sessions/revoke-user', { method: 'POST', body: { userId: user.id } }), successText: '该玩家的眼镜会话已撤销。' });
 }
 async function boot() {
-  try { await request('/admin/session'); showShell(); }
-  catch (failure) { showLogin(failure.status === 401 ? '' : failure.message); }
+  const epoch = ++generation;
+  try { await request('/admin/session'); if (epoch === generation && !document.hidden) showShell(); }
+  catch (failure) { if (epoch === generation && !document.hidden) showLogin(failure.status === 401 ? '' : failure.message); }
 }
 boot();

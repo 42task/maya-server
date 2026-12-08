@@ -5,6 +5,10 @@ import { WeChatHttp } from '../src/wechat.ts';
 const APP_ID = 'wx-expected-app';
 function json(value: unknown, status = 200) { return new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } }); }
 function errorCode(code: string) { return (error: any) => error?.code === code; }
+const SCENE = '0123456789abcdef0123456789abcdef';
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRq8AAAAASUVORK5CYII=', 'base64');
+const JPEG = Buffer.from([255, 216, 255, 224, 0, 2, 255, 217]);
+function image(bytes = PNG, contentType = 'application/octet-stream') { return new Response(bytes, { headers: { 'Content-Type': contentType } }); }
 
 test('phone authorization rejects cross-AppID watermark even with a valid-looking phone', async t => {
   const calls: { url: string; body: any }[] = [];
@@ -55,4 +59,131 @@ test('concurrent phone requests share one access token request and invalid token
   assert.deepEqual(await Promise.all([wechat.phone('a'), wechat.phone('b')]), ['+8613800138000', '+8613800138000']); assert.equal(tokenCalls, 1);
   stale = true; await assert.rejects(wechat.phone('c'), errorCode('PHONE_AUTH_FAILED'));
   stale = false; assert.equal(await wechat.phone('d'), '+8613800138000'); assert.equal(tokenCalls, 2);
+});
+
+test('admin code uses only the challenge scene and fixed page, derives image type from magic, and applies environment path checks', async t => {
+  const calls: { url: URL; body: any }[] = [];
+  const appSecret = 'private-server-app-secret';
+  t.mock.method(globalThis, 'fetch', async (url: any, options: any) => {
+    const request = { url: new URL(String(url)), body: JSON.parse(options.body) }; calls.push(request);
+    if (request.url.pathname.endsWith('stable_token')) return json({ access_token: 'server-token', expires_in: 7200 });
+    return request.body.env_version === 'trial' ? image(JPEG, 'image/png') : image(PNG, 'image/jpeg');
+  });
+  const wechat = new WeChatHttp(APP_ID, appSecret);
+  for (const env of ['release', 'trial', 'develop'] as const) {
+    const result = await wechat.adminLoginCode(SCENE, env);
+    assert.equal(result.contentType, env === 'trial' ? 'image/jpeg' : 'image/png');
+    assert.deepEqual(result.bytes, env === 'trial' ? JPEG : PNG);
+  }
+  assert.equal(calls.length, 4);
+  assert.deepEqual(calls[0].body, { grant_type: 'client_credential', appid: APP_ID, secret: appSecret, force_refresh: false });
+  for (const [index, env] of ['release', 'trial', 'develop'].entries()) {
+    const call = calls[index + 1];
+    assert.equal(call.url.origin + call.url.pathname, 'https://api.weixin.qq.com/wxa/getwxacodeunlimit');
+    assert.equal(call.url.searchParams.get('access_token'), 'server-token');
+    assert.deepEqual(call.body, { scene: SCENE, page: 'pages/admin/login', check_path: env === 'release', env_version: env, width: 430, is_hyaline: false });
+    assert.ok(!JSON.stringify(call.body).includes(appSecret));
+    assert.ok(!JSON.stringify(call.body).includes('server-token'));
+  }
+});
+
+test('admin code rejects malformed scenes and environments before contacting WeChat', async t => {
+  const request = t.mock.method(globalThis, 'fetch', async () => { throw new Error('must not fetch'); });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  for (const scene of ['', 'a'.repeat(31), 'a'.repeat(33), 'A'.repeat(32), 'https://g.4mr.cn/', { toString: () => SCENE }]) {
+    await assert.rejects(wechat.adminLoginCode(scene as string, 'release'), errorCode('INVALID_ADMIN_CODE'));
+  }
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'preview' as any), errorCode('INVALID_ADMIN_CODE'));
+  assert.equal(request.mock.callCount(), 0);
+});
+
+test('admin code and phone authorization share the cached and concurrent access token', async t => {
+  let tokenCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: any) => {
+    if (String(url).includes('stable_token')) { tokenCalls++; await new Promise(resolve => setTimeout(resolve, 5)); return json({ access_token: 'shared-token', expires_in: 7200 }); }
+    if (String(url).includes('getwxacodeunlimit')) return image();
+    return json({ phone_info: { purePhoneNumber: '13800138000', countryCode: 86, watermark: { appid: APP_ID } } });
+  });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  const [code, phone] = await Promise.all([wechat.adminLoginCode(SCENE, 'develop'), wechat.phone('phone-code')]);
+  assert.equal(code.contentType, 'image/png'); assert.equal(phone, '+8613800138000');
+  await wechat.adminLoginCode(SCENE, 'release'); assert.equal(tokenCalls, 1);
+});
+
+test('admin code maps missing page and configuration errors without exposing upstream details', async t => {
+  let response: unknown = { errcode: 41030, errmsg: 'secret=private-server-secret access_token=private-token unpublished page detail' };
+  t.mock.method(globalThis, 'fetch', async (url: any) => String(url).includes('stable_token') ? json({ access_token: 'private-token', expires_in: 7200 }) : json(response));
+  const wechat = new WeChatHttp(APP_ID, 'private-server-secret');
+  const safeError = (code: string, status: number) => (error: any) => error.code === code && error.status === status && !/private|access_token|unpublished/.test(error.message);
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), safeError('ADMIN_CODE_PAGE_NOT_READY', 503));
+  response = { errcode: 48001, errmsg: 'private configuration explanation' };
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), safeError('WECHAT_CONFIGURATION', 503));
+  response = { errcode: 45009, errmsg: 'private quota explanation' };
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), safeError('WECHAT_QR_UNAVAILABLE', 502));
+});
+
+test('admin code refreshes an invalid access token once and retains the successful replacement', async t => {
+  let tokenCalls = 0, codeCalls = 0;
+  t.mock.method(globalThis, 'fetch', async (url: any) => {
+    if (String(url).includes('stable_token')) return json({ access_token: 'token-' + ++tokenCalls, expires_in: 7200 });
+    codeCalls++;
+    if (new URL(String(url)).searchParams.get('access_token') === 'token-1') return json({ errcode: 42001, errmsg: 'private stale token' });
+    return image();
+  });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  assert.equal((await wechat.adminLoginCode(SCENE, 'trial')).contentType, 'image/png');
+  await wechat.adminLoginCode(SCENE, 'trial');
+  assert.equal(tokenCalls, 2); assert.equal(codeCalls, 3);
+});
+
+test('admin code stops after two invalid token responses and clears the exhausted cached token', async t => {
+  let tokenCalls = 0, codeCalls = 0, invalid = true;
+  t.mock.method(globalThis, 'fetch', async (url: any) => {
+    if (String(url).includes('stable_token')) return json({ access_token: 'token-' + ++tokenCalls, expires_in: 7200 });
+    codeCalls++; return invalid ? json({ errcode: 40014, errmsg: 'private stale token' }) : image();
+  });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'develop'), errorCode('WECHAT_CONFIGURATION'));
+  assert.equal(tokenCalls, 2); assert.equal(codeCalls, 2);
+  invalid = false; await wechat.adminLoginCode(SCENE, 'develop');
+  assert.equal(tokenCalls, 3); assert.equal(codeCalls, 3);
+});
+
+test('admin code rejects network, HTTP and malformed image responses with safe errors', async t => {
+  let reply: () => Response = () => { throw new Error('private upstream token URL'); };
+  t.mock.method(globalThis, 'fetch', async (url: any) => String(url).includes('stable_token') ? json({ access_token: 'token', expires_in: 7200 }) : reply());
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), (error: any) => error.code === 'WECHAT_UNAVAILABLE' && !error.message.includes('private'));
+  reply = () => new Response(PNG, { status: 503 });
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), errorCode('WECHAT_UNAVAILABLE'));
+  for (const bytes of [Buffer.from('not an image'), PNG.subarray(0, 8), JPEG.subarray(0, -2), Buffer.alloc(0)]) {
+    reply = () => image(bytes, 'image/png');
+    await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), errorCode('WECHAT_QR_UNAVAILABLE'));
+  }
+});
+
+test('admin code enforces the one MiB bound before and during response streaming', async t => {
+  let canceled = 0, declaredLength = true;
+  t.mock.method(globalThis, 'fetch', async (url: any) => {
+    if (String(url).includes('stable_token')) return json({ access_token: 'token', expires_in: 7200 });
+    return new Response(new ReadableStream({
+      pull(controller) { controller.enqueue(new Uint8Array(600 * 1024)); },
+      cancel() { canceled++; },
+    }), { headers: declaredLength ? { 'Content-Length': String(1024 * 1024 + 1) } : {} });
+  });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), errorCode('WECHAT_QR_UNAVAILABLE'));
+  assert.equal(canceled, 1);
+  declaredLength = false;
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), errorCode('WECHAT_QR_UNAVAILABLE'));
+  assert.equal(canceled, 2);
+});
+
+test('access token configuration and malformed JSON replies fail safely for admin code', async t => {
+  let reply: unknown = { errcode: 40125, errmsg: 'private-app-secret invalid' };
+  t.mock.method(globalThis, 'fetch', async () => json(reply));
+  const wechat = new WeChatHttp(APP_ID, 'private-app-secret');
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), (error: any) => error.code === 'WECHAT_CONFIGURATION' && !error.message.includes('private'));
+  reply = null;
+  await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), errorCode('WECHAT_UNAVAILABLE'));
 });

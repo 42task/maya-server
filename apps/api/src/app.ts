@@ -1,9 +1,10 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import QRCode from 'qrcode';
 import { timingSafeEqual } from 'node:crypto';
-import { ApiError, GAME_ID, hash, secret, metrics, publicUser, stringField, type Store, type Tickets, type WeChat, type Session, type User } from './domain.ts';
+import { ApiError, GAME_ID, hash, secret, metrics, publicUser, stringField, type Store, type Tickets, type WeChat, type RokidVerifier, type Session, type User } from './domain.ts';
+import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; appId: string; publicOrigin: string; adminPassword: string; production?: boolean; trustProxy?: boolean | number; gitCommit?: string }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -25,7 +26,7 @@ function validId(value: unknown, numeric = false): string {
 export function createApp(o: AppOptions) {
   const origin = new URL(o.publicOrigin);
   if (origin.origin !== o.publicOrigin || (origin.protocol !== 'https:' && !(['localhost', '127.0.0.1'].includes(origin.hostname) && origin.protocol === 'http:'))) throw new Error('PUBLIC_ORIGIN must be an HTTPS origin (localhost HTTP is allowed)');
-  if (o.adminPassword.length < 16) throw new Error('ADMIN_PASSWORD must contain at least 16 characters');
+  if (!o.adminLogin && (o.adminPassword || '').length < 16) throw new Error('ADMIN_PASSWORD must contain at least 16 characters');
   const app = express(); app.disable('x-powered-by');
   if (typeof o.trustProxy === 'number' && ![0, 1, 2].includes(o.trustProxy)) throw new Error('Only 0, 1 or 2 trusted proxy hops are supported');
   app.set('trust proxy', o.trustProxy === true ? 1 : o.trustProxy || false);
@@ -35,7 +36,7 @@ export function createApp(o: AppOptions) {
     if (['POST', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象'));
     next();
   });
-  const route = (method: 'get' | 'post' | 'patch', path: string, handler: (req: Request, res: Response) => Promise<unknown>) => app[method](PREFIX + path, async (req, res) => {
+  const route = (method: 'get' | 'post' | 'patch' | 'delete', path: string, handler: (req: Request, res: Response) => Promise<unknown>) => app[method](PREFIX + path, async (req, res) => {
     const result = await handler(req, res); if (!res.headersSent) res.json(result);
   });
   const bearer = async (req: Request, kinds: Session['kind'][]): Promise<Session> => {
@@ -49,9 +50,21 @@ export function createApp(o: AppOptions) {
     const session = await bearer(req, kinds); const user = session.userId ? await o.store.user(session.userId) : null;
     if (!user) throw new ApiError(401, 'LOGIN_REQUIRED', '账号不存在'); return { session, user };
   };
-  const issue = async (kind: Session['kind'], userId: string | null, days: number, agentDeviceId: string | null = null) => {
+  const newToken = (days: number) => {
     const token = secret(); const expiresAt = new Date(Date.now() + days * day).toISOString();
-    await o.store.createSession({ hash: hash(token), kind, userId, agentDeviceId, expiresAt }); return { accessToken: token, expiresAt };
+    return { accessToken: token, expiresAt };
+  };
+  const issue = async (kind: Session['kind'], userId: string | null, days: number) => {
+    const token = newToken(days);
+    await o.store.createSession({ hash: hash(token.accessToken), kind, userId, agentDeviceId: null, expiresAt: token.expiresAt });
+    return token;
+  };
+  const verifyRokid = async (req: Request) => {
+    if (!o.rokid) throw new ApiError(503, 'ROKID_NOT_CONFIGURED', '乐奇账号绑定服务尚未配置');
+    const accountId = stringField(req.body.accountId, '乐奇账号标识', 255);
+    const accountCode = stringField(req.body.accountCode, '乐奇账号验证凭证', 1024);
+    if (!await o.rokid.verify(accountId, accountCode)) throw new ApiError(401, 'ROKID_VERIFICATION_FAILED', '乐奇账号验证失败，请重新获取验证凭证');
+    return hash('rokid-account:' + accountId);
   };
   const sameOrigin = (req: Request) => { if (req.headers.origin !== o.publicOrigin) throw new ApiError(403, 'INVALID_ORIGIN', '请从管理页面操作'); };
   const cookie = (req: Request) => {
@@ -62,7 +75,15 @@ export function createApp(o: AppOptions) {
   const admin = async (req: Request): Promise<Session> => {
     if (req.method !== 'GET') sameOrigin(req);
     const raw = cookie(req); const session = raw ? await o.store.session(hash(raw)) : null;
-    if (!session || session.kind !== 'admin') throw new ApiError(401, 'ADMIN_LOGIN_REQUIRED', '请登录管理后台'); return session;
+    if (!session || session.kind !== 'admin' || (o.adminLogin && !session.userId)) throw new ApiError(401, 'ADMIN_LOGIN_REQUIRED', '请登录管理后台');
+    if (o.adminLogin) {
+      try { await o.adminLogin.repository.assertAdmin(o.appId, session.userId!); }
+      catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'ADMIN_REQUIRED') throw error;
+        throw new ApiError(401, 'ADMIN_LOGIN_REQUIRED', '管理权限已变更，请重新登录');
+      }
+    }
+    return session;
   };
   const setAdminCookie = (res: Response, value: string, maxAge: number) => res.cookie(COOKIE, value, { httpOnly: true, secure: origin.protocol === 'https:', sameSite: 'strict', path: PREFIX + '/admin', maxAge });
   const ipLimit = (req: Request, scope: string, count: number) => o.tickets.limit(scope + ':' + hash(req.ip || 'unknown'), count, 60);
@@ -75,7 +96,10 @@ export function createApp(o: AppOptions) {
     const user = await o.store.login(o.appId, identity.openid, inviteCode); return { ...(await issue('mini', user.id, 30)), user: publicUser(user) };
   });
   route('get', '/invites', async req => o.store.invites((await account(req, ['mini'])).user.id));
-  route('get', '/me', async req => ({ user: publicUser((await account(req)).user) }));
+  route('get', '/me', async req => {
+    const { user, session } = await account(req);
+    return { user: publicUser(user), rokidBound: session.kind === 'mini' ? await o.store.hasRokidBinding(user.id) : !!session.rokidBindingId };
+  });
   route('patch', '/me', async req => {
     const { user } = await account(req, ['mini']);
     const nickname = stringField(req.body.nickname, '昵称', 128);
@@ -100,13 +124,24 @@ export function createApp(o: AppOptions) {
   route('post', '/bindings/claim', async req => {
     await ipLimit(req, 'claim', 30); const ticket = stringField(req.body.ticket, '绑定二维码', 64);
     if (!/^[a-f0-9]{64}$/.test(ticket)) throw new ApiError(422, 'INVALID_TICKET', '绑定二维码无效');
-    const device = req.body.agentDeviceId;
-    if (typeof device !== 'string' || device.length > 255) throw new ApiError(422, 'INVALID_DEVICE', '眼镜标识格式无效');
+    const accountHash = await verifyRokid(req);
     const binding = await o.tickets.take(hash(ticket));
     if (!binding || Date.parse(binding.expiresAt) <= Date.now()) throw new ApiError(410, 'TICKET_EXPIRED', '二维码已使用或已过期，请在小程序刷新');
-    const user = await o.store.user(binding.userId);
-    if (!user?.phone) throw new ApiError(403, 'PHONE_REQUIRED', '账号尚未授权手机号');
-    return { ...(await issue('device', user.id, 7, device || null)), user: publicUser(user) };
+    const token = newToken(7);
+    const user = await o.store.bindRokid(binding.userId, accountHash, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
+    return { ...token, user: publicUser(user), rokidBound: true };
+  });
+  route('post', '/auth/rokid', async req => {
+    await ipLimit(req, 'rokid-login', 30);
+    const accountHash = await verifyRokid(req);
+    const token = newToken(7);
+    const user = await o.store.recoverRokid(accountHash, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
+    return { ...token, user: publicUser(user), rokidBound: true };
+  });
+  route('delete', '/bindings/rokid', async req => {
+    const { user, session } = await account(req);
+    await o.store.unbindRokid(user.id, session);
+    return { ok: true };
   });
   route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });
   route('post', '/games/:gameId/runs', async req => {
@@ -129,9 +164,10 @@ export function createApp(o: AppOptions) {
     return { ...(await o.store.leaderboard(userId, limitParam(req.query.limit, 50, 100), period)), period };
   });
   route('post', '/admin/login', async (req, res) => {
+    if (o.adminLogin) throw new ApiError(404, 'NOT_FOUND', '请使用微信小程序扫码登录');
     sameOrigin(req); await ipLimit(req, 'admin-login', 5);
     const password = typeof req.body.password === 'string' ? req.body.password : '';
-    if (password.length > 1024 || !timingSafeEqual(Buffer.from(hash(password), 'hex'), Buffer.from(hash(o.adminPassword), 'hex'))) throw new ApiError(401, 'ADMIN_LOGIN_FAILED', '管理密码错误');
+    if (password.length > 1024 || !timingSafeEqual(Buffer.from(hash(password), 'hex'), Buffer.from(hash(o.adminPassword || ''), 'hex'))) throw new ApiError(401, 'ADMIN_LOGIN_FAILED', '管理密码错误');
     const previous = cookie(req); if (previous) await o.store.revoke(hash(previous));
     const session = await issue('admin', null, 1 / 3); setAdminCookie(res, session.accessToken, day / 3); return { ok: true };
   });
@@ -146,6 +182,7 @@ export function createApp(o: AppOptions) {
     const s = await admin(req); await o.store.voidRun(validId(req.params.id), stringField(req.body.reason, '作废理由', 256), s.hash); return { ok: true };
   });
   route('post', '/admin/sessions/revoke-user', async req => { await admin(req); await o.store.revokeDevices(validId(req.body.userId, true)); return { ok: true }; });
+  if (o.adminLogin) registerAdminAuth(app, { appId: o.appId, publicOrigin: o.publicOrigin, tickets: o.tickets, authenticateMini: req => account(req, ['mini']), login: o.adminLogin });
   app.get('/bind', (_req, res) => res.type('html').send('<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><title>码鸭制造</title><p>请在码鸭制造眼镜游戏内选择「扫码绑定」，扫描小程序中的二维码。</p>'));
   app.get('/health', async (_req, res) => { try { await Promise.all([o.store.ping(), o.tickets.ping()]); res.json({ ok: true, gitCommit: o.gitCommit || 'development' }); } catch { res.status(503).json({ ok: false, gitCommit: o.gitCommit || 'development' }); } });
   app.use((_req, _res, next) => next(new ApiError(404, 'NOT_FOUND', '接口不存在')));

@@ -1,6 +1,6 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type Rank, type Run, type Session, type Store, type User } from './domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type Rank, type Run, type Session, type SessionToken, type Store, type User } from './domain.ts';
 
 type Row = RowDataPacket & Record<string, any>;
 const iso = (value: string) => new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toISOString();
@@ -8,6 +8,8 @@ const userRow = (r: Row): User => ({ id: String(r.id), nickname: r.nickname, pho
 const runRow = (r: Row): Run => ({ id: r.id, userId: String(r.user_id), sessionHash: r.session_hash, gameId: r.game_id, status: r.status,
   score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms), createdAt: iso(r.created_at), ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), nickname: r.nickname });
 const rankRow = (r: Row): Rank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, score: Number(r.score) });
+const rokidConflict = () => new ApiError(409, 'ROKID_ALREADY_BOUND', '这个微信或乐奇账号已绑定，请先解除原绑定');
+const rokidNotBound = () => new ApiError(404, 'ROKID_NOT_BOUND', '当前账号尚未建立乐奇绑定');
 
 export class MysqlStore implements Store {
   pool: Pool;
@@ -57,12 +59,90 @@ export class MysqlStore implements Store {
   async user(id: string) { const rows = await this.rows('SELECT * FROM game_user WHERE id=?', [id]); return rows[0] ? userRow(rows[0]) : null; }
   async updatePhone(id: string, phone: string) { await this.pool.execute('UPDATE game_user SET phone=?,phone_verified_at=UTC_TIMESTAMP(3) WHERE id=?', [phone, id]); return (await this.user(id))!; }
   async updateNickname(id: string, nickname: string) { await this.pool.execute('UPDATE game_user SET nickname=? WHERE id=?', [nickname, id]); return (await this.user(id))!; }
-  async createSession(s: Session) { await this.pool.execute('INSERT INTO game_session(token_hash,kind,user_id,agent_device_id,expires_at) VALUES (?,?,?,?,?)', [s.hash, s.kind, s.userId, s.agentDeviceId, s.expiresAt.slice(0, 23).replace('T', ' ')]); }
+  async createSession(s: Session, db: Pool | PoolConnection = this.pool): Promise<void> {
+    // Both Rokid binding/recovery and legacy device pairing commit the device
+    // credential and the first-binding invitation event together.
+    if (s.kind === 'device' && s.userId) {
+      if (db === this.pool) return this.transaction(connection => this.createSession(s, connection));
+      // Lock before the FK insert; parallel device sessions must not upgrade
+      // shared user locks after inserting and deadlock each other.
+      await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [s.userId], db);
+    }
+    await db.execute('INSERT INTO game_session(token_hash,kind,user_id,agent_device_id,expires_at,rokid_binding_id) VALUES (?,?,?,?,?,?)',
+      [s.hash, s.kind, s.userId, s.agentDeviceId, s.expiresAt.slice(0, 23).replace('T', ' '), s.rokidBindingId ?? null]);
+    if (s.kind === 'device' && s.userId) {
+      await db.execute(`UPDATE game_referral r JOIN game_user u ON u.id=r.invitee_id
+        SET r.qualified_at=UTC_TIMESTAMP(3)
+        WHERE r.invitee_id=? AND r.qualified_at IS NULL
+          AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL`, [s.userId]);
+    }
+  }
   async session(tokenHash: string): Promise<Session | null> {
     const r = (await this.rows('SELECT * FROM game_session WHERE token_hash=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)', [tokenHash]))[0];
-    return r ? { hash: r.token_hash, kind: r.kind, userId: r.user_id == null ? null : String(r.user_id), agentDeviceId: r.agent_device_id, expiresAt: iso(r.expires_at) } : null;
+    return r ? { hash: r.token_hash, kind: r.kind, userId: r.user_id == null ? null : String(r.user_id), agentDeviceId: r.agent_device_id,
+      expiresAt: iso(r.expires_at), ...(r.rokid_binding_id ? { rokidBindingId: r.rokid_binding_id } : {}) } : null;
   }
   async revoke(tokenHash: string) { await this.pool.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE token_hash=?', [tokenHash]); }
+  async hasRokidBinding(userId: string) {
+    return (await this.rows('SELECT 1 FROM game_rokid_binding WHERE user_id=?', [userId])).length > 0;
+  }
+  private async verifiedRokidOwner(userId: string, db: PoolConnection) {
+    const row = (await this.rows('SELECT * FROM game_user WHERE id=? FOR UPDATE', [userId], db))[0];
+    if (!row?.phone || !row.phone_verified_at) throw new ApiError(403, 'PHONE_REQUIRED', '账号尚未授权手机号');
+    return userRow(row);
+  }
+  private async rokidBinding(userId: string, db: PoolConnection) {
+    return (await this.rows('SELECT id,account_hash FROM game_rokid_binding WHERE user_id=? FOR UPDATE', [userId], db))[0];
+  }
+  private async issueRokidSession(db: PoolConnection, userId: string, bindingId: string, token: SessionToken) {
+    await this.createSession({ ...token, kind: 'device', userId, agentDeviceId: null, rokidBindingId: bindingId }, db);
+  }
+  async bindRokid(userId: string, accountHash: string, token: SessionToken) {
+    return this.transaction(async db => {
+      const owner = await this.verifiedRokidOwner(userId, db);
+      const existing = await this.rokidBinding(userId, db);
+      if (existing && existing.account_hash !== accountHash) throw rokidConflict();
+      const id: string = existing?.id ?? randomBytes(16).toString('hex');
+      if (!existing) {
+        try {
+          await db.execute('INSERT INTO game_rokid_binding(id,account_hash,user_id) VALUES (?,?,?)', [id, accountHash, userId]);
+        } catch (error: any) {
+          if (error?.code === 'ER_DUP_ENTRY') throw rokidConflict();
+          throw error;
+        }
+      }
+      await this.issueRokidSession(db, userId, id, token);
+      return owner;
+    });
+  }
+  async recoverRokid(accountHash: string, token: SessionToken) {
+    return this.transaction(async db => {
+      // Take locks in the same user → binding order as claim and unbind.
+      const start = (await this.rows('SELECT user_id FROM game_rokid_binding WHERE account_hash=?', [accountHash], db))[0];
+      if (!start) throw rokidNotBound();
+      const userId = String(start.user_id);
+      const owner = await this.verifiedRokidOwner(userId, db);
+      const binding = await this.rokidBinding(userId, db);
+      if (binding?.account_hash !== accountHash) throw rokidNotBound();
+      await this.issueRokidSession(db, userId, binding.id, token);
+      return owner;
+    });
+  }
+  async unbindRokid(userId: string, actor: Session) {
+    if (actor.kind === 'device' && !actor.rokidBindingId) throw rokidNotBound();
+    await this.transaction(async db => {
+      await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
+      const binding = await this.rokidBinding(userId, db);
+      if (!binding || (actor.kind === 'device' && actor.rokidBindingId !== binding.id)) throw rokidNotBound();
+      const session = (await this.rows(`SELECT kind,rokid_binding_id FROM game_session WHERE token_hash=? AND user_id=?
+        AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3) FOR UPDATE`, [actor.hash, userId], db))[0];
+      if (!session || session.kind !== actor.kind || !(session.kind === 'mini' || (session.kind === 'device' && session.rokid_binding_id === binding.id))) {
+        throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
+      }
+      await db.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE rokid_binding_id=? AND revoked_at IS NULL', [binding.id]);
+      await db.execute('DELETE FROM game_rokid_binding WHERE id=?', [binding.id]);
+    });
+  }
   async createRun(userId: string, sessionHash: string) {
     const id = randomBytes(16).toString('hex');
     await this.pool.execute('INSERT INTO game_run(id,user_id,session_hash,game_id) VALUES (?,?,?,?)', [id, userId, sessionHash, GAME_ID]); return id;
@@ -79,10 +159,6 @@ export class MysqlStore implements Store {
       if (value.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
       await db.execute("UPDATE game_run SET status='finished',score=?,attempted=?,cleared=?,max_combo=?,perfects=?,duration_ms=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", [value.score, value.attempted, value.cleared, value.maxCombo, value.perfects, value.durationMs, id]);
       await db.execute('INSERT INTO game_best(game_id,user_id,score) VALUES (?,?,?) ON DUPLICATE KEY UPDATE score=GREATEST(score,?)', [GAME_ID, userId, value.score, value.score]);
-      // An invitation counts once, on the first authenticated device result
-      // after verified phone authorization. Voiding later scores does not undo
-      // this historical first-entry event.
-      await db.execute("UPDATE game_referral r JOIN game_user u ON u.id=r.invitee_id JOIN game_session s ON s.user_id=u.id AND s.token_hash=? AND s.kind='device' SET r.qualified_at=UTC_TIMESTAMP(3) WHERE r.invitee_id=? AND u.phone IS NOT NULL AND r.qualified_at IS NULL", [sessionHash, userId]);
     });
   }
   async leaderboard(userId: string | null, limit: number, period: Period = 'all') {
@@ -97,7 +173,17 @@ export class MysqlStore implements Store {
     return { items: rows.map(rankRow), me: own ? rankRow(own) : null };
   }
   async overview() {
-    const r = (await this.rows("SELECT (SELECT COUNT(*) FROM game_user) AS users,(SELECT COUNT(*) FROM game_user WHERE phone IS NOT NULL) AS verifiedUsers,(SELECT COUNT(*) FROM game_session WHERE kind='device' AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)) AS boundDevices,(SELECT COUNT(*) FROM game_run WHERE status IN ('finished','void')) AS submittedRuns"))[0];
+    const r = (await this.rows(`SELECT
+      (SELECT COUNT(*) FROM game_user) AS users,
+      (SELECT COUNT(*) FROM game_user WHERE phone IS NOT NULL) AS verifiedUsers,
+      (SELECT COUNT(*) FROM (
+        SELECT user_id FROM game_rokid_binding
+        UNION
+        SELECT s.user_id FROM game_session s JOIN game_user u ON u.id=s.user_id
+        WHERE s.kind='device' AND s.rokid_binding_id IS NULL AND s.revoked_at IS NULL
+          AND s.expires_at>UTC_TIMESTAMP(3) AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL
+      ) AS bound_owners) AS boundDevices,
+      (SELECT COUNT(*) FROM game_run WHERE status IN ('finished','void')) AS submittedRuns`))[0];
     return { users: Number(r.users), verifiedUsers: Number(r.verifiedUsers), boundDevices: Number(r.boundDevices), submittedRuns: Number(r.submittedRuns) };
   }
   async users(limit: number) { return (await this.rows('SELECT u.*,(SELECT COUNT(*) FROM game_referral r WHERE r.inviter_id=u.id AND r.qualified_at IS NOT NULL) AS invited_count FROM game_user u ORDER BY u.id DESC LIMIT ' + limit)).map(r => ({ ...userRow(r), invitedCount: Number(r.invited_count) })); }

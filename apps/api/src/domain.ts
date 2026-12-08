@@ -9,7 +9,8 @@ export class ApiError extends Error {
 }
 export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number }
 export interface InviteStats { inviteCode: string; invitedCount: number }
-export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string }
+export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string }
+export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; maxCombo: number; perfects: number; durationMs: number }
 export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string }
 export type Period = 'all' | 'week';
@@ -53,6 +54,10 @@ export interface Store {
   createSession(session: Session): Promise<void>;
   session(tokenHash: string): Promise<Session | null>;
   revoke(tokenHash: string): Promise<void>;
+  hasRokidBinding(userId: string): Promise<boolean>;
+  bindRokid(userId: string, accountHash: string, token: SessionToken): Promise<User>;
+  recoverRokid(accountHash: string, token: SessionToken): Promise<User>;
+  unbindRokid(userId: string, actor: Session): Promise<void>;
   createRun(userId: string, sessionHash: string): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<void>;
   leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null }>;
@@ -71,4 +76,7 @@ export interface Tickets {
 export interface WeChat {
   login(code: string): Promise<{ openid: string }>;
   phone(code: string): Promise<string>;
+}
+export interface RokidVerifier {
+  verify(accountId: string, accountCode: string): Promise<boolean>;
 }

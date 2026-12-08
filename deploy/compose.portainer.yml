@@ -45,8 +45,10 @@ services:
       NODE_OPTIONS: --max-old-space-size=192
       WECHAT_APP_ID: ${WECHAT_APP_ID:-wx2675a606d3bd242c}
       WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:?Set WECHAT_APP_SECRET in Portainer}
+      ROKID_DEVELOPER_SK: ${ROKID_DEVELOPER_SK:-}
       PUBLIC_ORIGIN: https://g.4mr.cn
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a unique ADMIN_PASSWORD of at least 16 characters}
+      ROOT_PHONE: ${ROOT_PHONE:-}
+      ADMIN_LOGIN_ENV_VERSION: ${ADMIN_LOGIN_ENV_VERSION:-release}
       MYSQL_HOST: mysql
       MYSQL_PORT: "3306"
       MYSQL_DATABASE: ${MYSQL_DATABASE:-maya}

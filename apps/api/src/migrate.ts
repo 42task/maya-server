@@ -24,6 +24,19 @@ export async function migrate(store: MysqlStore) {
     if (!index.length) await db.query(await readFile(new URL('../database/002-week-index.sql', import.meta.url), 'utf8'));
     const referrals = await readFile(new URL('../database/003-referrals.sql', import.meta.url), 'utf8');
     for (const statement of referrals.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
+    await db.query(await readFile(new URL('../database/004-rokid-binding.sql', import.meta.url), 'utf8'));
+    const [rokidSession] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_session' AND column_name='rokid_binding_id' LIMIT 1");
+    if (!rokidSession.length) {
+      await db.query(`ALTER TABLE game_session
+        ADD COLUMN rokid_binding_id char(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+        ADD KEY ix_session_rokid_binding (rokid_binding_id),
+        ADD CONSTRAINT fk_session_rokid_binding FOREIGN KEY (rokid_binding_id) REFERENCES game_rokid_binding(id) ON DELETE SET NULL`);
+    }
+    // Binding became the qualifying event. Existing proven bindings count too;
+    // this additive, repeatable update preserves prior qualification timestamps.
+    await db.query(await readFile(new URL('../database/005-invite-binding-qualification.sql', import.meta.url), 'utf8'));
+    const adminLogin = await readFile(new URL('../database/006-admin-login.sql', import.meta.url), 'utf8');
+    for (const statement of adminLogin.split(';').map(s => s.trim()).filter(Boolean)) await db.query(statement);
   } catch (error) {
     failed = true;
     migrationError = error;

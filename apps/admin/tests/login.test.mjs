@@ -1,0 +1,434 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { setImmediate } from 'node:timers/promises';
+import vm from 'node:vm';
+import test from 'node:test';
+
+const source = await readFile(new URL('../public/admin.js', import.meta.url), 'utf8');
+const challengePath = '/api/v1/admin/auth/challenges';
+
+class Element {
+  constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.events = {}; this._text = ''; }
+  set textContent(value) { this._text = String(value); this.children = []; }
+  get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
+  append(...children) { this.children.push(...children); }
+  replaceChildren(...children) { this._text = ''; this.children = children; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  removeAttribute(name) { delete this.attributes[name]; }
+  addEventListener(name, callback) { this.events[name] = callback; }
+  all() { return [this, ...this.children.flatMap(child => child.all())]; }
+}
+
+function harness({ manualImages = false } = {}) {
+  let now = Date.parse('2026-12-08T03:00:00Z'), timerId = 0;
+  const timers = new Map(), requests = [], imageRequests = [], createdUrls = [], revokedUrls = [], documentEvents = {}, windowEvents = {};
+  class Clock extends Date { static now() { return now; } }
+  class BrowserURL extends URL {
+    static createObjectURL(blob) { const url = 'blob:https://g.4mr.cn/qr-' + (createdUrls.length + 1); createdUrls.push({ url, blob }); return url; }
+    static revokeObjectURL(url) { revokedUrls.push(url); }
+  }
+  const body = new Element('body'), app = new Element('div'), notice = new Element('div');
+  app.id = 'app'; notice.id = 'notice'; body.append(app, notice);
+  const document = {
+    body, hidden: false,
+    createElement: tag => new Element(tag),
+    querySelector: selector => body.all().find(element => element.id === selector.slice(1)),
+    querySelectorAll: selector => body.all().filter(element => selector === '[data-page]' ? element.dataset.page : element.tag === selector),
+    addEventListener: (name, callback) => { documentEvents[name] = callback; },
+  };
+  const window = { location: { origin: 'https://g.4mr.cn' }, addEventListener: (name, callback) => { windowEvents[name] = callback; } };
+  const context = vm.createContext({
+    document, window, Intl, Date: Clock, URL: BrowserURL, AbortController,
+    setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { at: now + delay, callback }); return id; },
+    clearTimeout(id) { timers.delete(id); },
+    // Deliberately allow an aborted request to resolve, exercising generation guards.
+    fetch: (url, options) => new Promise(resolve => {
+      const request = {
+        url, options,
+        respond(data, status = 200) { resolve({ ok: status >= 200 && status < 300, status, json: async () => data }); },
+        respondImage(type = 'image/png', blob = new Blob(['image'], { type })) {
+          resolve({ ok: true, status: 200, headers: { get: () => type }, blob: async () => blob });
+        },
+        respondWith(response) { resolve(response); },
+      };
+      if (url.endsWith('/qrcode')) {
+        imageRequests.push(request);
+        if (!manualImages) request.respondImage();
+      } else requests.push(request);
+    }),
+  });
+  vm.runInContext(source, context);
+  const find = className => app.all().find(element => element.className === className);
+  return {
+    app, document, requests, imageRequests, timers, context, createdUrls, revokedUrls,
+    find,
+    state: () => find('login-status')?.dataset.state,
+    image: () => app.all().find(element => element.tag === 'img'),
+    refresh: () => app.all().find(element => element.tag === 'button' && element.textContent === '刷新二维码'),
+    async respond(request, data, status) { request.respond(data, status); await setImmediate(); },
+    challenge(id = 'first', lifetime = 30000) { return { id, expiresAt: new Date(now + lifetime).toISOString(), confirmationCode: id === 'second' ? '654321' : '012345', qrcodeUrl: challengePath + '/' + id + '/qrcode' }; },
+    async boot401() {
+      assert.equal(requests[0].url, '/api/v1/admin/session');
+      await this.respond(requests[0], { error: { message: '请登录。' } }, 401);
+      assert.equal(requests[1].url, challengePath);
+      return requests[1];
+    },
+    async ready(id = 'first', lifetime = 30000) {
+      const request = await this.boot401();
+      const data = this.challenge(id, lifetime);
+      await this.respond(request, data);
+      return data;
+    },
+    async advance(milliseconds) {
+      now += milliseconds;
+      const due = [...timers].filter(([, timer]) => timer.at <= now).sort((a, b) => a[1].at - b[1].at);
+      for (const [id, timer] of due) if (timers.delete(id)) timer.callback();
+      await setImmediate();
+    },
+    hide() { document.hidden = true; documentEvents.visibilitychange(); },
+    show() { document.hidden = false; documentEvents.visibilitychange(); },
+    pagehide() { windowEvents.pagehide(); },
+    signedIn: () => vm.runInContext('signedIn', context),
+  };
+}
+
+test('401 boot creates a same-origin QR challenge with source and six-digit confirmation code', async () => {
+  const h = harness();
+  const create = await h.boot401();
+  assert.equal(create.options.method, 'POST');
+  assert.equal(create.options.body, '{}');
+  assert.equal(create.options.credentials, 'same-origin');
+  assert.equal(h.refresh().disabled, true);
+  h.refresh().events.click();
+  assert.equal(h.requests.length, 2, 'creating a challenge cannot create another concurrently');
+  await h.respond(create, h.challenge());
+  assert.equal(h.state(), 'pending');
+  assert.equal(h.imageRequests[0].url, challengePath + '/first/qrcode');
+  assert.equal(h.imageRequests[0].options.credentials, 'same-origin');
+  assert.equal(h.image().src, h.createdUrls[0].url);
+  assert.match(h.app.textContent, /g\.4mr\.cn/);
+  assert.equal(h.find('login-code').textContent, '012345');
+  assert.match(h.find('login-expiry').textContent, /30 秒/);
+  assert.equal(h.app.all().some(element => element.tag === 'input'), false);
+  assert.equal(h.timers.size, 2);
+});
+
+test('scanned and confirmed states consume once before opening the authenticated shell', async () => {
+  const h = harness(), challenge = await h.ready();
+  await h.advance(1500);
+  assert.equal(h.requests[2].url, challengePath + '/first');
+  await h.respond(h.requests[2], { status: 'scanned', expiresAt: challenge.expiresAt });
+  assert.equal(h.state(), 'scanned');
+  assert.match(h.app.textContent, /小程序中核对并确认/);
+  await h.advance(1500);
+  await h.respond(h.requests[3], { status: 'confirmed', expiresAt: challenge.expiresAt });
+  const consume = h.requests[4];
+  assert.equal(consume.url, challengePath + '/first/consume');
+  assert.equal(consume.options.method, 'POST');
+  assert.equal(consume.options.body, '{}');
+  assert.equal(h.state(), 'confirmed');
+  assert.equal(h.signedIn(), false);
+  h.refresh().events.click();
+  assert.equal(h.requests.length, 5);
+  await h.respond(consume, { ok: true });
+  assert.equal(h.signedIn(), true);
+  assert.equal(h.requests[5].url, '/api/v1/admin/overview');
+  await h.respond(h.requests[5], { users: 0, verifiedUsers: 0, boundDevices: 0, submittedRuns: 0 });
+  assert.equal(h.timers.size, 0);
+  assert.deepEqual(h.revokedUrls, h.createdUrls.map(item => item.url));
+  assert.match(h.app.textContent, /已绑定账号/);
+});
+
+test('expiry clears the old QR and polling until the user explicitly refreshes', async () => {
+  const h = harness();
+  await h.ready('first', 1000);
+  await h.advance(1000);
+  assert.equal(h.state(), 'expired');
+  assert.equal(h.image(), undefined);
+  assert.equal(h.timers.size, 0);
+  assert.deepEqual(h.revokedUrls, h.createdUrls.map(item => item.url));
+  assert.equal(h.requests.length, 2);
+  assert.equal(h.refresh().disabled, false);
+  h.refresh().events.click();
+  assert.equal(h.requests[2].url, challengePath);
+  await h.respond(h.requests[2], h.challenge('second'));
+  assert.equal(h.state(), 'pending');
+  assert.equal(h.find('login-code').textContent, '654321');
+});
+
+test('refresh cancels an outstanding poll and ignores its later confirmed response', async () => {
+  const h = harness(), oldChallenge = await h.ready();
+  await h.advance(1500);
+  const oldPoll = h.requests[2];
+  h.refresh().events.click();
+  assert.equal(oldPoll.options.signal.aborted, true);
+  await h.respond(h.requests[3], h.challenge('second'));
+  const image = h.image();
+  await h.respond(oldPoll, { status: 'confirmed', expiresAt: oldChallenge.expiresAt });
+  assert.equal(h.requests.length, 4, 'an obsolete confirmed poll must not consume');
+  assert.equal(h.image(), image);
+  assert.equal(h.find('login-code').textContent, '654321');
+  assert.equal(h.state(), 'pending');
+});
+
+test('a late create response cannot overwrite a new challenge after hiding and refreshing', async () => {
+  const h = harness(), oldCreate = await h.boot401();
+  h.hide();
+  assert.equal(oldCreate.options.signal.aborted, true);
+  h.show();
+  assert.equal(h.requests.length, 2, 'returning to the page requires an explicit refresh');
+  h.refresh().events.click();
+  await h.respond(h.requests[2], h.challenge('second'));
+  const image = h.image();
+  await h.respond(oldCreate, h.challenge('first'));
+  assert.equal(h.image(), image);
+  assert.equal(h.find('login-code').textContent, '654321');
+  assert.equal(h.timers.size, 2);
+});
+
+test('pagehide cancels timers and prevents a pending consume from opening the shell', async () => {
+  const h = harness(), challenge = await h.ready();
+  await h.advance(1500);
+  await h.respond(h.requests[2], { status: 'confirmed', expiresAt: challenge.expiresAt });
+  const consume = h.requests[3];
+  h.pagehide();
+  assert.equal(consume.options.signal.aborted, true);
+  assert.equal(h.timers.size, 0);
+  assert.deepEqual(h.revokedUrls, h.createdUrls.map(item => item.url));
+  assert.equal(h.state(), 'paused');
+  await h.respond(consume, { ok: true });
+  assert.equal(h.signedIn(), false);
+  assert.equal(h.requests.length, 4);
+  await h.advance(60000);
+  assert.equal(h.requests.length, 4);
+});
+
+test('hiding clears an outstanding poll and a stale response cannot restart it', async () => {
+  const h = harness(), challenge = await h.ready();
+  await h.advance(1500);
+  const poll = h.requests[2];
+  h.hide();
+  assert.equal(h.timers.size, 0);
+  await h.respond(poll, { status: 'pending', expiresAt: challenge.expiresAt });
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.state(), 'paused');
+  assert.equal(h.image(), undefined);
+});
+
+test('server terminal states stop polling and expose an explicit refresh', async t => {
+  for (const status of ['cancelled', 'consumed', 'expired']) await t.test(status, async () => {
+    const h = harness(), challenge = await h.ready();
+    await h.advance(1500);
+    await h.respond(h.requests[2], { status, expiresAt: challenge.expiresAt });
+    assert.equal(h.state(), status);
+    assert.equal(h.timers.size, 0);
+    assert.equal(h.image(), undefined);
+    assert.equal(h.refresh().disabled, false);
+  });
+});
+
+test('safe service errors render as text and allow retry without a password fallback', async () => {
+  const h = harness(), create = await h.boot401();
+  const message = '管理员尚未配置，请联系服务管理员。<b>重试</b>';
+  await h.respond(create, { error: { message } }, 503);
+  assert.equal(h.state(), 'error');
+  assert.equal(h.find('error').textContent, message);
+  assert.equal(h.find('error').children.length, 0);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.app.all().some(element => element.tag === 'input'), false);
+  h.refresh().events.click();
+  await h.respond(h.requests[2], h.challenge());
+  assert.equal(h.state(), 'pending');
+  assert.equal(h.find('error').hidden, true);
+});
+
+test('QR image failures stop polling, and old image failures cannot affect a refreshed QR', async () => {
+  const h = harness();
+  await h.ready();
+  const oldImage = h.image();
+  h.refresh().events.click();
+  await h.respond(h.requests[2], h.challenge('second'));
+  oldImage.events.error();
+  assert.equal(h.state(), 'pending');
+  h.image().events.error();
+  assert.equal(h.state(), 'error');
+  assert.equal(h.find('error').textContent, '二维码加载失败，请刷新后重试。');
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.image(), undefined);
+});
+
+test('QR sources outside this origin are rejected before creating an image', async () => {
+  const h = harness(), create = await h.boot401();
+  await h.respond(create, { ...h.challenge(), qrcodeUrl: 'https://other.example/qr.png' });
+  assert.equal(h.state(), 'error');
+  assert.match(h.find('error').textContent, /二维码地址无效/);
+  assert.equal(h.image(), undefined);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a malformed consume response does not authenticate the browser', async () => {
+  const h = harness(), challenge = await h.ready();
+  await h.advance(1500);
+  await h.respond(h.requests[2], { status: 'confirmed', expiresAt: challenge.expiresAt });
+  await h.respond(h.requests[3], { ok: false });
+  assert.equal(h.signedIn(), false);
+  assert.equal(h.state(), 'error');
+  assert.match(h.find('error').textContent, /登录未完成/);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a hanging create times out, enables refresh, and ignores a late successful response', async () => {
+  const h = harness(), create = await h.boot401();
+  await h.advance(15000);
+  assert.equal(create.options.signal.aborted, true);
+  assert.equal(h.state(), 'error');
+  assert.match(h.find('error').textContent, /请求超时/);
+  assert.equal(h.refresh().disabled, false);
+  assert.equal(h.timers.size, 0);
+  h.refresh().events.click();
+  await h.respond(h.requests[2], h.challenge('second'));
+  const image = h.image();
+  await h.respond(create, h.challenge('first'));
+  assert.equal(h.image(), image);
+  assert.equal(h.find('login-code').textContent, '654321');
+});
+
+test('the request deadline also covers a stalled JSON response body', async () => {
+  const h = harness(), create = await h.boot401();
+  create.respondWith({ ok: true, status: 200, json: () => new Promise(() => {}) });
+  await setImmediate();
+  await h.advance(15000);
+  assert.equal(h.state(), 'error');
+  assert.match(h.find('error').textContent, /请求超时/);
+  assert.equal(h.refresh().disabled, false);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a hanging status poll times out without retrying or consuming a later confirmation', async () => {
+  const h = harness(), challenge = await h.ready();
+  await h.advance(1500);
+  const poll = h.requests[2];
+  await h.advance(15000);
+  assert.equal(poll.options.signal.aborted, true);
+  assert.equal(h.state(), 'error');
+  assert.equal(h.timers.size, 0);
+  await h.respond(poll, { status: 'confirmed', expiresAt: challenge.expiresAt });
+  await h.advance(60000);
+  assert.equal(h.requests.length, 3);
+  assert.equal(h.signedIn(), false);
+});
+
+test('a hanging consume times out and its late response cannot open the shell', async () => {
+  const h = harness(), challenge = await h.ready();
+  await h.advance(1500);
+  await h.respond(h.requests[2], { status: 'confirmed', expiresAt: challenge.expiresAt });
+  const consume = h.requests[3];
+  await h.advance(15000);
+  assert.equal(consume.options.signal.aborted, true);
+  assert.equal(h.state(), 'error');
+  assert.equal(h.refresh().disabled, false);
+  assert.equal(h.timers.size, 0);
+  await h.respond(consume, { ok: true });
+  assert.equal(h.signedIn(), false);
+  assert.equal(h.requests.length, 4);
+});
+
+test('a QR service error displays its safe message as text and waits for an explicit retry', async () => {
+  const h = harness({ manualImages: true }), create = await h.boot401();
+  await h.respond(create, h.challenge('first', 300000));
+  const message = '管理员登录确认页尚未就绪，请检查小程序版本。<b>说明</b>';
+  await h.respond(h.imageRequests[0], { error: { code: 'ADMIN_CODE_PAGE_NOT_READY', message } }, 503);
+  assert.equal(h.state(), 'error');
+  assert.equal(h.find('error').textContent, message);
+  assert.equal(h.find('error').children.length, 0);
+  assert.equal(h.createdUrls.length, 0);
+  assert.equal(h.timers.size, 0);
+  await h.advance(60000);
+  assert.equal(h.imageRequests.length, 1);
+  assert.equal(h.requests.length, 2);
+  h.refresh().events.click();
+  await h.respond(h.requests[2], h.challenge('second'));
+  h.imageRequests[1].respondImage();
+  await setImmediate();
+  assert.equal(h.state(), 'pending');
+});
+
+test('successful QR responses accept only PNG or JPEG with a bounded nonempty body', async t => {
+  for (const type of ['image/svg+xml', 'text/html', 'application/json']) await t.test(type, async () => {
+    const h = harness({ manualImages: true }), create = await h.boot401();
+    await h.respond(create, h.challenge());
+    h.imageRequests[0].respondImage(type);
+    await setImmediate();
+    assert.equal(h.state(), 'error');
+    assert.match(h.find('error').textContent, /不是有效图片/);
+    assert.equal(h.createdUrls.length, 0);
+    assert.equal(h.timers.size, 0);
+  });
+  for (const [name, blob] of [['empty', new Blob()], ['oversize', new Blob([new Uint8Array(2 * 1024 * 1024 + 1)])]]) await t.test(name, async () => {
+    const h = harness({ manualImages: true }), create = await h.boot401();
+    await h.respond(create, h.challenge());
+    h.imageRequests[0].respondImage('image/png', blob);
+    await setImmediate();
+    assert.equal(h.state(), 'error');
+    assert.match(h.find('error').textContent, /图片无效/);
+    assert.equal(h.createdUrls.length, 0);
+  });
+  await t.test('JPEG', async () => {
+    const h = harness({ manualImages: true }), create = await h.boot401();
+    await h.respond(create, h.challenge());
+    h.imageRequests[0].respondImage('image/jpeg');
+    await setImmediate();
+    assert.equal(h.state(), 'pending');
+    assert.equal(h.createdUrls[0].blob.type, 'image/jpeg');
+  });
+});
+
+test('QR network and body stalls have deadlines and cannot allocate an image after timing out', async t => {
+  for (const phase of ['fetch', 'body']) await t.test(phase, async () => {
+    const h = harness({ manualImages: true }), create = await h.boot401();
+    await h.respond(create, h.challenge('first', 300000));
+    const imageRequest = h.imageRequests[0];
+    if (phase === 'body') {
+      imageRequest.respondWith({ ok: true, status: 200, headers: { get: () => 'image/png' }, blob: () => new Promise(() => {}) });
+      await setImmediate();
+    }
+    await h.advance(30000);
+    assert.equal(imageRequest.options.signal.aborted, true);
+    assert.equal(h.state(), 'error');
+    assert.match(h.find('error').textContent, /请求超时/);
+    assert.equal(h.refresh().disabled, false);
+    assert.equal(h.timers.size, 0);
+    if (phase === 'fetch') { imageRequest.respondImage(); await setImmediate(); }
+    assert.equal(h.createdUrls.length, 0);
+    await h.advance(60000);
+    assert.equal(h.imageRequests.length, 1);
+  });
+});
+
+test('a late QR response cannot replace a new image and blob URLs are revoked on refresh and hiding', async () => {
+  const h = harness({ manualImages: true }), create = await h.boot401();
+  await h.respond(create, h.challenge());
+  const oldImage = h.imageRequests[0];
+  h.hide(); h.show(); h.refresh().events.click();
+  await h.respond(h.requests[2], h.challenge('second'));
+  h.imageRequests[1].respondImage();
+  await setImmediate();
+  const currentImage = h.image();
+  oldImage.respondImage();
+  await setImmediate();
+  assert.equal(h.image(), currentImage);
+  assert.equal(h.createdUrls.length, 1);
+  h.refresh().events.click();
+  assert.deepEqual(h.revokedUrls, [currentImage.src]);
+  await h.respond(h.requests[3], h.challenge());
+  h.imageRequests[2].respondImage();
+  await setImmediate();
+  h.hide();
+  assert.deepEqual(h.revokedUrls, h.createdUrls.map(item => item.url));
+  assert.equal(h.timers.size, 0);
+});
+
+test('the Admin image CSP allows the local blob URLs used by QR images', async () => {
+  const nginx = await readFile(new URL('../nginx.conf', import.meta.url), 'utf8');
+  assert.match(nginx, /img-src 'self' blob:;/);
+});
