@@ -17,6 +17,7 @@ Page({
     profileBusy: false,
     profileError: "",
     profileNotice: "",
+    profileCanRetry: false,
     busy: false,
     error: "",
     notice: "",
@@ -25,6 +26,9 @@ Page({
     qrExpired: false,
     items: [],
     me: null,
+    personalBest: null,
+    personalStatus: "idle",
+    personalError: "",
     boardPeriod: "all",
     boardMetric: "score",
     singlePage: false,
@@ -48,6 +52,7 @@ Page({
   onLoad(options) {
     this._revision = 0;
     this._boardRevision = 0;
+    this._personalRevision = 0;
     this._identityRevision = 0;
     this._active = false;
     this._destroyed = false;
@@ -56,6 +61,13 @@ Page({
     this._inviteRevision = 0;
     this._receivedRevision = 0;
     this._profileRevision = 0;
+    this._profileWrite = null;
+    this._profileNeedsSave = false;
+    this._profileUploadingAvatar = "";
+    this._avatarSelectionRevision = 0;
+    this._avatarInspection = null;
+    this._releasedProfileAvatars = new Set();
+    this._readyNickname = null;
     this._nicknameInputGeneration = 0;
     this._avatarChoice = null;
     this._nicknameDraftRevision = 0;
@@ -86,6 +98,7 @@ Page({
       this._identityRevision++;
       this._inviteRevision++;
       this._receivedRevision++;
+      this.clearPersonalBest();
       this.setData({ singlePage, items: [], rankItems: [], me: null });
       if (singlePage) {
         this._revision++;
@@ -110,6 +123,7 @@ Page({
     this._identityRevision++;
     this._inviteRevision++;
     this._receivedRevision++;
+    this.clearPersonalBest();
     this.clearBinding(false);
     this.clearProfile();
   },
@@ -119,9 +133,10 @@ Page({
     const user = identity ? identity.user : null;
     if (user?.id !== this.data.user?.id) {
       this._revision++;
+      this.clearPersonalBest();
       this.clearBinding(false);
       this.clearProfile();
-      this.setData({ glassesBound: false, bindingMode: null, nicknameDirty: false, nickname: user ? user.nickname || "" : "" });
+      this.setData({ me: null, glassesBound: false, bindingMode: null, nicknameDirty: false, nickname: user ? user.nickname || "" : "" });
     }
     this.setData({ user, userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
@@ -210,7 +225,7 @@ Page({
     if (bindingPanelOpen && this.data.user) return this.action(() => this.refreshIdentity());
   },
   nicknameInput(event) {
-    if (!this._active || this.data.singlePage || this.data.profileBusy) return;
+    if (!this._active || this.data.singlePage || !this.data.user) return;
     if (!this.nicknameEventCurrent(event)) return;
     if (typeof event.detail?.value !== "string") return;
     const nickname = Array.from(event.detail.value).slice(0, 24).join("");
@@ -218,7 +233,8 @@ Page({
     this._reviewedNickname = "";
     this._nicknameReviewFailed = "";
     this._nicknameReviewCandidate = null;
-    this.setData({ nickname, nicknameDirty: true, profileError: "", profileNotice: "" });
+    this._readyNickname = null;
+    this.setData({ nickname, nicknameDirty: true, profileError: "", profileNotice: "", profileCanRetry: false });
     return nickname;
   },
   nicknameEventCurrent(event) {
@@ -226,12 +242,30 @@ Page({
     return generation !== undefined && String(generation) === String(this._nicknameInputGeneration);
   },
   nicknameBlur(event) {
-    if (!this._active || this.data.singlePage || !this.data.user || !this._nicknameReviewSupported ||
+    if (!this._active || this.data.singlePage || !this.data.user ||
         !this.nicknameEventCurrent(event) || typeof event.detail?.value !== "string") return;
+    let nickname;
+    try { nickname = profile.nickname(event.detail.value); }
+    catch (error) {
+      this._nicknameDraftRevision++;
+      this._nicknameReviewCandidate = null;
+      this._reviewedNickname = "";
+      this._nicknameReviewFailed = "";
+      this._readyNickname = null;
+      this.setData({ nickname: event.detail.value, nicknameDirty: true,
+        profileError: error.message, profileNotice: "", profileCanRetry: false });
+      return;
+    }
+    if (nickname !== this.data.nickname) this._nicknameDraftRevision++;
+    this.setData({ nickname, nicknameDirty: nickname !== (this.data.user.nickname || ""), profileError: "", profileCanRetry: false });
+    if (!this.data.nicknameDirty) { this._readyNickname = null; return; }
+    if (!this._nicknameReviewSupported) { this._readyNickname = nickname; return this.saveProfile(); }
+    this._readyNickname = null;
+    this.setData({ profileNotice: "昵称校验中…" });
     this._nicknameReviewCount++;
     // Overlapping native reviews cannot be associated with a unique value; drain them before accepting another review.
     this._nicknameReviewCandidate = this._nicknameReviewCount === 1 ? {
-      nickname: event.detail.value.trim(), draftRevision: this._nicknameDraftRevision,
+      nickname, draftRevision: this._nicknameDraftRevision,
       revision: this._profileRevision, userId: this.data.user.id,
     } : null;
   },
@@ -240,36 +274,56 @@ Page({
     this._nicknameReviewCount--;
     const candidate = this._nicknameReviewCandidate;
     this._nicknameReviewCandidate = null;
-    if (this._nicknameReviewCount || !candidate || candidate.draftRevision !== this._nicknameDraftRevision ||
-        !this.profileCurrent(candidate.revision, candidate.userId)) return;
+    if (this._nicknameReviewCount) return;
+    if (!candidate || candidate.draftRevision !== this._nicknameDraftRevision ||
+        !this.profileCurrent(candidate.revision, candidate.userId)) {
+      if (this.data.nicknameDirty && !this.data.profileError)
+        this.setData({ profileNotice: "", profileError: "昵称已修改，请重新结束输入以完成微信校验", profileCanRetry: false });
+      return;
+    }
     if (event.detail?.pass === true) {
       this._reviewedNickname = candidate.nickname;
       this._nicknameReviewFailed = "";
-      this.setData({ profileError: "" });
+      this._readyNickname = candidate.nickname;
+      this.setData({ profileError: "", profileNotice: "", profileCanRetry: false });
+      return this.saveProfile();
     } else {
       this._reviewedNickname = "";
+      this._readyNickname = null;
       this._nicknameReviewFailed = candidate.nickname;
-      this.setData({ profileError: "昵称校验未通过，请重新填写昵称" });
+      this.setData({ profileError: "昵称校验未通过，请重新填写昵称", profileNotice: "", profileCanRetry: false });
     }
   },
   clearProfile() {
     this._profileRevision++;
+    this._profileNeedsSave = false;
+    this._readyNickname = null;
+    this._avatarSelectionRevision++;
     this._nicknameInputGeneration++;
     this._avatarChoice = null;
     this._nicknameReviewCount = 0;
     this._nicknameReviewCandidate = null;
     this._reviewedNickname = "";
     this._nicknameReviewFailed = "";
-    if (this.data.avatarPreview) profile.removeTemp(this.data.avatarPreview);
+    this.removeProfileAvatar(this.data.avatarPreview);
+    this.removeProfileAvatar(this._profileUploadingAvatar);
+    this._profileUploadingAvatar = "";
+    this._avatarInspection = null;
     if (!this._destroyed) this.setData({ nicknameInputKeys: [{ key: this._nicknameInputGeneration }],
-      avatarPreview: "", profileBusy: false, profileError: "", profileNotice: "" });
+      nickname: this.data.user ? this.data.user.nickname || "" : "", nicknameDirty: false,
+      avatarPreview: "", profileBusy: false, profileError: "", profileNotice: "", profileCanRetry: false });
+  },
+  removeProfileAvatar(filePath) {
+    if (!filePath || this._releasedProfileAvatars.has(filePath)) return;
+    this._releasedProfileAvatars.add(filePath);
+    profile.removeTemp(filePath);
   },
   profileCurrent(revision, userId) {
     return this._active && !this._destroyed && !this.data.singlePage && revision === this._profileRevision &&
       this.data.user?.id === userId && session.load()?.user.id === userId;
   },
   beginAvatarChoice() {
-    if (!this._active || this.data.singlePage || this.data.profileBusy || !this.data.user) return;
+    if (!this._active || this.data.singlePage || !this.data.user) return;
     this._avatarChoice = { revision: this._profileRevision, userId: this.data.user.id };
   },
   async chooseAvatar(event) {
@@ -277,21 +331,28 @@ Page({
     this._avatarChoice = null;
     const filePath = event.detail && event.detail.avatarUrl;
     if (!choice || !this.profileCurrent(choice.revision, choice.userId) || !filePath) {
-      if (filePath) profile.removeTemp(filePath);
+      this.removeProfileAvatar(filePath);
       return;
     }
-    const revision = ++this._profileRevision;
-    this.setData({ profileBusy: true, profileError: "", profileNotice: "" });
+    const revision = choice.revision;
+    const selection = ++this._avatarSelectionRevision;
+    this._releasedProfileAvatars.delete(filePath);
+    this._avatarInspection = selection;
+    this.setData({ profileBusy: true, profileError: "", profileNotice: "", profileCanRetry: false });
     try {
       await profile.inspectAvatar(filePath);
-      if (!this.profileCurrent(revision, choice.userId)) { profile.removeTemp(filePath); return; }
-      if (this.data.avatarPreview && this.data.avatarPreview !== filePath) profile.removeTemp(this.data.avatarPreview);
+      if (!this.profileCurrent(revision, choice.userId) || selection !== this._avatarSelectionRevision) { this.removeProfileAvatar(filePath); return; }
+      if (this.data.avatarPreview !== filePath && this.data.avatarPreview !== this._profileUploadingAvatar)
+        this.removeProfileAvatar(this.data.avatarPreview);
       this.setData({ avatarPreview: filePath });
+      await this.saveProfile();
     } catch (error) {
-      profile.removeTemp(filePath);
-      if (this.profileCurrent(revision, choice.userId)) this.setData({ profileError: error.message || "无法选择头像，请重试" });
+      this.removeProfileAvatar(filePath);
+      if (this.profileCurrent(revision, choice.userId) && selection === this._avatarSelectionRevision)
+        this.setData({ profileError: error.message || "无法选择头像，请重试", profileCanRetry: false });
     } finally {
-      if (this.profileCurrent(revision, choice.userId)) this.setData({ profileBusy: false });
+      if (this._avatarInspection === selection) this._avatarInspection = null;
+      if (this.profileCurrent(revision, choice.userId)) this.setData({ profileBusy: !!(this._profileWrite || this._avatarInspection) });
     }
   },
   cancelProfileChanges() {
@@ -303,48 +364,85 @@ Page({
     if (this.data.singlePage) return;
     if (!this.data.bindingPanelOpen) return this.toggleBindingPanel();
   },
-  async saveNickname(event) {
-    if (!this._active || this._destroyed || this.data.singlePage || this.data.profileBusy || !this.data.user) return;
+  retryProfileSave() {
+    if (this.data.profileBusy || !this.data.profileCanRetry) return;
+    return this.saveProfile();
+  },
+  saveProfile() {
+    if (!this._active || this._destroyed || this.data.singlePage || !this.data.user) return;
     const userId = this.data.user.id;
     if (session.load()?.user.id !== userId) { this.syncIdentity(); return; }
-    let nickname;
-    try { nickname = profile.nickname(event.detail && event.detail.value && event.detail.value.nickname); }
-    catch (error) { this.setData({ profileError: error.message, profileNotice: "" }); return; }
-    const avatar = this.data.avatarPreview;
-    const nicknameChanged = nickname !== (this.data.user.nickname || "");
-    if (nicknameChanged && this._nicknameReviewSupported && this._reviewedNickname !== nickname) {
-      this.setData({ profileError: this._nicknameReviewFailed === nickname
-        ? "昵称校验未通过，请重新填写昵称" : "昵称校验中，请稍后保存" });
-      return;
-    }
-    const revision = ++this._profileRevision;
-    this._identityRevision++;
-    this.setData({ profileBusy: true, profileError: "", profileNotice: "" });
-    try {
-      const result = avatar ? await profile.uploadAvatar(avatar, nicknameChanged ? nickname : undefined,
-        { userId, isCurrent: () => this.profileCurrent(revision, userId) }) : await api.nickname(nickname);
-      if (!this.profileCurrent(revision, userId)) return;
-      const user = profile.readUser(result, userId);
+    this._profileNeedsSave = true;
+    this.setData({ profileBusy: true, profileError: "", profileNotice: "", profileCanRetry: false });
+    if (this._profileWrite) return this._profileWrite.then(() => {
+      if (this._profileNeedsSave) return this.saveProfile();
+    });
+    const revision = this._profileRevision;
+    const writing = Promise.resolve().then(() => this.flushProfileChanges(revision, userId)).then(changed => {
+      if (this._profileWrite !== writing) return;
+      this._profileWrite = null;
+      if (this.profileCurrent(revision, userId)) {
+        this.setData({ profileBusy: !!this._avatarInspection });
+        if (changed) this.loadLeaderboard().catch(() => {});
+        if (this._profileNeedsSave) return this.saveProfile();
+      } else if (this._active && !this._destroyed && revision === this._profileRevision) this.syncIdentity();
+    });
+    this._profileWrite = writing;
+    return writing;
+  },
+  async flushProfileChanges(revision, userId) {
+    let changed = false;
+    while (this._profileNeedsSave && this.profileCurrent(revision, userId)) {
+      this._profileNeedsSave = false;
+      const avatar = this.data.avatarPreview;
+      const nickname = this._readyNickname;
+      const draftRevision = this._nicknameDraftRevision;
+      const avatarRevision = this._avatarSelectionRevision;
+      const nicknameChanged = nickname !== null && nickname !== (this.data.user.nickname || "");
+      if (!avatar && !nicknameChanged) continue;
+      this._profileUploadingAvatar = avatar;
       this._identityRevision++;
-      session.updateUser(user);
-      if (avatar) profile.removeTemp(avatar);
-      this.setData({ user, userAvatarSrc: profile.avatarSrc(user.avatarUrl), avatarPreview: "", nickname: user.nickname,
-        nicknameDirty: false, profileNotice: "资料已更新" });
-      await this.loadLeaderboard();
-    } catch (error) {
-      if (this.profileCurrent(revision, userId)) this.setData({ profileError: error.code === "SESSION_RECOVERED"
-        ? "登录已恢复，请再次保存资料" : error.message || "资料保存失败，请重试" });
-    } finally {
-      if (this.profileCurrent(revision, userId)) this.setData({ profileBusy: false });
-      else if (this._active && !this._destroyed && revision === this._profileRevision) this.syncIdentity();
+      try {
+        const result = avatar ? await profile.uploadAvatar(avatar, nicknameChanged ? nickname : undefined,
+          { userId, isCurrent: () => this.profileCurrent(revision, userId) }) : await api.nickname(nickname);
+        if (!this.profileCurrent(revision, userId)) return changed;
+        const user = profile.readUser(result, userId);
+        this._identityRevision++;
+        session.updateUser(user);
+        const update = { user, userAvatarSrc: profile.avatarSrc(user.avatarUrl) };
+        if (draftRevision === this._nicknameDraftRevision && avatarRevision === this._avatarSelectionRevision) {
+          update.profileError = ""; update.profileCanRetry = false;
+          update.profileNotice = this.data.nicknameDirty && this._readyNickname === null ? this.data.profileNotice : "资料已更新";
+        }
+        if (avatar && this.data.avatarPreview === avatar) update.avatarPreview = "";
+        if (nicknameChanged && draftRevision === this._nicknameDraftRevision && this._readyNickname === nickname) {
+          this._readyNickname = null;
+          update.nickname = user.nickname; update.nicknameDirty = false;
+        } else if (!this.data.nicknameDirty) update.nickname = user.nickname;
+        this.setData(update);
+        changed = true;
+      } catch (error) {
+        if (!this.profileCurrent(revision, userId)) return changed;
+        const newer = this.data.avatarPreview !== avatar || this._readyNickname !== nickname;
+        if (error.code !== "SESSION_RECOVERED" && newer && this._profileNeedsSave) continue;
+        this._profileNeedsSave = false;
+        this.setData({ profileError: error.code === "SESSION_RECOVERED"
+          ? "登录已恢复，请点击重试" : (error.message || "资料更新失败，请点击重试").replace(/再次保存资料|再次保存/g, "点击重试"),
+          profileNotice: "", profileCanRetry: true });
+        break;
+      } finally {
+        if (this._profileUploadingAvatar === avatar) this._profileUploadingAvatar = "";
+        if (avatar && this.data.avatarPreview !== avatar) this.removeProfileAvatar(avatar);
+      }
     }
+    return changed;
   },
   avatarLoadError(event) {
     if (!this._active || this._destroyed) return;
     const data = event.currentTarget.dataset;
     if (data.kind === "user" && this.data.avatarPreview === data.src && !this.data.profileBusy) {
-      profile.removeTemp(this.data.avatarPreview);
-      this.setData({ avatarPreview: "", profileError: "头像预览已失效，请重新选择头像" });
+      this.removeProfileAvatar(this.data.avatarPreview);
+      this.setData({ avatarPreview: "", profileError: "头像预览已失效，请重新选择头像", profileCanRetry: false });
     }
     if (data.kind === "user" && this.data.userAvatarSrc === data.src) this.setData({ userAvatarSrc: profile.FALLBACK_AVATAR });
     if (data.kind === "received" && this.data.receivedCard?.avatarSrc === data.src)
@@ -467,12 +565,57 @@ Page({
     const boardExpanded = !this.data.boardExpanded;
     this.setData({ boardExpanded, rankItems: boardExpanded ? this.data.items : this.data.items.slice(0, 3) });
   },
+  clearPersonalBest() {
+    this._personalRevision++;
+    this.setData({ personalBest: null, personalStatus: "idle", personalError: "" });
+  },
+  async loadPersonalBest() {
+    if (!this._active) return;
+    if (this.data.singlePage || this.data.boardMetric !== "score") { this.clearPersonalBest(); return; }
+    this.syncIdentity();
+    const identity = session.load();
+    const revision = ++this._personalRevision;
+    if (!identity) {
+      this.setData({ personalBest: null, personalStatus: "loggedOut", personalError: "" });
+      return;
+    }
+    const period = "week";
+    const owner = identity.user.id + ":" + identity.accessToken;
+    const sameView = () => this._active && revision === this._personalRevision && !this.data.singlePage &&
+      this.data.boardMetric === "score";
+    const sameOwner = () => {
+      const current = session.load();
+      return current && current.user.id + ":" + current.accessToken === owner;
+    };
+    this.setData({ personalBest: null, personalStatus: "loading", personalError: "" });
+    try {
+      const result = await api.personalBest(period);
+      if (!sameView() || !sameOwner()) return;
+      if (!result || result.period !== period || !Array.isArray(result.items) || result.items.length > 1 ||
+          (result.items.length && (!result.items[0] || !Number.isSafeInteger(result.items[0].score) || result.items[0].score < 0)))
+        throw new Error("个人成绩响应无效");
+      this.setData({ personalBest: result.items.length ? { score: result.items[0].score } : null, personalStatus: "loaded" });
+    } catch (error) {
+      if (sameView() && sameOwner()) this.setData({ personalBest: null, personalStatus: "error",
+        personalError: error.status === 401 ? "请重新登录后查看我的分数" : "暂时无法查询，请下拉刷新" });
+    } finally {
+      if (sameView() && !sameOwner()) {
+        this.syncIdentity();
+        return this.loadPersonalBest();
+      }
+    }
+  },
   async loadLeaderboard() {
     if (!this._active) return;
+    const personalRequest = this.loadPersonalBest();
     const period = this.data.boardPeriod;
     const metric = this.data.boardMetric;
+    const singlePage = this.data.singlePage;
+    const userId = singlePage ? "" : session.load()?.user.id || "";
     const revision = ++this._boardRevision;
-    const current = () => this._active && revision === this._boardRevision && period === this.data.boardPeriod && metric === this.data.boardMetric;
+    const sameView = () => this._active && revision === this._boardRevision && period === this.data.boardPeriod &&
+      metric === this.data.boardMetric && singlePage === this.data.singlePage;
+    const current = () => sameView() && (singlePage || (session.load()?.user.id || "") === userId);
     this.setData({ boardLoading: true, boardError: "" });
     try {
       const result = await api.leaderboard(period, metric, this.data.singlePage ? { auth: "none" } : undefined);
@@ -485,11 +628,12 @@ Page({
       if (current())
         this.setData({ boardError: error.message || "排行榜暂时不可用" });
     } finally {
-      if (current()) {
+      if (sameView()) {
         this.syncIdentity();
         this.setData({ boardLoading: false });
       }
     }
+    await personalRequest;
   },
   async loadInvites() {
     if (this.data.singlePage) return;

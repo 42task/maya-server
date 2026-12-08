@@ -1,0 +1,18 @@
+Use case: illustration-story.
+Asset type: a single transparent-background PNG hero illustration for the Chinese mini-program 码鸭制造. Generate just the mascot artwork, no app interface or mockup.
+
+Input reference roles:
+Image 1 is the user-selected arcade-repair-shop screen. Its small programmer duck at the keyboard is the exact style and composition reference. Extract and faithfully reinterpret that illustration as a standalone asset; do not include or reproduce the screen's words, numbers, cards, buttons or cream page background.
+Image 2 is the real existing 码鸭 sprite and is the identity reference. Preserve its recognizable long broad duck bill, sleepy half-lidded eyes and relaxed expression, tilted brimmed hat, striped necktie, chunky silhouette and crisp pixel-art outline. It must remain this same affectionate character, not a generic new duck or an emoji.
+
+Primary subject:
+A mint-green pixel-art 码鸭 programmer seated behind a compact mechanical keyboard, both hands resting on or typing on the keys. A very small old terminal sits at the lower left and shows only the tiny terminal symbol >_. A small coffee cup sits on the right, with one warm orange stripe/accent and a couple of restrained pixel steam marks. Match the selected reference's flat deep-forest outlines, pale mint fills and clean small pixel steps. The warm orange coffee detail is the only warm-color accent.
+
+Composition:
+Landscape artwork approximately 4:3. Compact, balanced grouping, duck as the main subject, keyboard along the lower middle, tiny terminal lower left and tiny coffee lower right. Keep the entire hat, bill, hands, keyboard, terminal and cup visible. Leave modest transparent padding around all sides. This is one coherent illustration with no extra items. It will sit around 145px wide in a minimal cream-and-forest mini-program.
+
+Style and palette:
+Deliberate indie-game pixel art with sharp, confident stair-step edges and limited two-to-four-tone mint/forest-green palette, faithful to both attached references. No painterly texture, no 3D, no soft glow, no blur, no gradient background, no sticker white border, no heavy drop shadow.
+
+Transparency and exclusions:
+Real alpha transparency around the artwork; absolutely no cream/white/colored rectangle, no checkerboard texture baked into the image, no panel frame, no surrounding interface, no label, no logo, no Chinese or English brand words, no numbers. The tiny >_ terminal prompt is the only permitted symbol/text. Do not write LEQI, 乐奇制造, or 码鸭制造 anywhere in the artwork.

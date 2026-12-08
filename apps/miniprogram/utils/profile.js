@@ -61,7 +61,7 @@ function readUser(result, expectedUserId) {
 }
 
 function readUploadTicket(result, userId) {
-  const invalid = () => { throw new ApiError("头像上传凭证无效，请稍后再次保存", 0, "INVALID_RESPONSE"); };
+  const invalid = () => { throw new ApiError("头像上传凭证无效，请稍后点击重试", 0, "INVALID_RESPONSE"); };
   if (!cosOrigin || typeof userId !== "string" || !/^[1-9][0-9]*$/.test(userId) || !result ||
       typeof result.uploadId !== "string" || !/^[a-f0-9]{32}$/.test(result.uploadId) ||
       result.url !== cosOrigin + "/" || result.maxBytes !== MAX_BYTES ||
@@ -69,7 +69,7 @@ function readUploadTicket(result, userId) {
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(result.expiresAt)) invalid();
   const expiresAt = Date.parse(result.expiresAt);
   if (!Number.isFinite(expiresAt) || expiresAt <= Date.now())
-    throw new ApiError("头像上传凭证已过期，请再次保存", 422, "AVATAR_UPLOAD_EXPIRED");
+    throw new ApiError("头像上传凭证已过期，请点击重试", 422, "AVATAR_UPLOAD_EXPIRED");
   if (expiresAt > Date.now() + 330000) invalid();
   const fields = result.formFields;
   if (!fields || typeof fields !== "object" || Array.isArray(fields)) invalid();
@@ -92,7 +92,7 @@ function readUploadTicket(result, userId) {
 
 async function uploadAvatar(filePath, nextNickname, context = {}) {
   const identity = session.load();
-  if (!identity) throw new ApiError("请重新登录微信后保存资料", 401, "LOGIN_REQUIRED");
+  if (!identity) throw new ApiError("请重新登录微信后更新资料", 401, "LOGIN_REQUIRED");
   const current = () => session.load()?.user.id === identity.user.id &&
     (!context.userId || context.userId === identity.user.id) && (!context.isCurrent || context.isCurrent());
   const ensureCurrent = () => { if (!current()) throw new ApiError("资料编辑已结束，请重新操作", 0, "STALE_PROFILE"); };
@@ -111,13 +111,13 @@ async function uploadAvatar(filePath, nextNickname, context = {}) {
     const response = await new Promise((resolve, reject) => wx.uploadFile({
       url: ticket.url, filePath, name: "file", formData: ticket.formFields, header: {}, timeout: config.REQUEST_TIMEOUT,
       success: resolve,
-      fail: () => reject(new ApiError("头像直传失败，请检查网络后再次保存", 0, "NETWORK_ERROR")),
+      fail: () => reject(new ApiError("头像直传失败，请检查网络后点击重试", 0, "NETWORK_ERROR")),
     }));
     ensureCurrent();
     // COS returns an empty body or XML. Only the HTTP status determines upload success.
     if (!Number.isInteger(response.statusCode) || response.statusCode < 200 || response.statusCode >= 300)
-      throw new ApiError("头像直传失败，请再次保存", response.statusCode, "COS_UPLOAD_FAILED");
-    if (Date.now() >= ticket.expiresAt) throw new ApiError("头像上传凭证已过期，请再次保存", 422, "AVATAR_UPLOAD_EXPIRED");
+      throw new ApiError("头像直传失败，请点击重试", response.statusCode, "COS_UPLOAD_FAILED");
+    if (Date.now() >= ticket.expiresAt) throw new ApiError("头像上传凭证已过期，请点击重试", 422, "AVATAR_UPLOAD_EXPIRED");
     const result = await request.post("/me/avatar/uploads/" + ticket.uploadId + "/complete", {});
     ensureCurrent();
     const user = readUser(result, identity.user.id);
@@ -130,8 +130,8 @@ async function uploadAvatar(filePath, nextNickname, context = {}) {
     const messages = {
       AVATAR_TOO_LARGE: "头像不能超过 2 MiB", UNSUPPORTED_AVATAR_TYPE: "请选择 JPEG、PNG 或 WebP 静态头像",
       INVALID_AVATAR: "头像无效，请重新选择", INVALID_NICKNAME: "请输入 1 至 24 个字的昵称",
-      TOO_MANY_REQUESTS: "保存过于频繁，请稍后重试", AVATAR_BUSY: "头像服务暂忙，请稍后再次保存",
-      AVATAR_UPLOAD_EXPIRED: "头像上传凭证已过期，请再次保存", AVATAR_UPLOAD_NOT_FOUND: "头像上传请求已失效，请再次保存",
+      TOO_MANY_REQUESTS: "更新过于频繁，请稍后重试", AVATAR_BUSY: "头像服务暂忙，请稍后点击重试",
+      AVATAR_UPLOAD_EXPIRED: "头像上传凭证已过期，请点击重试", AVATAR_UPLOAD_NOT_FOUND: "头像上传请求已失效，请点击重试",
     };
     if (messages[error.code]) throw new ApiError(messages[error.code], error.status, error.code);
     throw error;
