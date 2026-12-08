@@ -1,0 +1,23 @@
+name: leqi-test
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: leqi_test
+      MYSQL_USER: leqi_test
+      MYSQL_PASSWORD: disposable-test-password
+      MYSQL_ROOT_PASSWORD: disposable-root-password
+    ports: ["127.0.0.1:13316:3306"]
+    tmpfs: [/var/lib/mysql]
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD=disposable-test-password mysql -h127.0.0.1 -uleqi_test leqi_test -e "SELECT 1" --silent']
+      interval: 2s
+      timeout: 5s
+      retries: 40
+  redis:
+    image: redis:8.4-alpine
+    ports: ["127.0.0.1:16386:6379"]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 2s
+      retries: 20

@@ -1,0 +1,17 @@
+import 'dotenv/config';
+import { createApp, proxyHops } from './app.ts';
+import { MysqlStore } from './store.ts';
+import { RedisTickets } from './tickets.ts';
+import { WeChatHttp } from './wechat.ts';
+const appId = process.env.WECHAT_APP_ID || '';
+const appSecret = process.env.WECHAT_APP_SECRET || '';
+const trustedProxyHops = proxyHops(process.env.TRUST_PROXY);
+const gitCommit = process.env.GIT_COMMIT || 'development';
+if (!/^(development|[0-9a-f]{40})$/.test(gitCommit)) throw new Error('GIT_COMMIT must be a full Git commit or development');
+if (!/^wx[0-9a-f]{16}$/i.test(appId) || !appSecret) throw new Error('Configure the new mini program WECHAT_APP_ID and WECHAT_APP_SECRET');
+const store = new MysqlStore(); const tickets = new RedisTickets(process.env.REDIS_URL || 'redis://127.0.0.1:6379');
+await store.ping(); await tickets.connect();
+const app = createApp({ store, tickets, wechat: new WeChatHttp(appId, appSecret), appId, publicOrigin: process.env.PUBLIC_ORIGIN || '', adminPassword: process.env.ADMIN_PASSWORD || '', production: process.env.NODE_ENV === 'production', trustProxy: trustedProxyHops, gitCommit });
+const server = app.listen(Number(process.env.PORT || 8080), process.env.HOST || '0.0.0.0', () => console.log('Maya API listening'));
+const stop = () => { server.close(() => { Promise.allSettled([store.pool.end(), tickets.client.close()]).then(() => process.exit(0)); }); setTimeout(() => process.exit(1), 10_000).unref(); };
+process.on('SIGTERM', stop); process.on('SIGINT', stop);

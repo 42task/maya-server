@@ -1,0 +1,50 @@
+# 码鸭制造后端与 Admin
+
+Node.js 24 / TypeScript / Express 5 API、原生 Admin、MySQL 8.4 和 Redis 8.4。服务域名 `https://g.4mr.cn`，微信 AppID `wx2675a606d3bd242c`。小程序与 AIUI 源码由各自工程维护，不包含在这个仓库中。接口契约见 [CONTRACT.md](CONTRACT.md)。
+
+手机真实微信登录并授权手机号后生成两分钟一次性的普通二维码；眼镜扫码领取独立会话，再为十二关冲分短局上传成绩。总榜和本周榜每人取最高分、同分并列；周榜按北京时间周一 00:00 切换。邀请只归因首次注册的新用户，完成手机号、眼镜绑定及首局后计一次。MySQL 是业务数据源，Redis 只保存临时票据和限流。
+
+Admin 使用密码与 HttpOnly / Secure / SameSite Cookie 登录，提供脱敏用户、邀请数、榜单、成绩作废审计及眼镜会话撤销。分数做规则、身份、幂等与范围校验，不能保证完全防作弊。
+
+## 自动发布与部署
+
+沿用 AR 眼镜租借项目的 `GitHub Actions → 腾讯香港 TCR → Portainer` 路径。本项目独立使用 `42task/maya-server`，不修改租借栈或数据卷。
+
+- `main` / `develop` / `publish` 先运行 API 单元、真实 MySQL/Redis 集成、TypeScript 构建和 Admin 测试，再构建两个 `linux/amd64` 镜像。
+- 镜像仓库为 `hkccr.ccs.tencentyun.com/gdgeek/maya-api` 和 `.../maya-admin`，沿用 `TENCENT_DOCKER_USERNAME` / `TENCENT_DOCKER_PASSWORD` Actions Secrets。微信、Admin 和生产数据库密码不进入 CI。
+- 只有 `publish` 分支晋级生产。CI 验证两镜像的 digest 和内置提交号后，一次提交两条不可变 `@sha256` 镜像引用到 `deploy` 分支的 `compose.yml`，并记录 `release.json`。晋级串行执行、检查源分支最新提交，避免旧流水线覆盖新发布。
+- Portainer environment 2 的独立 `maya` 栈跟踪 `refs/heads/deploy` / `compose.yml`。私有 Git Source 只需要本仓库 Contents 只读凭据；管理权限仅限 administrators。
+- 配置栈专属 webhook 到 Actions Secret `PORTAINER_MAYA_WEBHOOK` 后，CI 触发更新并轮询 `/health` 的 API `gitCommit` 和 `/version.json` 的 Admin `gitCommit`，两者均等于本次提交才算部署成功。首次未配置 webhook 时只发布镜像与部署清单，明确记录尚未部署。
+
+完整设置与恢复操作见 [deploy/README.md](deploy/README.md)。发布工作流见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。不要手工覆盖 `deploy` 分支或依赖可变标签判断线上版本。
+
+## 本机启动
+
+```sh
+cp .env.example .env
+# 在本机 .env 填入独立微信 AppSecret、管理密码（至少16字符）和两个不同数据库密码。
+docker compose up -d --build --wait
+```
+
+默认 `http://127.0.0.1:3000`，所有管理请求必须与 `PUBLIC_ORIGIN` 同源。API、MySQL、Redis 不发布宿主机端口。生产模板为 `deploy/compose.portainer.yml`；由 CI 固定镜像 digest，不能直接把本机 `.env` 写入 Git 或镜像。
+
+MySQL 使用独立命名卷。迁移幂等创建表和索引，不删除业务数据。Redis 重启会使未消费二维码失效，玩家可以重新生成。数据库备份与真实微信/眼镜验收需在部署环境完成。
+
+## 验证
+
+```sh
+cd apps/api
+pnpm install --frozen-lockfile --ignore-scripts
+pnpm test
+pnpm build
+```
+
+真实数据库测试使用专用本机容器，不连接生产：
+
+```sh
+docker compose -f compose.test.yml up -d --wait
+cd apps/api
+TEST_MYSQL_PORT=13316 TEST_REDIS_URL=redis://127.0.0.1:16386 pnpm test:integration
+```
+
+Admin：`node --check apps/admin/public/admin.js` 和 `node --test apps/admin/tests/*.test.mjs`。CI 的数据库凭据仅用于随流水线销毁的测试服务。测试注入微信替身；生产不提供模拟登录接口。

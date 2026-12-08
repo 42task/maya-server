@@ -1,0 +1,135 @@
+# New isolated Portainer Docker Standalone stack: maya.
+# CI writes both verified immutable digests to compose.yml on the deploy branch.
+# Set credentials only in Portainer Stack environment variables, never in Git/CI.
+name: maya
+services:
+  admin:
+    image: hkccr.ccs.tencentyun.com/gdgeek/maya-admin:publish
+    platform: linux/amd64
+    pull_policy: always
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    mem_limit: 64m
+    cpus: "0.25"
+    depends_on:
+      api:
+        condition: service_healthy
+    networks: [app, proxy]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      traefik.enable: "true"
+      traefik.docker.network: ${TRAEFIK_NETWORK:-proxy}
+      traefik.http.routers.maya.rule: Host(`g.4mr.cn`)
+      traefik.http.routers.maya.entrypoints: ${TRAEFIK_ENTRYPOINT:-websecure}
+      traefik.http.routers.maya.tls: "true"
+      traefik.http.routers.maya.tls.certresolver: letsencrypt
+      traefik.http.routers.maya.service: maya
+      traefik.http.services.maya.loadbalancer.server.port: "8080"
+
+  api:
+    image: hkccr.ccs.tencentyun.com/gdgeek/maya-api:publish
+    platform: linux/amd64
+    pull_policy: always
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    mem_limit: 256m
+    cpus: "0.75"
+    environment:
+      NODE_OPTIONS: --max-old-space-size=192
+      WECHAT_APP_ID: ${WECHAT_APP_ID:-wx2675a606d3bd242c}
+      WECHAT_APP_SECRET: ${WECHAT_APP_SECRET:?Set WECHAT_APP_SECRET in Portainer}
+      PUBLIC_ORIGIN: https://g.4mr.cn
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set a unique ADMIN_PASSWORD of at least 16 characters}
+      MYSQL_HOST: mysql
+      MYSQL_PORT: "3306"
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-maya}
+      MYSQL_USER: ${MYSQL_USER:-maya}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in Portainer}
+      REDIS_URL: redis://redis:6379
+      # Traefik -> NGINX -> API. Only the two controlled proxy hops are trusted.
+      TRUST_PROXY: "2"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks: [app, database]
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      traefik.enable: "false"
+
+  mysql:
+    image: mysql:8.4@sha256:32e5836cf9530d670b55a27114f647c7d6bca27efacb87b47f83b41e7362c378
+    platform: linux/amd64
+    restart: unless-stopped
+    mem_limit: 640m
+    cpus: "1.0"
+    command:
+      - --innodb-buffer-pool-size=256M
+      - --max-connections=30
+      - --table-open-cache=256
+      - --tmp-table-size=16M
+      - --max-heap-table-size=16M
+      - --performance-schema=OFF
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-maya}
+      MYSQL_USER: ${MYSQL_USER:-maya}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in Portainer}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?Set a different MYSQL_ROOT_PASSWORD in Portainer}
+    volumes:
+      - mysql_data:/var/lib/mysql
+    networks: [database]
+    healthcheck:
+      test: [CMD-SHELL, 'MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --host=127.0.0.1 --user="$${MYSQL_USER}" --database="$${MYSQL_DATABASE}" --execute="SELECT 1" --silent']
+      interval: 5s
+      timeout: 5s
+      retries: 40
+      start_period: 30s
+    security_opt: [no-new-privileges:true]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      traefik.enable: "false"
+
+  redis:
+    image: redis:8.4@sha256:c958b95c8b911841fd7829c2ef7bb995d8c824dfba86fe40f24a12e3ba7899b4
+    platform: linux/amd64
+    restart: unless-stopped
+    # 64 MiB temporary key space; container headroom covers Redis overhead.
+    mem_limit: 128m
+    cpus: "0.25"
+    # V1 uses only core Redis strings/expiry/Lua. Bypass the image entrypoint's
+    # optional Search/JSON/Bloom/TimeSeries module autoload and run as redis.
+    user: redis
+    entrypoint: [redis-server]
+    command: [--save, "", --appendonly, "no", --maxmemory, 64mb, --maxmemory-policy, noeviction]
+    networks: [database]
+    healthcheck:
+      test: [CMD, redis-cli, ping]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt: [no-new-privileges:true]
+    labels:
+      com.centurylinklabs.watchtower.enable: "false"
+      traefik.enable: "false"
+
+# Only new stack-scoped volumes are created. No external/existing database
+# volumes, container names or host ports are referenced by this template.
+volumes:
+  mysql_data:
+networks:
+  app:
+  database:
+    internal: true
+  proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK:-proxy}

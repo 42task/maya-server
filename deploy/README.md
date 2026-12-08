@@ -1,0 +1,29 @@
+# Portainer 独立 maya 栈
+
+目标环境：`https://port.f.01xr.com` environment 2 / Docker Standalone / linux amd64。域名 `https://g.4mr.cn`。保持栈名 `maya`、外部网络 `proxy`、HTTPS entrypoint `websecure`、证书解析器 `letsencrypt`。不修改或删除既有租借服务、数据库、卷或 Traefik。
+
+## 首次接入
+
+1. 将代码推送 `publish`，等待 CI 验证并发布两镜像、生成 `deploy` 分支。核对工作流摘要与 `deploy/release.json`。
+2. Portainer Sources 添加私有 Git 源 `https://github.com/42task/maya-server`。使用仅该仓库 Contents: Read 的只读凭据；保持 TLS 校验，访问限制 administrators。不要复用广泛授权的个人令牌。
+3. 新建 Repository 栈 `maya`，选择上述源，reference `refs/heads/deploy`，Compose path `compose.yml`，开启 Git stack 的 webhook。使用已经配置的腾讯香港 Registry 拉取凭据。
+4. 在 Stack 环境变量区配置 `WECHAT_APP_ID`、`WECHAT_APP_SECRET`、`ADMIN_PASSWORD`、`MYSQL_DATABASE`、`MYSQL_USER`、`MYSQL_PASSWORD`、`MYSQL_ROOT_PASSWORD`。AppID 固定为 `wx2675a606d3bd242c`，库名和用户建议 `maya`。两个数据库密码不同；API 不使用 root。密钥只保存在受控配置中，不提交 Git，不交给 CI。
+5. 部署后检查四服务健康。API→MySQL/Redis、Admin→API 的依赖均须就绪；特别确认远端原生 x86 Redis 健康。
+6. 将栈专属 webhook 保存为本仓库 Actions Secret `PORTAINER_MAYA_WEBHOOK`。该 URL 允许更新此栈，是凭据，不贴聊天或日志。不要提供 Portainer 全环境管理员 API key。
+7. 后续推送或合并至 `publish` 会自动发布、更新和验收。首次接入完成后重新运行 `publish` 工作流，确认 CI 实际触发 webhook 并核对线上两端提交号。
+
+## 隔离与验收
+
+MySQL/Redis 仅加入栈内 internal 数据库网络。Admin 挂 `proxy`，API 经新建 app 网络出站访问微信；无宿主端口。两级受控反代为 Traefik→NGINX→API，`TRUST_PROXY=2`。API/Admin 非 root、根文件系统只读。新服务关闭 Watchtower，由同一 Git 发布清单管理两镜像。
+
+MySQL 使用独立 `maya_mysql_data` 持久卷；不要删除或改名。Redis 仅临时内存，无 AOF。内存限制依次为 MySQL 640 MiB、API 256 MiB、Admin 64 MiB、Redis 128 MiB。
+
+MySQL 和 Redis 同样固定官方镜像 digest，应用发布不会顺带升级基础服务。更新这些 digest 要单独审阅并验证兼容性。
+
+访问 `/health` 必须返回 HTTP 200、`ok:true`，并检查 `gitCommit`；访问 `/version.json` 核对 Admin 同一提交。保持 TLS 证书链验证。Admin 登录、总榜/周榜、鉴权与微信/眼镜真机流程另做功能验收；健康成功不等于已完成真实微信登录。
+
+## 发布失败与恢复
+
+镜像构建或校验失败不会晋级清单。Webhook 或版本验收失败时 CI 标记失败，保留日志中的安全错误信息；不要通过关闭 TLS、删除卷、清空数据库或跳过版本比较来消除失败。
+
+Compose 替换服务不是事务切换，可能短暂出现混合版本。自动部署不自动回退数据库迁移。恢复前记录现行清单并备份 MySQL；先判断旧代码与当前数据库兼容，再在 `publish` 提交修复并重新发布。历史 `deploy` 提交与 `release.json` 留存两镜像 digest 和源提交，供管理员审阅恢复。避免同时通过 Watchtower、手工标签更新或其他流水线管理同一栈。

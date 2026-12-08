@@ -1,0 +1,15 @@
+# Optional production overlay for an existing Traefik HTTPS proxy.
+services:
+  admin:
+    networks: [frontend, proxy]
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=${TRAEFIK_NETWORK:-proxy}
+      - traefik.http.routers.leqi.rule=Host(`${PUBLIC_HOST:?set PUBLIC_HOST}`)
+      - traefik.http.routers.leqi.entrypoints=${TRAEFIK_ENTRYPOINT:-websecure}
+      - traefik.http.routers.leqi.tls=true
+      - traefik.http.services.leqi.loadbalancer.server.port=8080
+networks:
+  proxy:
+    external: true
+    name: ${TRAEFIK_NETWORK:-proxy}

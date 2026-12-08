@@ -1,0 +1,121 @@
+// Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
+import { randomBytes } from 'node:crypto';
+import { ApiError, GAME_ID, sameMetrics, type Binding, type Metrics, type Rank, type Run, type Session, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
+
+export class MemoryStore implements Store {
+  accounts = new Map<string, User>();
+  identities = new Map<string, string>();
+  accountApps = new Map<string, string>();
+  inviteCodes = new Map<string, string>();
+  referrals = new Map<string, { inviterId: string; qualifiedAt: string | null }>();
+  sessions = new Map<string, Session>();
+  attempts = new Map<string, Run>();
+  audit: { id: string; reason: string; actor: string }[] = [];
+  failPing = false;
+  async ping() { if (this.failPing) throw new Error('test DB failure'); }
+  async login(appId: string, openid: string, inviteCode?: string) {
+    const key = appId + ':' + openid;
+    const existing = this.identities.get(key);
+    if (existing) return this.accounts.get(existing)!;
+    const user = { id: String(this.accounts.size + 1), nickname: '', phone: null, createdAt: new Date().toISOString() };
+    this.accounts.set(user.id, user); this.identities.set(key, user.id); this.accountApps.set(user.id, appId);
+    if (inviteCode && /^[a-f0-9]{32}$/.test(inviteCode)) {
+      const inviterId = [...this.inviteCodes].find(([, code]) => code === inviteCode)?.[0];
+      if (inviterId && inviterId !== user.id && this.accountApps.get(inviterId) === appId) this.referrals.set(user.id, { inviterId, qualifiedAt: null });
+    }
+    return user;
+  }
+  async invites(userId: string) {
+    if (!this.inviteCodes.has(userId)) this.inviteCodes.set(userId, randomBytes(16).toString('hex'));
+    return { inviteCode: this.inviteCodes.get(userId)!, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === userId && referral.qualifiedAt).length };
+  }
+  async user(id: string) { return this.accounts.get(id) ?? null; }
+  async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
+  async updateNickname(id: string, nickname: string) { const user = this.accounts.get(id)!; user.nickname = nickname; return user; }
+  async createSession(session: Session) { this.sessions.set(session.hash, { ...session }); }
+  async session(tokenHash: string) {
+    const session = this.sessions.get(tokenHash);
+    return session && Date.parse(session.expiresAt) > Date.now() ? session : null;
+  }
+  async revoke(tokenHash: string) { this.sessions.delete(tokenHash); }
+  async createRun(userId: string, sessionHash: string) {
+    const id = randomBytes(16).toString('hex');
+    this.attempts.set(id, { id, userId, sessionHash, gameId: GAME_ID, status: 'started', createdAt: new Date().toISOString(), score: 0, attempted: 0, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 0 });
+    return id;
+  }
+  async finishRun(id: string, userId: string, sessionHash: string, result: Metrics) {
+    const run = this.attempts.get(id);
+    if (!run || run.userId !== userId || run.sessionHash !== sessionHash) throw new ApiError(404, 'RUN_NOT_FOUND', '本次挑战不存在');
+    if (run.status === 'void') throw new ApiError(409, 'RUN_VOID', '本次成绩已作废');
+    if (run.status === 'finished') {
+      if (!sameMetrics(run, result)) throw new ApiError(409, 'RESULT_CONFLICT', '本次挑战已经结算');
+      return;
+    }
+    if (result.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
+    Object.assign(run, result, { status: 'finished', finishedAt: new Date().toISOString() });
+    const referral = this.referrals.get(userId);
+    if (referral && !referral.qualifiedAt && this.accounts.get(userId)?.phone && this.sessions.get(sessionHash)?.kind === 'device') referral.qualifiedAt = run.finishedAt!;
+  }
+  async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
+    const beijing = new Date(Date.now() + 8 * 3_600_000);
+    const monday = Date.UTC(beijing.getUTCFullYear(), beijing.getUTCMonth(), beijing.getUTCDate() - (beijing.getUTCDay() + 6) % 7) - 8 * 3_600_000;
+    const nextMonday = monday + 7 * 86_400_000;
+    const best = new Map<string, number>();
+    for (const run of this.attempts.values()) {
+      const finishedAt = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
+      if (run.status === 'finished' && (period === 'all' || (finishedAt >= monday && finishedAt < nextMonday))) best.set(run.userId, Math.max(best.get(run.userId) ?? 0, run.score));
+    }
+    const sorted = [...best].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
+    const ranked: Rank[] = sorted.map(([id, score]) => ({ rank: sorted.filter(([, value]) => value > score).length + 1, userId: id, nickname: this.accounts.get(id)!.nickname, score }));
+    return { period, items: ranked.slice(0, limit), me: ranked.find(rank => rank.userId === userId) ?? null };
+  }
+  async overview() {
+    return { users: this.accounts.size, verifiedUsers: [...this.accounts.values()].filter(user => user.phone).length,
+      boundDevices: [...this.sessions.values()].filter(session => session.kind === 'device' && Date.parse(session.expiresAt) > Date.now()).length,
+      submittedRuns: [...this.attempts.values()].filter(run => run.status !== 'started').length };
+  }
+  async users(limit: number) { return [...this.accounts.values()].reverse().slice(0, limit).map(user => ({ ...user, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === user.id && referral.qualifiedAt).length })); }
+  async runs(limit: number) { return [...this.attempts.values()].filter(run => run.status !== 'started').reverse().slice(0, limit).map(run => ({ ...run, nickname: this.accounts.get(run.userId)!.nickname })); }
+  async voidRun(id: string, reason: string, actor: string) {
+    const run = this.attempts.get(id);
+    if (!run) throw new ApiError(404, 'RUN_NOT_FOUND', '成绩不存在');
+    if (run.status === 'void') return;
+    if (run.status !== 'finished') throw new ApiError(409, 'RUN_NOT_FINISHED', '挑战尚未结算');
+    run.status = 'void'; this.audit.push({ id, reason, actor });
+  }
+  async revokeDevices(userId: string) {
+    for (const [key, session] of this.sessions) if (session.kind === 'device' && session.userId === userId) this.sessions.delete(key);
+  }
+}
+
+export class MemoryTickets implements Tickets {
+  bindings = new Map<string, { binding: Binding; until: number }>();
+  counts = new Map<string, { used: number; until: number }>();
+  failPing = false;
+  async ping() { if (this.failPing) throw new Error('test Redis failure'); }
+  async put(key: string, binding: Binding, ttl: number) { this.bindings.set(key, { binding, until: Date.now() + ttl * 1000 }); }
+  async take(key: string) {
+    // Delete synchronously before resolving: tests exercise the atomic take contract.
+    const entry = this.bindings.get(key); this.bindings.delete(key);
+    return entry && entry.until > Date.now() ? entry.binding : null;
+  }
+  async limit(key: string, count: number, seconds: number) {
+    let entry = this.counts.get(key);
+    if (!entry || entry.until <= Date.now()) { entry = { used: 0, until: Date.now() + seconds * 1000 }; this.counts.set(key, entry); }
+    entry.used++;
+    if (entry.used > count) throw new ApiError(429, 'TOO_MANY_REQUESTS', '操作太频繁，请稍后重试');
+  }
+}
+
+export class TestWeChat implements WeChat {
+  phoneCodes: string[] = [];
+  async login(code: string) {
+    if (!code.startsWith('wx-')) throw new ApiError(401, 'WECHAT_LOGIN_FAILED', '微信登录失败');
+    return { openid: code.slice(3) };
+  }
+  async phone(code: string) {
+    this.phoneCodes.push(code);
+    if (code !== 'wx-phone-authorized') throw new ApiError(422, 'PHONE_AUTH_FAILED', '手机号授权失败');
+    return '+8613800138000';
+  }
+}
