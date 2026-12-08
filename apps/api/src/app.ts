@@ -18,6 +18,11 @@ function limitParam(value: unknown, fallback: number, max: number) {
   if (typeof value !== 'string' || !/^\d{1,3}$/.test(value) || Number(value) < 1 || Number(value) > max) throw new ApiError(422, 'INVALID_LIMIT', '查询条数无效');
   return Number(value);
 }
+function periodParam(value: unknown) {
+  const period = value ?? 'all';
+  if (period !== 'all' && period !== 'week') throw new ApiError(422, 'INVALID_PERIOD', '请选择总榜或本周榜');
+  return period;
+}
 function validId(value: unknown, numeric = false): string {
   if (typeof value !== 'string' || !(numeric ? /^[1-9]\d{0,18}$/ : /^[a-f0-9]{32}$/).test(value)) throw new ApiError(404, 'NOT_FOUND', '记录不存在');
   return value;
@@ -167,6 +172,13 @@ export function createApp(o: AppOptions) {
     return { ok: true };
   });
   route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });
+  route('get', '/games/:gameId/runs', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req);
+    const period = periodParam(req.query.period);
+    const limit = limitParam(req.query.limit, 20, 100);
+    return { period, items: await o.store.personalRuns(user.id, limit, period) };
+  });
   route('post', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user, session } = await account(req, ['device']); await o.tickets.limit('run:' + user.id, 20, 60);
@@ -181,8 +193,7 @@ export function createApp(o: AppOptions) {
   });
   route('get', '/leaderboard', async req => {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
-    const period = req.query.period ?? 'all';
-    if (period !== 'all' && period !== 'week') throw new ApiError(422, 'INVALID_PERIOD', '请选择总榜或本周榜');
+    const period = periodParam(req.query.period);
     const metric = req.query.metric ?? 'score';
     if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜、点赞榜或邀请榜');
     const userId = req.headers.authorization ? (await account(req)).user.id : null;

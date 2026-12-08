@@ -1,6 +1,6 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 
 export class MemoryStore implements Store {
@@ -139,6 +139,18 @@ export class MemoryStore implements Store {
     }
     if (result.durationMs > Date.now() - Date.parse(run.createdAt) + 30_000) throw new ApiError(422, 'INVALID_DURATION', '挑战时长无效');
     Object.assign(run, result, { status: 'finished', finishedAt: new Date().toISOString() });
+  }
+  async personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]> {
+    const { start, end } = weekWindow();
+    const own = [...this.attempts.values()]
+      .filter(run => run.userId === userId && run.gameId === GAME_ID && run.status === 'finished' && run.finishedAt &&
+        (period === 'all' || (run.finishedAt >= start && run.finishedAt < end)))
+      .sort((a, b) => b.score - a.score || b.finishedAt!.localeCompare(a.finishedAt!) || a.id.localeCompare(b.id));
+    let rank = 1;
+    return own.slice(0, limit).map(({ id, score, attempted, cleared, maxCombo, perfects, durationMs, finishedAt }, index) => {
+      if (index && score !== own[index - 1].score) rank = index + 1;
+      return { runId: id, rank, score, attempted, cleared, maxCombo, perfects, durationMs, finishedAt: finishedAt! };
+    });
   }
   async bestScore(userId: string) {
     return Math.max(0, ...[...this.attempts.values()].filter(run => run.userId === userId && run.status === 'finished').map(run => run.score));

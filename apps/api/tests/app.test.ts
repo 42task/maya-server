@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import test, { type TestContext } from 'node:test';
 import { createApp, proxyHops } from '../src/app.ts';
-import { hash, secret } from '../src/domain.ts';
+import { hash, secret, weekWindow } from '../src/domain.ts';
 import { MemoryStore, MemoryTickets, TestWeChat } from './support/memory.ts';
 import { MemoryAdminLogin } from './support/admin-memory.ts';
 
@@ -218,6 +218,9 @@ test('persistent administrators keep their results and personal best but never o
       assert.deepEqual(limited.data.items.map((row: any) => row.rank), [1, 1]);
       assert.equal(limited.data.me.rank, 3);
       assert.equal((await f.req('/leaderboard?period=' + period + '&limit=1')).data.items[0].userId, players[0].user.id);
+      const personal = await f.req('/games/leqi-manufacturing/runs?period=' + period, { token: owner.accessToken });
+      assert.equal(personal.status, 200);
+      assert.deepEqual(personal.data.items.map((row: any) => [row.rank, row.runId]), [[1, submitted.id], [2, lower.id], [3, old.id]]);
     }
   };
   await verify();
@@ -229,6 +232,42 @@ test('persistent administrators keep their results and personal best but never o
   const records = (await f.req('/admin/runs', { cookie: admin.cookie })).data.items.filter((row: any) => row.userId === owner.user.id);
   assert.equal(records.length, 3); assert.ok(records.some((row: any) => row.id === old.id && row.score === 500));
   assert.equal(f.store.attempts.get(old.id)?.status, 'finished');
+});
+
+test('personal ranked history is private, limits results and ranks every valid settled run', async t => {
+  const f = await fixture(t);
+  const owner = await f.login('history-owner', true), other = await f.login('history-other', true);
+  const eye = await f.device(owner.accessToken), otherEye = await f.device(other.accessToken);
+  const path = '/games/leqi-manufacturing/runs';
+  const [outside, first, later, excluded] = await Promise.all([500, 400, 400, 1000].map(score => f.run(eye.accessToken, { ...RESULT, score })));
+  const zero = await f.run(eye.accessToken, { score: 0, attempted: 1, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 1000 });
+  const foreign = await f.run(otherEye.accessToken, { ...RESULT, score: 1200 });
+  await f.req(path, { method: 'POST', token: eye.accessToken, body: {} });
+  await f.store.voidRun(excluded.id, 'history fixture', hash('test history reviewer'));
+  const start = Date.parse(weekWindow().start);
+  for (const [run, when] of [[outside, start - 1], [first, start], [later, start + 1], [zero, start + 2]] as const) {
+    f.store.attempts.get(run.id)!.finishedAt = new Date(when).toISOString();
+  }
+
+  assert.equal((await f.req(path)).status, 401);
+  assert.equal((await f.req(path, { cookie: (await f.admin()).cookie })).status, 401);
+  const account = { token: owner.accessToken };
+  assert.equal((await f.req('/games/other/runs', account)).data.error.code, 'GAME_NOT_FOUND');
+  for (const invalid of ['0', '101', '1&limit=2']) assert.equal((await f.req(`${path}?limit=${invalid}`, account)).data.error.code, 'INVALID_LIMIT');
+  assert.equal((await f.req(`${path}?period=other`, account)).data.error.code, 'INVALID_PERIOD');
+  const history = await f.req(`${path}?userId=${other.user.id}`, account);
+  assert.equal(history.status, 200);
+  assert.equal(history.data.period, 'all');
+  assert.equal(history.response.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(history.data.items.map((row: any) => [row.rank, row.runId, row.score]), [[1, outside.id, 500], [2, later.id, 400], [2, first.id, 400], [4, zero.id, 0]]);
+  assert.deepEqual(history.data.items[1], { ...RESULT, rank: 2, runId: later.id, score: 400, finishedAt: new Date(start + 1).toISOString() });
+  const week = await f.req(`${path}?period=week&limit=2`, { token: eye.accessToken });
+  assert.equal(week.data.period, 'week');
+  assert.deepEqual(week.data.items.map((row: any) => [row.rank, row.runId]), [[1, later.id], [1, first.id]]);
+  const own = await f.req(path, { token: other.accessToken });
+  assert.deepEqual(own.data.items.map((row: any) => row.runId), [foreign.id]);
+  const newPlayer = await f.login('history-new');
+  assert.deepEqual((await f.req(path, { token: newPlayer.accessToken })).data, { period: 'all', items: [] });
 });
 
 test('score validation and leaderboard protocol reject invalid values; ties use shared competition ranks', async t => {

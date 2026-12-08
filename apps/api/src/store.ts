@@ -1,12 +1,14 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User } from './domain.ts';
+import { ApiError, GAME_ID, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User } from './domain.ts';
 
 type Row = RowDataPacket & Record<string, any>;
 const iso = (value: string) => new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toISOString();
+const sqlDate = (value: string) => value.slice(0, 23).replace('T', ' ');
 const userRow = (r: Row): User => ({ id: String(r.id), nickname: r.nickname, phone: r.phone, createdAt: iso(r.created_at) });
+const metricRow = (r: Row): Metrics => ({ score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms) });
 const runRow = (r: Row): Run => ({ id: r.id, userId: String(r.user_id), sessionHash: r.session_hash, gameId: r.game_id, status: r.status,
-  score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms), createdAt: iso(r.created_at), ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), nickname: r.nickname });
+  ...metricRow(r), createdAt: iso(r.created_at), ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), nickname: r.nickname });
 const rankRow = (r: Row): Rank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, score: Number(r.score) });
 const socialRankRow = (r: Row): SocialRank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, count: Number(r.count) });
 const rokidConflict = () => new ApiError(409, 'ROKID_ALREADY_BOUND', '这个微信或乐奇账号已绑定，请先解除原绑定');
@@ -182,6 +184,20 @@ export class MysqlStore implements Store {
       await db.execute("UPDATE game_run SET status='finished',score=?,attempted=?,cleared=?,max_combo=?,perfects=?,duration_ms=?,finished_at=UTC_TIMESTAMP(3) WHERE id=?", [value.score, value.attempted, value.cleared, value.maxCombo, value.perfects, value.durationMs, id]);
       await db.execute('INSERT INTO game_best(game_id,user_id,score) VALUES (?,?,?) ON DUPLICATE KEY UPDATE score=GREATEST(score,?)', [GAME_ID, userId, value.score, value.score]);
     });
+  }
+  async personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]> {
+    const params: (string | number)[] = [userId, GAME_ID];
+    let timeFilter = '';
+    if (period === 'week') {
+      const { start, end } = weekWindow();
+      timeFilter = ' AND finished_at>=? AND finished_at<?';
+      params.push(sqlDate(start), sqlDate(end));
+    }
+    const rows = await this.rows(`SELECT RANK() OVER (ORDER BY score DESC) AS \`rank\`,
+      id, score, attempted, cleared, max_combo, perfects, duration_ms, finished_at
+      FROM game_run WHERE user_id=? AND game_id=? AND status='finished' AND finished_at IS NOT NULL${timeFilter}
+      ORDER BY score DESC, finished_at DESC, id ASC LIMIT ?`, [...params, limit]);
+    return rows.map(row => ({ rank: Number(row.rank), runId: row.id, finishedAt: iso(row.finished_at), ...metricRow(row) }));
   }
   async bestScore(userId: string) {
     const row = (await this.rows('SELECT score FROM game_best WHERE game_id=? AND user_id=?', [GAME_ID, userId]))[0];

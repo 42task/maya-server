@@ -130,6 +130,9 @@ test('real MySQL excludes permanent admin identities before public ranking and l
   assert.equal(await store.bestScore(administrator.id), 2880);
   await publicBoard('all');
   await publicBoard('week');
+  const privateAll = await store.personalRuns(administrator.id, 10, 'all');
+  assert.deepEqual(privateAll.map(row => [row.rank, row.score]), [[1, 2880], [2, 2875], [3, 2800]]);
+  assert.deepEqual((await store.personalRuns(administrator.id, 2, 'week')).map(row => [row.rank, row.score]), [[1, 2880], [2, 2800]]);
   const records = (await store.runs(100)).filter(row => row.userId === administrator.id);
   assert.equal(records.length, 3);
   assert.ok(records.some(row => row.id === newestAdminRun && row.score === 2880 && row.status === 'finished'));
@@ -146,6 +149,7 @@ test('real MySQL excludes permanent admin identities before public ranking and l
   await publicBoard('all');
   await publicBoard('week');
   assert.equal(await store.bestScore(administrator.id), 2880);
+  assert.deepEqual(await store.personalRuns(administrator.id, 10, 'all'), privateAll);
   assert.equal((await store.runs(100)).filter(row => row.userId === administrator.id).length, 3);
   assert.equal((await store.rows('SELECT id FROM game_run WHERE id IN (' + runIds.map(() => '?').join(',') + ')', runIds)).length, runIds.length);
 

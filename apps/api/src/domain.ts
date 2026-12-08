@@ -16,6 +16,7 @@ export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; user
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; maxCombo: number; perfects: number; durationMs: number }
 export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string }
+export interface PersonalRun extends Metrics { runId: string; rank: number; finishedAt: string }
 export type Period = 'all' | 'week';
 // Asia/Shanghai has a fixed UTC+08 offset. Weeks start Monday 00:00 local time.
 export function weekWindow(now = Date.now()) {
@@ -66,6 +67,7 @@ export interface Store {
   unbindRokid(userId: string, actor: Session): Promise<void>;
   createRun(userId: string, sessionHash: string): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<void>;
+  personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;
   bestScore(userId: string): Promise<number>;
   leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null }>;
   overview(): Promise<{ users: number; verifiedUsers: number; boundDevices: number; submittedRuns: number }>;

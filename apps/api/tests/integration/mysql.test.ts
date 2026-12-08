@@ -309,6 +309,8 @@ test('weekly ranking uses Beijing Monday completion boundaries and recalculates 
   const historical = await completed(owner, credential, 2500, start - 1);
   const weeklyLow = await completed(owner, credential, 1500, start + 3_600_000);
   const weeklyHigh = await completed(owner, credential, 1750, start + 7_200_000);
+  const lastTie = await completed(owner, credential, 1750, start + 7_200_001);
+  await run(owner, credential);
 
   const crossesWeek = await user('started-last-week');
   const crossingSession = await session(crossesWeek);
@@ -332,6 +334,10 @@ test('weekly ranking uses Beijing Monday completion boundaries and recalculates 
   assert.equal((await store.leaderboard(owner.id, 100, 'all')).me?.score, 2500);
   const weekly = await store.leaderboard(owner.id, 100, 'week');
   assert.equal(weekly.me?.score, 1750);
+  const history = await store.personalRuns(owner.id, 10, 'week');
+  assert.deepEqual(history.map(entry => [entry.rank, entry.runId]), [[1, lastTie], [1, weeklyHigh], [3, weeklyLow]]);
+  assert.deepEqual(history[0], { ...result(1750), rank: 1, runId: lastTie, finishedAt: new Date(start + 7_200_001).toISOString() });
+  assert.deepEqual((await store.personalRuns(owner.id, 1, 'all')).map(entry => entry.runId), [historical]);
   assert.equal((await store.leaderboard(crossesWeek.id, 100, 'week')).me?.score, 2000);
   assert.equal((await store.leaderboard(startsExactly.id, 100, 'week')).me?.score, 2125);
   assert.equal((await store.leaderboard(endsExactly.id, 100, 'week')).me, null);
@@ -342,8 +348,10 @@ test('weekly ranking uses Beijing Monday completion boundaries and recalculates 
   assert.ok(!weekly.items.some(item => item.userId === endsExactly.id || item.userId === beforeStart.id));
 
   const actor = hash(namespace + '-weekly-admin');
+  await store.voidRun(lastTie, 'integration latest tied score invalidated', actor);
   await store.voidRun(weeklyHigh, 'integration weekly high score invalidated', actor);
   assert.equal((await store.leaderboard(owner.id, 100, 'week')).me?.score, 1500);
+  assert.deepEqual((await store.personalRuns(owner.id, 10, 'week')).map(entry => [entry.rank, entry.runId]), [[1, weeklyLow]]);
   assert.equal((await store.leaderboard(owner.id, 100, 'all')).me?.score, 2500);
   await store.voidRun(weeklyLow, 'integration remaining weekly score invalidated', actor);
   assert.equal((await store.leaderboard(owner.id, 100, 'week')).me, null);
