@@ -340,6 +340,13 @@ function playerCell(player) {
   }
   identity.append(node('span', '', player.nickname || '未设置昵称')); result.append(identity); return result;
 }
+function feedbackCursorParam(cursor) {
+  return cursor ? '?cursor=' + encodeURIComponent(cursor) : '';
+}
+function requestFeedbackBoard(query, cursor) {
+  if (!query) return request(DESIGN_FEEDBACK_PATH + '/board' + feedbackCursorParam(cursor));
+  return request(DESIGN_FEEDBACK_PATH + '/search', { method: 'POST', body: cursor ? { query, cursor } : { query } });
+}
 async function loadPage(page = currentPage) {
   if (!signedIn || !Object.hasOwn(pageInfo, page)) return;
   currentPage = page;
@@ -382,21 +389,18 @@ async function loadPage(page = currentPage) {
       users: '/admin/users?limit=100',
       runs: '/admin/runs?limit=100',
       leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100',
-      feedbackBoard: DESIGN_FEEDBACK_PATH + '/board',
       designFeedback: DESIGN_FEEDBACK_PATH,
     };
-    const data = requestedQuery
-      ? await request(DESIGN_FEEDBACK_PATH + '/search', { method: 'POST', body: { query: requestedQuery } })
-      : await request(paths[page]);
+    const data = page === 'feedbackBoard' ? await requestFeedbackBoard(requestedQuery) : await request(paths[page]);
     if (epoch !== generation || !signedIn) return;
     if (page === 'leaderboard' && ((data.metric !== undefined && data.metric !== requestedMetric) || (data.period !== undefined && data.period !== requestedPeriod))) throw new Error('服务返回的排行榜类型或周期不匹配，请刷新后重试。');
-    result.replaceChildren(renderPage(page, data, requestedMetric, Boolean(requestedQuery)));
+    result.replaceChildren(renderPage(page, data, requestedMetric, requestedQuery));
   } catch (failure) {
     if (epoch !== generation || !signedIn) return;
     const error = node('div', 'error', failure.message); error.setAttribute('role', 'alert'); result.replaceChildren(error);
   } finally { refresh.disabled = false; result.setAttribute('aria-busy', 'false'); }
 }
-function renderPage(page, data, metric = 'score', searching = false) {
+function renderPage(page, data, metric = 'score', query = '') {
   if (page === 'overview') {
     const cards = node('div', 'cards');
     for (const [key, title] of [['users', '玩家总数'], ['verifiedUsers', '已验证手机号'], ['boundDevices', '已绑定账号'], ['submittedRuns', '已提交成绩']]) {
@@ -420,7 +424,7 @@ function renderPage(page, data, metric = 'score', searching = false) {
     row.append(cell(run.id, 'wrap'), cell((run.nickname || '未设置昵称') + ' · ' + run.userId, 'wrap'), cell(run.score, 'num'), status, cell(date(run.createdAt)), action);
     return row;
   }), '还没有已提交的成绩。');
-  if (page === 'feedbackBoard') return renderFeedbackBoard(data, searching);
+  if (page === 'feedbackBoard') return renderFeedbackBoard(data, query);
   if (page === 'designFeedback') return renderDesignFeedback(data);
   const board = leaderboardMetrics[metric];
   return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
@@ -527,7 +531,73 @@ function feedbackEntry(item, { privateEntry = false, reply = false } = {}) {
   entry.append(meta, node('p', 'feedback-board-text', item.content));
   return entry;
 }
-function renderFeedbackBoard(data, searching) {
+function feedbackCursor(value) {
+  if (value == null) return null;
+  if (typeof value !== 'string' || !value) throw new Error('服务返回的分页数据格式异常。');
+  return value;
+}
+function feedbackPager(initialCursor, label, load, append) {
+  let cursor = feedbackCursor(initialCursor);
+  if (cursor === null) return null;
+
+  const epoch = generation;
+  const isCurrentPage = () => signedIn && generation === epoch;
+  const controls = node('div', 'feedback-pagination');
+  const status = node('p', 'muted');
+  status.setAttribute('role', 'status');
+  const more = button(label, async () => {
+    if (more.disabled || cursor === null || !isCurrentPage()) return;
+    more.disabled = true;
+    more.textContent = '加载中…';
+    status.textContent = '';
+    try {
+      const data = await load(cursor);
+      if (!isCurrentPage()) return;
+      const next = feedbackCursor(data?.nextCursor);
+      if (next === cursor) throw new Error('分页未更新，请重试。');
+      append(items(data));
+      cursor = next;
+      if (cursor === null) {
+        more.hidden = true;
+        status.textContent = '已全部加载。';
+      }
+    } catch (failure) {
+      if (isCurrentPage()) status.textContent = failure.message;
+    } finally {
+      more.disabled = false;
+      more.textContent = label;
+    }
+  });
+  controls.append(more, status);
+  return controls;
+}
+function appendFeedback(list, seen, entries, render) {
+  for (const item of entries) {
+    if (seen.has(item.id)) continue;
+    list.append(render(item));
+    seen.add(item.id);
+  }
+}
+function renderFeedbackThread(item, canPost) {
+  const thread = node('article', 'panel feedback-thread');
+  thread.append(feedbackEntry(item));
+  if (canPost) thread.append(button('回复', () => composeFeedback(item)));
+  const visibleReplies = Array.isArray(item.replies) ? item.replies : [];
+  const group = node('div', 'feedback-replies'), replies = node('div');
+  const seen = new Set();
+  group.setAttribute('aria-label', '已上墙的回复');
+  const append = entries => appendFeedback(replies, seen, entries, reply => feedbackEntry(reply, { reply: true }));
+  append(visibleReplies);
+  const load = cursor => request(DESIGN_FEEDBACK_PATH + '/' + encodeURIComponent(item.id) + '/replies' + feedbackCursorParam(cursor));
+  const pager = feedbackPager(item.nextReplyCursor, '加载更多回复', load, append);
+  if (visibleReplies.length || pager) {
+    group.append(replies);
+    if (pager) group.append(pager);
+    thread.append(group);
+  }
+  return thread;
+}
+function renderFeedbackBoard(data, query) {
   const board = node('div', 'feedback-board');
   const canPost = data.canPost === true;
   if (canPost) {
@@ -549,21 +619,16 @@ function renderFeedbackBoard(data, searching) {
   const approved = items(data);
   if (!approved.length) {
     const empty = node('div', 'panel');
-    empty.append(node('p', 'empty', searching ? '没有符合条件的留言。' : '还没有已上墙的留言。'));
+    empty.append(node('p', 'empty', query ? '没有符合条件的留言。' : '还没有已上墙的留言。'));
     board.append(empty);
+    return board;
   }
-  for (const item of approved) {
-    const thread = node('article', 'panel feedback-thread');
-    thread.append(feedbackEntry(item));
-    if (canPost) thread.append(button('回复', () => composeFeedback(item)));
-    if (Array.isArray(item.replies) && item.replies.length) {
-      const replies = node('div', 'feedback-replies');
-      replies.setAttribute('aria-label', '已上墙的回复');
-      for (const reply of item.replies) replies.append(feedbackEntry(reply, { reply: true }));
-      thread.append(replies);
-    }
-    board.append(thread);
-  }
+  const threads = node('div', 'feedback-board'), seen = new Set();
+  const append = entries => appendFeedback(threads, seen, entries, item => renderFeedbackThread(item, canPost));
+  append(approved);
+  board.append(threads);
+  const pager = feedbackPager(data.nextCursor, '加载更多留言', cursor => requestFeedbackBoard(query, cursor), append);
+  if (pager) board.append(pager);
   return board;
 }
 function feedbackTextError(text) {

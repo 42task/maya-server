@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
 import { ApiError, normalizePhone } from './domain.ts';
 import type { MysqlStore } from './store.ts';
@@ -27,8 +27,11 @@ const itemColumns = 'f.id,f.nickname,f.title,f.content,f.created_at,f.status,f.p
 const reactionColumns = `(SELECT COUNT(*) FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.reaction='like') AS likes,
   (SELECT COUNT(*) FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.reaction='dislike') AS dislikes,
   (SELECT r.reaction FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.user_id=?) AS my_reaction`;
+const boardPageSize = 40;
+const replyPageSize = 10;
 const newId = () => randomBytes(16).toString('hex');
 const notFound = () => new ApiError(404, 'DESIGN_FEEDBACK_NOT_FOUND', '留言不存在');
+const invalidCursor = () => new ApiError(422, 'INVALID_DESIGN_FEEDBACK_CURSOR', '分页位置已失效，请刷新后重试');
 const stateConflict = () => new ApiError(409, 'DESIGN_FEEDBACK_STATE_CONFLICT', '留言的审核状态已变化，请刷新后重试');
 
 function feedbackLine(value: unknown): string | null {
@@ -63,9 +66,20 @@ export function feedbackBody(body: Record<string, unknown>) {
 export function feedbackSearch(body: Record<string, unknown>): FeedbackSearch {
   const query = feedbackLine(body.query);
   if (query === null) throw new ApiError(422, 'INVALID_DESIGN_FEEDBACK_SEARCH', '搜索关键词须为 1–60 个有效字符');
-  const phone = normalizePhone(query);
+  const phone = normalizePhone(query.normalize('NFKC'));
   if (phone !== null) return { kind: 'phone', value: phone };
   return { kind: 'text', value: query };
+}
+
+export function feedbackCursor(value: unknown): string | null {
+  if (value === undefined || value === null) return null;
+  if (typeof value !== 'string' || !value || value.length > 128) throw invalidCursor();
+  return value;
+}
+
+export function feedbackThreadId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[a-f0-9]{32}$/.test(value)) throw notFound();
+  return value;
 }
 
 export function feedbackReaction(body: Record<string, unknown>): FeedbackReaction {
@@ -91,8 +105,38 @@ function publicItem(row: RowDataPacket) {
 }
 
 export class DesignFeedbackStore {
-  private store: MysqlStore;
-  constructor(store: MysqlStore) { this.store = store; }
+  private readonly store: MysqlStore;
+  private readonly cursorKey: Buffer;
+
+  constructor(store: MysqlStore, cursorSecret: string | Buffer = randomBytes(32)) {
+    this.store = store;
+    this.cursorKey = createHmac('sha256', cursorSecret).update('maya/design-feedback/cursor/v1').digest();
+  }
+
+  private signCursor(scope: readonly string[], position: string) {
+    return createHmac('sha256', this.cursorKey).update(JSON.stringify([scope, position])).digest('base64url');
+  }
+
+  private cursorCondition(cursor: string | null, scope: readonly string[]) {
+    if (cursor === null) return { sql: '', values: [] };
+    // The signed position contains only the UTC timestamp and public item ID.
+    const match = /^([A-Za-z0-9_-]{76})\.([A-Za-z0-9_-]{43})$/.exec(cursor);
+    if (!match) throw invalidCursor();
+    const [, encoded, signature] = match;
+    const expected = this.signCursor(scope, encoded);
+    if (!timingSafeEqual(Buffer.from(signature, 'ascii'), Buffer.from(expected, 'ascii'))) throw invalidCursor();
+    const [time, id] = Buffer.from(encoded, 'base64url').toString('ascii').split('|');
+    const sqlTime = time.slice(0, -1).replace('T', ' ');
+    return { sql: 'AND (f.created_at<? OR (f.created_at=? AND f.id<?))', values: [sqlTime, sqlTime, id] };
+  }
+
+  private page<T extends { createdAt: string; id: string }>(rows: T[], limit: number, scope: readonly string[]) {
+    const items = rows.slice(0, limit);
+    if (rows.length <= limit) return { items, nextCursor: null };
+    const { createdAt, id } = items[limit - 1];
+    const encoded = Buffer.from(createdAt + '|' + id, 'ascii').toString('base64url');
+    return { items, nextCursor: encoded + '.' + this.signCursor(scope, encoded) };
+  }
 
   private async player(db: Pool | PoolConnection, appId: string, userId: string, lock = false) {
     const [owner] = await this.store.rows('SELECT openid,nickname FROM game_user WHERE id=? AND appid=?' + (lock ? ' FOR UPDATE' : ''), [userId, appId], db);
@@ -106,8 +150,10 @@ export class DesignFeedbackStore {
     return Boolean(Number(row.bound));
   }
 
-  async list(appId: string, userId: string | null, search?: FeedbackSearch) {
+  async list(appId: string, userId: string | null, search?: FeedbackSearch, cursor: string | null = null) {
     if (userId !== null) await this.player(this.store.pool, appId, userId);
+    const scope = search ? [appId, 'search', search.kind, search.value] : [appId, 'board'];
+    const boundary = this.cursorCondition(cursor, scope);
     let searchFilter = '';
     const searchValues: string[] = [];
     if (search?.kind === 'phone') {
@@ -122,19 +168,19 @@ export class DesignFeedbackStore {
     const [visible, mine, canPost] = await Promise.all([
       this.store.rows(`WITH heads AS (
         SELECT ${itemColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' ${searchFilter}
-        ORDER BY f.created_at DESC,f.id DESC LIMIT 40
-      ), ranked_replies AS (
-        SELECT ${itemColumns},
-          ROW_NUMBER() OVER(PARTITION BY f.parent_id ORDER BY f.created_at DESC,f.id DESC) AS reply_rank
-        FROM game_design_feedback f JOIN heads h ON h.id=f.parent_id JOIN game_user u ON u.id=f.user_id
-        WHERE u.appid=? AND f.status='approved'
+        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' ${searchFilter} ${boundary.sql}
+        ORDER BY f.created_at DESC,f.id DESC LIMIT ${boardPageSize + 1}
       ), visible AS (
         SELECT * FROM heads
         UNION ALL
-        SELECT id,nickname,title,content,created_at,status,parent_id FROM ranked_replies WHERE reply_rank<=10
+        SELECT preview.* FROM heads h JOIN LATERAL (
+          SELECT ${itemColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
+          WHERE u.appid=? AND f.parent_id=h.id AND f.status='approved'
+          ORDER BY f.created_at DESC,f.id DESC LIMIT ${replyPageSize + 1}
+        ) preview ON TRUE
       )
-      SELECT ${itemColumns},${reactionColumns} FROM visible f ORDER BY f.created_at DESC,f.id DESC`, [appId, ...searchValues, appId, userId]),
+      SELECT ${itemColumns},${reactionColumns} FROM visible f ORDER BY f.created_at DESC,f.id DESC`,
+      [appId, ...searchValues, ...boundary.values, appId, userId]),
       userId === null ? [] : this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f
         WHERE f.user_id=? ORDER BY f.created_at DESC,f.id DESC LIMIT 20`, [userId]),
       userId === null ? false : this.isBound(this.store.pool, userId),
@@ -149,7 +195,32 @@ export class DesignFeedbackStore {
         replies.set(row.parent_id, thread);
       }
     }
-    return { items: heads.map(item => ({ ...item, replies: replies.get(item.id) ?? [] })), mine: mine.map(ownItem), canPost };
+    const page = this.page(heads, boardPageSize, scope);
+    const items = page.items.map(item => {
+      const preview = this.page(replies.get(item.id) ?? [], replyPageSize, [appId, 'replies', item.id]);
+      return { ...item, replies: preview.items, nextReplyCursor: preview.nextCursor };
+    });
+    return { items, mine: mine.map(ownItem), canPost, nextCursor: page.nextCursor };
+  }
+
+  async replies(appId: string, userId: string | null, parentId: string, cursor: string | null = null) {
+    if (userId !== null) await this.player(this.store.pool, appId, userId);
+    const scope = [appId, 'replies', parentId];
+    const boundary = this.cursorCondition(cursor, scope);
+    const rows = await this.store.rows(`WITH parent AS (
+      SELECT p.id FROM game_design_feedback p JOIN game_user a ON a.id=p.user_id
+      WHERE p.id=? AND a.appid=? AND p.parent_id IS NULL AND p.status='approved'
+    )
+    SELECT ${itemColumns},${reactionColumns} FROM parent p
+    LEFT JOIN LATERAL (
+      SELECT ${itemColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
+      WHERE u.appid=? AND f.parent_id=p.id AND f.status='approved' ${boundary.sql}
+      ORDER BY f.created_at DESC,f.id DESC LIMIT ${replyPageSize + 1}
+    ) f ON TRUE
+    ORDER BY f.created_at DESC,f.id DESC`, [parentId, appId, userId, appId, ...boundary.values]);
+    if (rows.length === 0) throw notFound();
+    // The visible parent still produces one null-extended row when no replies match.
+    return this.page(rows[0].id === null ? [] : rows.map(publicItem), replyPageSize, scope);
   }
 
   async start(appId: string, userId: string, content: string, submissionId: string,

@@ -6,9 +6,9 @@ import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
-import { feedbackBody, feedbackReaction, feedbackSearch, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
+import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
-export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'react' | 'queue' | 'retry' | 'decide'>;
+export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'react' | 'queue' | 'retry' | 'decide'>;
 
 export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
@@ -327,12 +327,21 @@ export function createApp(o: AppOptions) {
     const { item, attempt } = await repository.start(o.appId, userId, content, submissionId, parentId, title);
     return { item: attempt ? await moderateFeedback(repository, attempt) : item };
   }
-  route('get', '/games/:gameId/design-feedback', async req => {
+  async function feedbackViewer(req: Request, activity: 'read' | 'search', count: number) {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const userId = req.headers.authorization === undefined ? null : (await account(req, ['mini'])).user.id;
-    if (userId === null) await ipLimit(req, 'design-feedback-read-anonymous', 60);
-    else await o.tickets.limit('design-feedback-read:' + userId, 60, 60);
-    return feedbackStore().list(o.appId, userId);
+    const scope = 'design-feedback-' + activity;
+    if (userId === null) await ipLimit(req, scope + '-anonymous', count);
+    else await o.tickets.limit(scope + ':' + userId, count, 60);
+    return userId;
+  }
+  route('get', '/games/:gameId/design-feedback', async req => {
+    const userId = await feedbackViewer(req, 'read', 60);
+    return feedbackStore().list(o.appId, userId, undefined, feedbackCursor(req.query.cursor));
+  });
+  route('get', '/games/:gameId/design-feedback/:id/replies', async req => {
+    const userId = await feedbackViewer(req, 'read', 60);
+    return feedbackStore().replies(o.appId, userId, feedbackThreadId(req.params.id), feedbackCursor(req.query.cursor));
   });
   route('post', '/games/:gameId/design-feedback', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
@@ -340,15 +349,12 @@ export function createApp(o: AppOptions) {
     return submitFeedback(user.id, req.body);
   });
   route('post', '/games/:gameId/design-feedback/search', async req => {
-    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
-    const userId = req.headers.authorization === undefined ? null : (await account(req, ['mini'])).user.id;
-    if (userId === null) await ipLimit(req, 'design-feedback-search-anonymous', 30);
-    else await o.tickets.limit('design-feedback-search:' + userId, 30, 60);
+    const userId = await feedbackViewer(req, 'search', 30);
     const search = feedbackSearch(req.body);
     if (search.kind === 'phone' && userId === null) {
       throw new ApiError(401, 'DESIGN_FEEDBACK_SEARCH_LOGIN_REQUIRED', '请先微信登录后搜索手机号');
     }
-    return feedbackStore().list(o.appId, userId, search);
+    return feedbackStore().list(o.appId, userId, search, feedbackCursor(req.body.cursor));
   });
   route('post', '/games/:gameId/design-feedback/:id/reaction', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
@@ -410,7 +416,11 @@ export function createApp(o: AppOptions) {
   });
   route('get', '/admin/design-feedback/board', async req => {
     const session = await admin(req);
-    return feedbackStore().list(o.appId, session.userId);
+    return feedbackStore().list(o.appId, session.userId, undefined, feedbackCursor(req.query.cursor));
+  });
+  route('get', '/admin/design-feedback/:id/replies', async req => {
+    const session = await admin(req);
+    return feedbackStore().replies(o.appId, session.userId, feedbackThreadId(req.params.id), feedbackCursor(req.query.cursor));
   });
   route('post', '/admin/design-feedback', async req => {
     const session = await admin(req);
@@ -420,7 +430,7 @@ export function createApp(o: AppOptions) {
   route('post', '/admin/design-feedback/search', async req => {
     const session = await admin(req);
     await o.tickets.limit('design-feedback-search-admin:' + session.hash, 30, 60);
-    return feedbackStore().list(o.appId, session.userId, feedbackSearch(req.body));
+    return feedbackStore().list(o.appId, session.userId, feedbackSearch(req.body), feedbackCursor(req.body.cursor));
   });
   route('post', '/admin/design-feedback/:id/:action', async req => {
     const session = await admin(req);

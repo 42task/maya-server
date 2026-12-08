@@ -23,7 +23,7 @@ await store.ping(); await tickets.connect();
 const wechat = new WeChatHttp(appId, appSecret);
 const app = createApp({ store, tickets, wechat, rokid: developerSk ? new RokidHttp(developerSk) : undefined, appId, publicOrigin: process.env.PUBLIC_ORIGIN || '',
   avatarStorage: createCosAvatarStorageFromEnv(process.env), avatarUploads: new AvatarUploadStore(store),
-  designFeedback: new DesignFeedbackStore(store),
+  designFeedback: new DesignFeedbackStore(store, appSecret),
   adminLogin: { repository: new AdminLoginStore(store.pool), codeProvider: wechat, rootPhone: configuredRootPhone, envVersion: loginEnv },
   production: process.env.NODE_ENV === 'production', trustProxy: trustedProxyHops, gitCommit });
 const server = app.listen(Number(process.env.PORT || 8080), process.env.HOST || '0.0.0.0', () => console.log('Maya API listening'));

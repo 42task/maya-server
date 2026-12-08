@@ -96,6 +96,11 @@ export async function migrate(store: MysqlStore) {
     if (!feedbackTitle.length) {
       await db.query(await readFile(new URL('../database/014-design-feedback-title.sql', import.meta.url), 'utf8'));
     }
+    const [feedbackPaginationIndex] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND index_name='ix_design_feedback_created_thread' LIMIT 1");
+    if (!feedbackPaginationIndex.length) {
+      await db.query(await readFile(new URL('../database/015-design-feedback-pagination.sql', import.meta.url), 'utf8'));
+    }
   } catch (error) {
     failed = true;
     migrationError = error;

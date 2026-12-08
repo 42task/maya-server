@@ -648,6 +648,100 @@ test('search failure can be retried and changing pages or signing out clears the
   assert.equal(h.document.querySelector('#feedback-search-query').value, '');
 });
 
+function feedbackLoadButton(root, label = '加载更多留言') {
+  const more = root.all().find(element => element.tag === 'button' && element.textContent === label);
+  assert.ok(more);
+  return more;
+}
+
+test('board pagination appends unique notes and retains the first page and own submissions', async () => {
+  const h = await openFeedbackBoard({
+    items: [parentNote], mine: [feedbackRow(1, 'review')], canPost: false, nextCursor: 'top+/=1',
+  });
+  const more = feedbackLoadButton(h.app);
+  more.events.click();
+  more.events.click();
+  assert.equal(h.requests.length, 4, 'a page has only one in-flight request');
+  const first = h.requests[3];
+  assert.equal(first.url, feedbackPath + '/board?cursor=top%2B%2F%3D1');
+  assert.equal(first.options.method, 'GET');
+  assert.equal(first.options.credentials, 'same-origin');
+  assert.equal(more.disabled, true);
+  await h.respond(first, { error: { message: '读取旧留言失败' } }, 503);
+  assert.equal(more.disabled, false);
+  assert.match(h.app.textContent, /读取旧留言失败/);
+  assert.match(h.app.textContent, /原留言标题/);
+
+  more.events.click();
+  assert.equal(h.requests[4].url, first.url, 'a failed page retains its cursor');
+  const older = { ...parentNote, id: 'c'.repeat(32), title: '更早的留言', replies: [] };
+  await h.respond(h.requests[4], { items: [parentNote, older], mine: [], canPost: false, nextCursor: null });
+  assert.equal(more.hidden, true);
+  assert.match(h.app.textContent, /我的投稿第一行待人工复核/);
+  const titles = h.app.all().filter(element => element.tag === 'h3').map(element => element.textContent);
+  assert.deepEqual(titles, ['第一行', '<b>原留言标题</b>', '更早的留言']);
+});
+
+test('search pagination keeps the keyword in POST and drops stale pages when starting another search', async () => {
+  const board = { items: [parentNote], mine: [], canPost: false, nextCursor: 'search-page-two' };
+  const h = await openFeedbackBoard(board);
+  const first = searchFeedback(h, '+8613800000000');
+  await h.respond(first, board);
+  feedbackLoadButton(h.app).events.click();
+  const next = h.requests.at(-1);
+  assert.equal(next.url, feedbackPath + '/search');
+  assert.equal(next.options.method, 'POST');
+  assert.deepEqual(JSON.parse(next.options.body), { query: '+8613800000000', cursor: 'search-page-two' });
+  await h.respond(next, {
+    ...board, items: [{ ...parentNote, id: 'd'.repeat(32), title: '同一搜索的更早结果' }], nextCursor: 'search-page-three',
+  });
+  assert.match(h.app.textContent, /同一搜索的更早结果/);
+
+  feedbackLoadButton(h.app).events.click();
+  const stale = h.requests.at(-1);
+  assert.deepEqual(JSON.parse(stale.options.body), { query: '+8613800000000', cursor: 'search-page-three' });
+  const recent = searchFeedback(h, '另一条搜索');
+  assert.deepEqual(JSON.parse(recent.options.body), { query: '另一条搜索' });
+  await h.respond(recent, {
+    ...board, items: [{ ...parentNote, id: 'f'.repeat(32), title: '新搜索的第一条结果' }], nextCursor: null,
+  });
+  await h.respond(stale, { error: { message: '旧分页登录错误' } }, 401);
+  assert.equal(h.signedIn(), true);
+  assert.match(h.app.textContent, /新搜索的第一条结果/);
+  assert.doesNotMatch(h.app.textContent, /同一搜索的更早结果|旧分页登录错误|13800000000/);
+});
+
+test('reply pagination updates only the requested thread and ignores later responses after a refresh', async () => {
+  const other = { ...parentNote, id: 'c'.repeat(32), title: '另一条留言', replies: [], nextReplyCursor: 'other-replies' };
+  const board = {
+    items: [{ ...parentNote, nextReplyCursor: 'reply+/=2' }, other], mine: [], canPost: false, nextCursor: null,
+  };
+  const h = await openFeedbackBoard(board);
+  const [firstThread, otherThread] = h.app.all().filter(element => element.tag === 'article');
+  const firstMore = feedbackLoadButton(firstThread, '加载更多回复');
+  const otherMore = feedbackLoadButton(otherThread, '加载更多回复');
+  firstMore.events.click();
+  otherMore.events.click();
+  const [first, second] = h.requests.slice(-2);
+  assert.equal(first.url, feedbackPath + '/' + parentNote.id + '/replies?cursor=reply%2B%2F%3D2');
+  assert.equal(second.url, feedbackPath + '/' + other.id + '/replies?cursor=other-replies');
+  assert.equal(first.options.method, 'GET');
+  assert.equal(first.options.credentials, 'same-origin');
+  const older = { ...parentNote.replies[0], id: 'e'.repeat(32), content: '较早的回复' };
+  await h.respond(first, { items: [...parentNote.replies, older], nextCursor: null });
+  assert.equal(firstMore.hidden, true);
+  assert.equal(otherMore.disabled, true);
+  assert.equal((firstThread.textContent.match(/已上墙回复/g) || []).length, 1);
+  assert.match(firstThread.textContent, /较早的回复/);
+  assert.doesNotMatch(otherThread.textContent, /较早的回复/);
+
+  click(h.app, '刷新');
+  await h.respond(h.requests.at(-1), board);
+  await h.respond(second, { items: [{ ...older, content: '已过时的回复' }], nextCursor: null });
+  assert.doesNotMatch(h.app.textContent, /较早的回复|已过时的回复/);
+  assert.match(h.app.textContent, /另一条留言/);
+});
+
 test('the feedback queue renders text literally and uses the server retry flag', async () => {
   const content = '<img src=x onerror=alert(1)>\n第二行';
   const nickname = '<b>昵称</b>';

@@ -62,3 +62,6 @@
 .feedback-board-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .feedback-thread > button { margin-top: 10px; padding: 5px 12px; font-size: 13px; }
 .feedback-replies { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--line); }
+.feedback-pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.feedback-replies .feedback-pagination { margin-top: 10px; }
+.feedback-replies .feedback-pagination button { padding: 5px 12px; font-size: 13px; }

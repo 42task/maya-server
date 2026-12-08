@@ -56,8 +56,9 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
     },
     async list(actualApp, userId) {
       assert.equal(actualApp, appId); assert.ok(userId === null || userId === owner.id);
-      return { items: [], mine: [], canPost: userId !== null && bound };
+      return { items: [], mine: [], canPost: userId !== null && bound, nextCursor: null };
     },
+    async replies() { throw new Error('Moderation must not fetch replies'); },
     async react(actualApp, userId, id, reaction) {
       assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(id, item.id); assert.equal(bound, false);
       return { id, likes: reaction === 'like' ? 1 : 0, dislikes: reaction === 'dislike' ? 1 : 0, myReaction: reaction };
@@ -96,8 +97,8 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.equal((await submit(token)).status, 403);
   assert.equal(calls, 0);
   const feed = (bearer?: string) => fetch(base + path, bearer ? { headers: { Authorization: 'Bearer ' + bearer } } : {});
-  assert.deepEqual(await (await feed()).json(), { items: [], mine: [], canPost: false });
-  assert.deepEqual(await (await feed(token)).json(), { items: [], mine: [], canPost: false });
+  assert.deepEqual(await (await feed()).json(), { items: [], mine: [], canPost: false, nextCursor: null });
+  assert.deepEqual(await (await feed(token)).json(), { items: [], mine: [], canPost: false, nextCursor: null });
   assert.equal((await feed('not-verified')).status, 401);
   const react = (reaction: unknown, bearer?: string) => fetch(base + path + '/' + item.id + '/reaction', { method: 'POST', headers: {
     'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}),
@@ -107,7 +108,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.deepEqual(await (await react('dislike', token)).json(), { id: item.id, likes: 0, dislikes: 1, myReaction: 'dislike' });
   assert.equal((await fetch(base + '/admin/design-feedback', { headers: { Authorization: 'Bearer ' + token } })).status, 401);
   bound = true;
-  assert.deepEqual(await (await feed(token)).json(), { items: [], mine: [], canPost: true });
+  assert.deepEqual(await (await feed(token)).json(), { items: [], mine: [], canPost: true, nextCursor: null });
   tickets.counts.delete('design-feedback-write:' + owner.id);
   const outcomes = [['failure', 'error'], ['unrecognized', 'error'], ['pass', 'approved'], ['review', 'review'], ['risky', 'rejected']] as const;
   for (const [decision, status] of outcomes) {
@@ -130,7 +131,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.deepEqual(await retried.json(), { item: { ...item, status: 'review' } });
   assert.equal(calls, 6);
   const adminBoard = (adminCookie: string) => fetch(base + '/admin/design-feedback/board', { headers: { Cookie: adminCookie } });
-  assert.deepEqual(await (await adminBoard(cookie)).json(), { items: [], mine: [], canPost: false });
+  assert.deepEqual(await (await adminBoard(cookie)).json(), { items: [], mine: [], canPost: false, nextCursor: null });
   const adminSubmit = (adminCookie: string, requestOrigin = origin, replying = false) => fetch(base + '/admin/design-feedback', { method: 'POST', headers: {
     'Content-Type': 'application/json', Cookie: adminCookie, Origin: requestOrigin,
   }, body: JSON.stringify({ content: item.content, submissionId: 'feedback-test-key-2', ...(replying ? { parentId: item.id } : { title: item.title }) }) });
@@ -138,7 +139,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const miniAdmin = secret();
   await store.createSession({ hash: hash(miniAdmin), userId: owner.id, kind: 'admin', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   const miniAdminCookie = 'leqi_admin=' + miniAdmin;
-  assert.deepEqual(await (await adminBoard(miniAdminCookie)).json(), { items: [], mine: [], canPost: true });
+  assert.deepEqual(await (await adminBoard(miniAdminCookie)).json(), { items: [], mine: [], canPost: true, nextCursor: null });
   assert.equal((await adminSubmit(miniAdminCookie, 'https://other.test')).status, 403);
   tickets.counts.delete('design-feedback-write:' + owner.id);
   result = 'pass';
@@ -161,12 +162,12 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   await store.createSession({ hash: hash(miniToken), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt });
   await store.createSession({ hash: hash(adminToken), userId: admin.id, kind: 'admin', agentDeviceId: null, expiresAt });
   await store.createSession({ hash: hash(deviceToken), userId: owner.id, kind: 'device', agentDeviceId: null, expiresAt });
-  const calls: { app: string; userId: string | null; search: Parameters<DesignFeedbackRepository['list']>[2] }[] = [];
-  const responseShape = { items: [], mine: [], canPost: false };
+  const calls: { app: string; userId: string | null; search: Parameters<DesignFeedbackRepository['list']>[2]; cursor: string | null | undefined }[] = [];
+  const responseShape = { items: [], mine: [], canPost: false, nextCursor: null };
   const unexpected = async () => { throw new Error('Search must only call the read method'); };
   const repository: DesignFeedbackRepository = {
-    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected,
-    async list(app, userId, search) { calls.push({ app, userId, search }); return responseShape; },
+    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected, replies: unexpected,
+    async list(app, userId, search, cursor) { calls.push({ app, userId, search, cursor }); return responseShape; },
   };
   const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, publicOrigin: origin,
     adminPassword: 'design-feedback-test-password', designFeedback: repository });
@@ -178,11 +179,12 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   const phone = '13800138023', normalized = '+86' + phone;
   const international = '+12025550123';
   const phoneQueries = [[phone, normalized], [normalized, normalized],
-    [international, international], ['+1 (202) 555-0123', international]];
+    [international, international], ['+1 (202) 555-0123', international],
+    ['＋８６（１３８）００１３－８０２３', normalized], ['＋１（２０２）５５５－０１２３', international]];
   const bearer = { Authorization: 'Bearer ' + miniToken };
   const cookie = { Cookie: 'leqi_admin=' + adminToken };
-  const search = (path: string, query: unknown, headers?: Record<string, string>) => fetch(base + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ query }),
+  const search = (path: string, query: unknown, headers?: Record<string, string>, cursor?: unknown) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ query, cursor }),
   });
   async function expectError(result: Response, status: number, code: string) {
     assert.equal(result.status, status);
@@ -192,7 +194,9 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   }
 
   assert.deepEqual(await (await search(playerPath, ' 教程 ')).json(), responseShape);
-  assert.deepEqual(calls.at(-1), { app: appId, userId: null, search: { kind: 'text', value: '教程' } });
+  assert.deepEqual(calls.at(-1), { app: appId, userId: null, cursor: null, search: { kind: 'text', value: '教程' } });
+  assert.deepEqual(await (await search(playerPath, ' Ｐａｇｅ教程 ')).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: null, cursor: null, search: { kind: 'text', value: 'Ｐａｇｅ教程' } });
   for (const query of ['', '  ', '🦆'.repeat(61), ['教程']]) {
     await expectError(await search(playerPath, query), 422, 'INVALID_DESIGN_FEEDBACK_SEARCH');
   }
@@ -204,13 +208,24 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   assert.equal(calls.length, beforeRejected);
   for (const [query, value] of phoneQueries) {
     assert.deepEqual(await (await search(playerPath, query, bearer)).json(), responseShape);
-    assert.deepEqual(calls.at(-1), { app: appId, userId: owner.id, search: { kind: 'phone', value } });
+    assert.deepEqual(calls.at(-1), { app: appId, userId: owner.id, cursor: null, search: { kind: 'phone', value } });
   }
 
   await expectError(await search(adminPath, normalized, { Origin: origin }), 401, 'ADMIN_LOGIN_REQUIRED');
   assert.equal((await search(adminPath, normalized, { ...cookie, Origin: 'https://other.test' })).status, 403);
   assert.deepEqual(await (await search(adminPath, international, { ...cookie, Origin: origin })).json(), responseShape);
-  assert.deepEqual(calls.at(-1), { app: appId, userId: admin.id, search: { kind: 'phone', value: international } });
+  assert.deepEqual(calls.at(-1), { app: appId, userId: admin.id, cursor: null, search: { kind: 'phone', value: international } });
+
+  assert.deepEqual(await (await search(playerPath, '教程', undefined, null)).json(), responseShape);
+  assert.equal(calls.at(-1)?.cursor, null);
+  assert.deepEqual(await (await search(playerPath, '教程', undefined, 'search-page-2')).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: null, cursor: 'search-page-2', search: { kind: 'text', value: '教程' } });
+  for (const cursor of [[], {}, 1, '', 'x'.repeat(129)]) {
+    await expectError(await search(playerPath, '教程', undefined, cursor), 422, 'INVALID_DESIGN_FEEDBACK_CURSOR');
+  }
+  assert.deepEqual(await (await search(adminPath, international, { ...cookie, Origin: origin }, 'admin-search-page-2')).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: admin.id, cursor: 'admin-search-page-2',
+    search: { kind: 'phone', value: international } });
 
   let limited = false;
   for (let i = 0; i < 120; i++) {
@@ -224,4 +239,73 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   }
   assert.equal(limited, true);
   assert.ok([...tickets.counts.keys()].every(key => !key.includes('1380013')));
+});
+
+test('HTTP feed and reply pages forward the cursor and preserve mini and admin authentication', async t => {
+  const store = new MemoryStore(), tickets = new MemoryTickets(), appId = 'wx-test-feedback-pages';
+  const origin = 'https://feedback.test';
+  const owner = await store.login(appId, 'mini-pages'), admin = await store.login(appId, 'admin-pages');
+  const miniToken = secret(), adminToken = secret(), deviceToken = secret();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  await store.createSession({ hash: hash(miniToken), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt });
+  await store.createSession({ hash: hash(adminToken), userId: admin.id, kind: 'admin', agentDeviceId: null, expiresAt });
+  await store.createSession({ hash: hash(deviceToken), userId: owner.id, kind: 'device', agentDeviceId: null, expiresAt });
+  const headId = 'a'.repeat(32), replyId = 'b'.repeat(32);
+  const ownerChoice = { id: replyId, nickname: '回复者', content: '一条回复', likes: 1, dislikes: 0,
+    createdAt: '2026-01-01T04:00:00.123Z', myReaction: 'like' as const };
+  const feedCalls: unknown[][] = [], replyCalls: unknown[][] = [];
+  const unexpected = async () => { throw new Error('Pagination must not change stored data'); };
+  const repository: DesignFeedbackRepository = {
+    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected,
+    async list(...args) {
+      feedCalls.push(args);
+      return { items: [], mine: [], canPost: false, nextCursor: 'opaque-board-token' };
+    },
+    async replies(...args) {
+      replyCalls.push(args);
+      const userId = args[1];
+      return { items: [{ ...ownerChoice, myReaction: userId === owner.id ? 'like' : null }], nextCursor: 'opaque-reply-token' };
+    },
+  };
+  const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, publicOrigin: origin,
+    adminPassword: 'design-feedback-test-password', designFeedback: repository });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = 'http://127.0.0.1:' + address.port + '/api/v1';
+  const miniPath = '/games/' + GAME_ID + '/design-feedback', adminPath = '/admin/design-feedback';
+  const replyPath = '/' + headId + '/replies';
+  const miniHeaders = { Authorization: 'Bearer ' + miniToken };
+  const adminHeaders = { Cookie: 'leqi_admin=' + adminToken };
+  const get = (path: string, headers?: Record<string, string>) => fetch(base + path, { headers });
+
+  assert.deepEqual(await (await get(miniPath)).json(), { items: [], mine: [], canPost: false, nextCursor: 'opaque-board-token' });
+  assert.equal((await get(miniPath + '?cursor=opaque-board-token', miniHeaders)).status, 200);
+  assert.equal((await get(adminPath + '/board?cursor=opaque-board-token', adminHeaders)).status, 200);
+  assert.deepEqual(feedCalls, [
+    [appId, null, undefined, null], [appId, owner.id, undefined, 'opaque-board-token'],
+    [appId, admin.id, undefined, 'opaque-board-token'],
+  ]);
+  for (const suffix of ['?cursor=', '?cursor=one&cursor=two']) {
+    const invalid = await get(miniPath + suffix);
+    assert.equal(invalid.status, 422);
+    assert.equal((await invalid.json()).error.code, 'INVALID_DESIGN_FEEDBACK_CURSOR');
+  }
+
+  const anonymous = await get(miniPath + replyPath);
+  assert.equal(anonymous.status, 200);
+  assert.deepEqual(await anonymous.json(), { items: [{ ...ownerChoice, myReaction: null }], nextCursor: 'opaque-reply-token' });
+  const own = await get(miniPath + replyPath + '?cursor=opaque-reply-token', miniHeaders);
+  assert.equal(own.status, 200);
+  assert.deepEqual(await own.json(), { items: [ownerChoice], nextCursor: 'opaque-reply-token' });
+  assert.equal((await get(miniPath + replyPath, { Authorization: 'Bearer ' + deviceToken })).status, 401);
+  assert.equal((await get(adminPath + replyPath)).status, 401);
+  assert.equal((await get(adminPath + replyPath + '?cursor=opaque-reply-token', adminHeaders)).status, 200);
+  const invalidParent = await get(miniPath + '/bad-id/replies');
+  assert.equal(invalidParent.status, 404);
+  assert.equal((await invalidParent.json()).error.code, 'DESIGN_FEEDBACK_NOT_FOUND');
+  assert.deepEqual(replyCalls, [
+    [appId, null, headId, null], [appId, owner.id, headId, 'opaque-reply-token'],
+    [appId, admin.id, headId, 'opaque-reply-token'],
+  ]);
 });

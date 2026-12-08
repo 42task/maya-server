@@ -58,7 +58,7 @@ async function player(label: string, app = appId, mode: 'none' | 'device' | 'rok
 test('MySQL feedback gates bound players, deduplicates contact with moderation, and publishes approved snapshots only', async () => {
   const alice = await player('像素鸭'), bob = await player('玩家乙', appId, 'rokid'), other = await player('别的小程序', otherApp);
   const visitor = await player('尚未绑定', appId, 'none');
-  assert.deepEqual(await feedback.list(appId, visitor.id), { items: [], mine: [], canPost: false });
+  assert.deepEqual(await feedback.list(appId, visitor.id), { items: [], mine: [], canPost: false, nextCursor: null });
   await assert.rejects(feedback.start(appId, visitor.id, '尚未绑定的留言', feedbackId()), { code: 'DESIGN_FEEDBACK_BINDING_REQUIRED' });
   await assert.rejects(feedback.list(appId, other.id), { code: 'LOGIN_REQUIRED' });
 
@@ -72,8 +72,8 @@ test('MySQL feedback gates bound players, deduplicates contact with moderation, 
   const [attempt] = processing;
   assert.equal(attempt.openid, alice.openid); assert.equal(attempt.nickname, '像素鸭');
   assert.equal(attempt.item.title, title);
-  assert.deepEqual(await feedback.list(appId, alice.id), { items: [], mine: [attempt.item], canPost: true });
-  assert.deepEqual(await feedback.list(appId, bob.id), { items: [], mine: [], canPost: true });
+  assert.deepEqual(await feedback.list(appId, alice.id), { items: [], mine: [attempt.item], canPost: true, nextCursor: null });
+  assert.deepEqual(await feedback.list(appId, bob.id), { items: [], mine: [], canPost: true, nextCursor: null });
   await assert.rejects(feedback.start(appId, alice.id, '同一个提交号改了文本', submissionId, null, title), { code: 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT' });
   await assert.rejects(feedback.start(appId, alice.id, attempt.item.content, submissionId, null, '另一条标题'), { code: 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT' });
 
@@ -86,8 +86,8 @@ test('MySQL feedback gates bound players, deduplicates contact with moderation, 
   assert.equal((await feedback.decide(appId, row.id, 'approve', adminSession)).status, 'approved');
   const { items, mine } = await feedback.list(appId, bob.id);
   assert.deepEqual(mine, []);
-  assert.deepEqual(items.find(item => item.id === row.id), { id: row.id, title, content: row.content, createdAt: row.createdAt, nickname: '像素鸭', likes: 0, dislikes: 0, myReaction: null, replies: [] });
-  assert.deepEqual(await feedback.list(otherApp, other.id), { items: [], mine: [], canPost: true });
+  assert.deepEqual(items.find(item => item.id === row.id), { id: row.id, title, content: row.content, createdAt: row.createdAt, nickname: '像素鸭', likes: 0, dislikes: 0, myReaction: null, replies: [], nextReplyCursor: null });
+  assert.deepEqual(await feedback.list(otherApp, other.id), { items: [], mine: [], canPost: true, nextCursor: null });
   await store.unbindDevice(alice.id, alice.mini);
   await assert.rejects(feedback.start(appId, alice.id, '解绑后的留言', feedbackId()), { code: 'DESIGN_FEEDBACK_BINDING_REQUIRED' });
   assert.equal((await feedback.list(appId, alice.id)).canPost, false);
@@ -341,10 +341,149 @@ test('MySQL feedback keeps risky titles and reviewable bodies private after the 
   for (const { title } of submissions) {
     const search = await fetch(url + '/search', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: title }) });
     assert.equal(search.status, 200);
-    assert.deepEqual(await search.json(), { items: [], mine: [], canPost: false });
+    assert.deepEqual(await search.json(), { items: [], mine: [], canPost: false, nextCursor: null });
   }
   const privateFeed = await fetch(url, { headers });
   assert.equal(privateFeed.status, 200);
   const ownStatuses = (await privateFeed.json()).mine.map((item: { title: string; status: string }) => [item.title, item.status]);
   assert.deepEqual(ownStatuses.sort(), submissions.map(({ title, status }) => [title, status]).sort());
+});
+
+interface PageFixture {
+  id: string;
+  userId: string;
+  createdAt: string;
+  title?: string;
+  parentId?: string;
+  status?: 'approved' | 'review' | 'rejected';
+}
+
+async function insertPageFixtures(fixtures: PageFixture[]) {
+  await pool.query('INSERT INTO game_design_feedback (id,user_id,submission_id,nickname,title,content,parent_id,status,created_at,published_at) VALUES ?', [
+    fixtures.map(({ id, userId, createdAt, title = null, parentId = null, status = 'approved' }) =>
+      [id, userId, id, '分页测试作者', title, '分页测试正文', parentId, status, createdAt, status === 'approved' ? createdAt : null]),
+  ]);
+}
+
+function pageFixtureIds(count: number) {
+  const prefix = randomBytes(14).toString('hex');
+  return Array.from({ length: count }, (_, index) => prefix + index.toString(16).padStart(4, '0')).reverse();
+}
+
+test('MySQL feed and filtered pages use a stable date and ID cursor and exclude hidden or foreign posts', async () => {
+  const pagingApp = 'wx' + randomBytes(8).toString('hex');
+  const author = await player('分页作者', pagingApp);
+  const extraAuthor = await player('其他分页作者', pagingApp);
+  const outsider = await player('分页外应用作者', otherApp);
+  const tiedAt = '2025-07-01 10:00:00.123', beforeTie = '2025-07-01 10:00:00.122', afterTie = '2025-07-01 10:00:00.124';
+  const expected = pageFixtureIds(45);
+  const [unmatched, hidden, foreign, late] = pageFixtureIds(4);
+  const query = { kind: 'text', value: '分页%_关键' } as const;
+  const phone = '+8613800138023';
+  const phoneQuery = { kind: 'phone', value: phone } as const;
+  const matchedTitle = query.value + '的标题';
+  await store.updatePhone(author.id, phone);
+  await store.updatePhone(outsider.id, phone);
+  await insertPageFixtures([
+    ...expected.map((id, index) => ({ id, userId: author.id, createdAt: index < 43 ? tiedAt : beforeTie, title: matchedTitle })),
+    { id: unmatched, userId: extraAuthor.id, createdAt: afterTie, title: '其他标题' },
+    { id: hidden, userId: author.id, createdAt: afterTie, title: matchedTitle, status: 'review' },
+    { id: foreign, userId: outsider.id, createdAt: afterTie, title: matchedTitle },
+  ]);
+
+  const first = await feedback.list(pagingApp, author.id);
+  const firstSearch = await feedback.list(pagingApp, null, query);
+  const firstPhone = await feedback.list(pagingApp, author.id, phoneQuery);
+  assert.deepEqual(first.items.map(item => item.id), [unmatched, ...expected.slice(0, 39)]);
+  assert.deepEqual(firstSearch.items.map(item => item.id), expected.slice(0, 40));
+  assert.deepEqual(firstPhone.items.map(item => item.id), expected.slice(0, 40));
+  assert.ok(first.nextCursor && firstSearch.nextCursor && firstPhone.nextCursor);
+  assert.equal(firstSearch.canPost, false);
+  assert.deepEqual(firstSearch.mine, []);
+  assert.equal(first.canPost, true);
+  assert.equal(first.mine.length, 20);
+  assert.ok(first.mine.some(item => item.id === hidden && item.status === 'review'));
+  assert.equal(first.items[0].nextReplyCursor, null);
+
+  // A newly approved post sorting above the anchor should not disturb later pages.
+  await insertPageFixtures([{ id: late, userId: extraAuthor.id, createdAt: afterTie, title: matchedTitle }]);
+  const second = await feedback.list(pagingApp, author.id, undefined, first.nextCursor);
+  const secondSearch = await feedback.list(pagingApp, null, query, firstSearch.nextCursor);
+  const secondPhone = await feedback.list(pagingApp, author.id, phoneQuery, firstPhone.nextCursor);
+  assert.deepEqual(second.items.map(item => item.id), expected.slice(39));
+  assert.deepEqual(secondSearch.items.map(item => item.id), expected.slice(40));
+  assert.deepEqual(secondPhone.items.map(item => item.id), expected.slice(40));
+  assert.equal(second.nextCursor, null);
+  assert.equal(secondSearch.nextCursor, null);
+  assert.equal(secondPhone.nextCursor, null);
+  assert.deepEqual(second.mine, first.mine);
+  assert.equal(second.canPost, true);
+  assert.doesNotMatch(JSON.stringify(firstPhone), /13800138023|openid|userId/i);
+  assert.doesNotMatch(JSON.stringify(secondPhone), /13800138023|openid|userId/i);
+  assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, expected.length + 1);
+
+  for (const action of [
+    () => feedback.list(pagingApp, null, { ...query, value: '其他' }, firstSearch.nextCursor),
+    () => feedback.list(pagingApp, null, undefined, firstSearch.nextCursor),
+    () => feedback.list(otherApp, null, query, firstSearch.nextCursor),
+    () => feedback.list(pagingApp, author.id, phoneQuery, firstSearch.nextCursor),
+    () => feedback.list(pagingApp, null, query, 'broken-cursor'),
+  ]) await assert.rejects(action, { code: 'INVALID_DESIGN_FEEDBACK_CURSOR' });
+});
+
+test('MySQL replies page through approved entries and protect thread and AppID visibility on every page', async () => {
+  const pagingApp = 'wx' + randomBytes(8).toString('hex');
+  const author = await player('回复分页作者', pagingApp);
+  const viewer = await player('回复分页访客', pagingApp, 'none');
+  const outsider = await player('外应用回复者', otherApp);
+  const datedAt = '2025-07-02 10:00:00.793', newest = '2025-07-02 10:00:00.794';
+  const [parentId, otherParentId, privateParentId] = pageFixtureIds(3);
+  const [hidden, foreign, otherThread] = pageFixtureIds(3);
+  const expected = pageFixtureIds(22);
+  await insertPageFixtures([
+    { id: parentId, userId: author.id, createdAt: datedAt, title: '回复分页主帖' },
+    { id: otherParentId, userId: author.id, createdAt: datedAt, title: '另一个主帖' },
+    { id: privateParentId, userId: author.id, createdAt: newest, title: '待审核主帖', status: 'review' },
+  ]);
+  await insertPageFixtures([
+    ...expected.map(id => ({ id, userId: author.id, createdAt: datedAt, parentId })),
+    { id: hidden, userId: author.id, createdAt: newest, parentId, status: 'review' },
+    { id: foreign, userId: outsider.id, createdAt: newest, parentId },
+    { id: otherThread, userId: author.id, createdAt: newest, parentId: otherParentId },
+  ]);
+  await feedback.react(pagingApp, viewer.id, expected[12], 'like');
+
+  const board = await feedback.list(pagingApp, viewer.id);
+  const head = board.items.find(item => item.id === parentId);
+  assert.ok(head?.nextReplyCursor);
+  assert.deepEqual(head.replies.map(reply => reply.id), expected.slice(0, 10));
+  assert.equal(board.items.find(item => item.id === otherParentId)?.nextReplyCursor, null);
+  const initial = await feedback.replies(pagingApp, viewer.id, parentId);
+  assert.deepEqual(initial.items, head.replies);
+  assert.ok(initial.nextCursor);
+  const second = await feedback.replies(pagingApp, viewer.id, parentId, head.nextReplyCursor);
+  assert.ok(second.nextCursor);
+  assert.deepEqual(second.items.map(reply => reply.id), expected.slice(10, 20));
+  const reactedReply = second.items.find(reply => reply.id === expected[12]);
+  assert.equal(reactedReply?.myReaction, 'like');
+  assert.equal(reactedReply?.likes, 1);
+  assert.ok(second.items.every(reply => !Object.hasOwn(reply, 'title') && !Object.hasOwn(reply, 'parentId')));
+  const third = await feedback.replies(pagingApp, viewer.id, parentId, second.nextCursor);
+  assert.deepEqual(third.items.map(reply => reply.id), expected.slice(20));
+  assert.equal(third.nextCursor, null);
+  assert.equal(new Set([...head.replies, ...second.items, ...third.items].map(reply => reply.id)).size, expected.length);
+
+  const anonymous = await feedback.replies(pagingApp, null, parentId);
+  assert.ok(anonymous.nextCursor);
+  const anonymousNext = await feedback.replies(pagingApp, null, parentId, anonymous.nextCursor);
+  assert.deepEqual(anonymousNext.items, second.items.map(reply => ({ ...reply, myReaction: null })));
+  await assert.rejects(feedback.replies(pagingApp, null, otherParentId, head.nextReplyCursor), { code: 'INVALID_DESIGN_FEEDBACK_CURSOR' });
+  for (const id of [privateParentId, expected[0], feedbackId()]) {
+    await assert.rejects(feedback.replies(pagingApp, null, id), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+  }
+  await assert.rejects(feedback.replies(otherApp, outsider.id, parentId), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+  await assert.rejects(feedback.replies(pagingApp, outsider.id, parentId), { code: 'LOGIN_REQUIRED' });
+
+  await pool.execute("UPDATE game_design_feedback SET status='rejected' WHERE id=?", [parentId]);
+  await assert.rejects(feedback.replies(pagingApp, viewer.id, parentId, head.nextReplyCursor), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
 });
