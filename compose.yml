@@ -4,7 +4,7 @@
 name: maya
 services:
   admin:
-    image: hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:956db2b1d90d4879c6a3bd5fb3eef7dd010545f9d610b2e517a384ea88564b93
+    image: hkccr.ccs.tencentyun.com/gdgeek/maya-admin@sha256:90a9cebdf746e64ebb351b1ea50b35e15f042c0ca465a9c05717b36b9c82a07d
     platform: linux/amd64
     pull_policy: always
     restart: unless-stopped
@@ -31,7 +31,7 @@ services:
       traefik.http.services.maya.loadbalancer.server.port: "8080"
 
   api:
-    image: hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:8cb7b1eef4fe283838cfb77b45b1d77eb70b7eb644f6739bbe81e972c3fcdfeb
+    image: hkccr.ccs.tencentyun.com/gdgeek/maya-api@sha256:8dedb2aa710671eaff28d48b39b44cd5ac4be27ef1b831b50aa9752f4d7e49f9
     platform: linux/amd64
     pull_policy: always
     restart: unless-stopped
