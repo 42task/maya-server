@@ -1,10 +1,14 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import QRCode from 'qrcode';
 import { timingSafeEqual } from 'node:crypto';
-import { ApiError, GAME_ID, hash, secret, metrics, publicUser, stringField, type Store, type Tickets, type WeChat, type RokidVerifier, type Session, type User } from './domain.ts';
+import { ApiError, GAME_ID, AVATAR_ORIGIN, hash, secret, metrics, publicUser, stringField, type Store, type Tickets, type WeChat, type RokidVerifier, type Session, type User } from './domain.ts';
 import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
+import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
+import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
+import type { AvatarUploadStore } from './avatar-upload-store.ts';
+export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -13,6 +17,19 @@ export function proxyHops(value: string | undefined): 0 | 1 | 2 {
 const PREFIX = '/api/v1';
 const COOKIE = 'leqi_admin';
 const day = 86_400_000;
+let activeAvatarUploads = 0;
+const uploadingAvatarUsers = new Set<string>();
+function acquireAvatarSlot(userId: string) {
+  if (activeAvatarUploads >= 2 || uploadingAvatarUsers.has(userId)) throw new ApiError(503, 'AVATAR_BUSY', '头像处理繁忙，请稍后重试');
+  activeAvatarUploads++; uploadingAvatarUsers.add(userId);
+  return () => { activeAvatarUploads--; uploadingAvatarUsers.delete(userId); };
+}
+function avatarNickname(value: unknown): string | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'string' || value.length > 128 || !value.trim() || [...value.trim()].length > 24 || /[\p{Cc}\p{Cf}]/u.test(value.trim()))
+    throw new ApiError(422, 'INVALID_NICKNAME', '昵称须为 1–24 个字符');
+  return value.trim();
+}
 function limitParam(value: unknown, fallback: number, max: number) {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || !/^\d{1,3}$/.test(value) || Number(value) < 1 || Number(value) > max) throw new ApiError(422, 'INVALID_LIMIT', '查询条数无效');
@@ -40,8 +57,11 @@ export function createApp(o: AppOptions) {
   if (typeof o.trustProxy === 'number' && ![0, 1, 2].includes(o.trustProxy)) throw new Error('Only 0, 1 or 2 trusted proxy hops are supported');
   app.set('trust proxy', o.trustProxy === true ? 1 : o.trustProxy || false);
   app.use((_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }); next(); });
-  app.use(express.json({ limit: '12kb' }));
+  const isAvatarUpload = (req: Request) => req.method === 'POST' && req.path === PREFIX + '/me/avatar';
+  const jsonBody = express.json({ limit: '12kb' });
+  app.use((req, res, next) => isAvatarUpload(req) ? next() : jsonBody(req, res, next));
   app.use((req, _res, next) => {
+    if (isAvatarUpload(req)) return next();
     if (['POST', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象'));
     next();
   });
@@ -96,13 +116,102 @@ export function createApp(o: AppOptions) {
   };
   const setAdminCookie = (res: Response, value: string, maxAge: number) => res.cookie(COOKIE, value, { httpOnly: true, secure: origin.protocol === 'https:', sameSite: 'strict', path: PREFIX + '/admin', maxAge });
   const ipLimit = (req: Request, scope: string, count: number) => o.tickets.limit(scope + ':' + hash(req.ip || 'unknown'), count, 60);
+  const withAvatar = <T extends { avatarUrl?: string | null }>(value: T) => ({ ...value,
+    avatarUrl: typeof value.avatarUrl === 'string' && /^\/avatars\/[1-9][0-9]{0,19}\/[a-f0-9]{64}\.webp$/.test(value.avatarUrl) ? AVATAR_ORIGIN + value.avatarUrl : null });
+  const presentUser = (user: User) => withAvatar(publicUser(user));
+  const avatarBody = express.raw({ type: () => true, limit: AVATAR_BODY_LIMIT, inflate: false });
+
+  route('post', '/me/avatar/uploads', async req => {
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('avatar-upload:' + user.id, 5, 60);
+    const size = req.body.size, nickname = avatarNickname(req.body.nickname);
+    if (!Number.isSafeInteger(size) || size <= 0) throw new ApiError(422, 'INVALID_AVATAR', '头像文件大小无效');
+    if (size > 2 * 1024 * 1024) throw new ApiError(413, 'AVATAR_TOO_LARGE', '头像文件不得超过 2 MiB');
+    if (!o.avatarStorage || !o.avatarUploads) throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试');
+    const intent = await o.avatarUploads.create(user.id, size, nickname);
+    let signed;
+    try { signed = await o.avatarStorage.signUpload(intent.objectKey, size, intent.expiresAt); }
+    catch { throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试'); }
+    if (!signed || signed.url !== AVATAR_ORIGIN + '/' || !signed.formFields || typeof signed.formFields !== 'object' || Array.isArray(signed.formFields) ||
+      signed.formFields.key !== intent.objectKey || signed.formFields.success_action_status !== '204' ||
+      Object.keys(signed.formFields).length > 32 || !Object.values(signed.formFields).every(value => typeof value === 'string'))
+      throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试');
+    return { uploadId: intent.id, url: signed.url, formFields: signed.formFields, expiresAt: intent.expiresAt, maxBytes: 2 * 1024 * 1024 };
+  });
+  route('post', '/me/avatar/uploads/:id/complete', async req => {
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('avatar-complete:' + user.id, 10, 60);
+    const id = req.params.id;
+    if (typeof id !== 'string' || !/^[a-f0-9]{32}$/.test(id)) throw new ApiError(404, 'AVATAR_UPLOAD_NOT_FOUND', '头像上传不存在，请重新选择');
+    if (!o.avatarStorage || !o.avatarUploads) throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试');
+    const releaseSlot = acquireAvatarSlot(user.id);
+    try {
+      const claim = await o.avatarUploads.claim(user.id, id);
+      if (claim.status === 'complete') return { user: presentUser(claim.user) };
+      try {
+        let raw: Buffer | null;
+        try { raw = await o.avatarStorage.get(claim.intent.objectKey); }
+        catch { throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试'); }
+        if (!raw || !Buffer.isBuffer(raw) || !raw.length) throw new ApiError(422, 'INVALID_AVATAR', '请先完成头像上传');
+        if (raw.length > 2 * 1024 * 1024) throw new ApiError(413, 'AVATAR_TOO_LARGE', '头像文件不得超过 2 MiB');
+        if (raw.length !== claim.intent.size) throw new ApiError(422, 'INVALID_AVATAR', '头像文件大小不符，请重新选择');
+        const data = await (o.avatarDecoder || normalizeAvatar)(raw);
+        const saved = await saveAvatarProfile(user.id, data, undefined, { storage: o.avatarStorage, store: {
+          saveAvatar: (_userId, digest, objectKey) => o.avatarUploads!.finalize(user.id, id, claim.token, digest, objectKey),
+          avatarObjectInUse: objectKey => o.store.avatarObjectInUse(objectKey),
+        } });
+        try { await o.avatarStorage.delete(claim.intent.objectKey); }
+        catch { console.warn('Avatar raw object cleanup did not complete.'); }
+        return { user: presentUser(saved) };
+      } catch (error) {
+        try { await o.avatarUploads.release(user.id, id, claim.token); } catch { /* The lease can expire and be reclaimed. */ }
+        if (error instanceof ApiError && error.code === 'AVATAR_UPLOAD_CONFLICT') throw new ApiError(503, 'AVATAR_BUSY', '头像处理状态已变化，请稍后重试');
+        throw error;
+      }
+    } finally { releaseSlot(); }
+  });
+
+  route('post', '/me/avatar', async (req, res) => {
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('avatar-upload:' + user.id, 5, 60);
+    // Reserve capacity before reading raw bodies, not only before native decode.
+    const releaseSlot = acquireAvatarSlot(user.id);
+    try {
+      if (!o.avatarStorage) throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试');
+      if (!req.is('multipart/form-data')) throw new ApiError(415, 'UNSUPPORTED_AVATAR_TYPE', '请上传 JPEG、PNG 或 WebP 头像');
+      await new Promise<void>((resolve, reject) => avatarBody(req, res, error => {
+        if (!error) return resolve();
+        reject(error.type === 'entity.too.large' ? new ApiError(413, 'AVATAR_TOO_LARGE', '头像文件不得超过 2 MiB') :
+          new ApiError(error.status === 415 ? 415 : 422, error.status === 415 ? 'UNSUPPORTED_AVATAR_TYPE' : 'INVALID_AVATAR', '头像上传内容无效'));
+      }));
+      const upload = await parseAvatarUpload(req.headers['content-type'] || '', req.body);
+      const nickname = avatarNickname(upload.nickname);
+      const data = await (o.avatarDecoder || normalizeAvatar)(upload.data);
+      return { user: presentUser(await saveAvatarProfile(user.id, data, nickname, { store: o.store, storage: o.avatarStorage })) };
+    } finally {
+      releaseSlot();
+    }
+  });
+  route('get', '/avatars/:filename', async (req, res) => {
+    const match = typeof req.params.filename === 'string' && /^([a-f0-9]{64})\.webp$/.exec(req.params.filename);
+    const reference = match ? await o.store.avatar(match[1]) : null;
+    if (!reference) throw new ApiError(404, 'AVATAR_NOT_FOUND', '头像不存在');
+    if (!o.avatarStorage) throw new ApiError(503, 'AVATAR_UNAVAILABLE', '头像存储暂不可用，请稍后重试');
+    let data: Buffer | null;
+    try { data = await o.avatarStorage.get(reference.objectKey); }
+    catch { throw new ApiError(502, 'AVATAR_UNAVAILABLE', '头像暂不可用，请稍后重试'); }
+    if (!data) throw new ApiError(404, 'AVATAR_NOT_FOUND', '头像不存在');
+    if (!Buffer.isBuffer(data) || data.length < 12 || data.length > 256 * 1024 || data.toString('ascii', 0, 4) !== 'RIFF' || data.toString('ascii', 8, 12) !== 'WEBP')
+      throw new ApiError(502, 'AVATAR_UNAVAILABLE', '头像暂不可用，请稍后重试');
+    res.set({ 'Content-Type': 'image/webp', 'Cache-Control': 'public, max-age=300', 'X-Content-Type-Options': 'nosniff' }).send(data);
+  });
 
   route('post', '/auth/wechat', async req => {
     await ipLimit(req, 'login', 30); const identity = await o.wechat.login(stringField(req.body.code, '登录凭证', 256));
     // Sharing codes are public attribution metadata, never credentials. Invalid
     // codes do not prevent normal WeChat login and cannot change old attribution.
     const inviteCode = typeof req.body.inviteCode === 'string' && /^[a-f0-9]{32}$/.test(req.body.inviteCode) ? req.body.inviteCode : undefined;
-    const user = await o.store.login(o.appId, identity.openid, inviteCode); return { ...(await issue('mini', user.id, 30)), user: publicUser(user) };
+    const user = await o.store.login(o.appId, identity.openid, inviteCode); return { ...(await issue('mini', user.id, 30)), user: presentUser(user) };
   });
   route('get', '/invites', async req => o.store.invites((await account(req, ['mini'])).user.id));
   route('get', '/shares/me', async req => {
@@ -110,34 +219,34 @@ export function createApp(o: AppOptions) {
     const { inviteCode } = await o.store.invites(user.id);
     const card = await o.store.shareCard(inviteCode, user.id);
     if (!card) throw new Error('Unable to load own share card');
-    return card;
+    return withAvatar(card);
   });
   route('get', '/shares/:shareCode', async req => {
     const viewerId = req.headers.authorization ? (await account(req, ['mini'])).user.id : null;
     const card = await o.store.shareCard(shareCode(req.params.shareCode), viewerId);
     if (!card) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
-    return card;
+    return withAvatar(card);
   });
   route('post', '/shares/:shareCode/likes', async req => {
     const { user } = await account(req, ['mini']);
     await o.tickets.limit('share-like:' + user.id, 30, 60);
     await ipLimit(req, 'share-like', 120);
-    return o.store.likeShare(shareCode(req.params.shareCode), user.id);
+    return withAvatar(await o.store.likeShare(shareCode(req.params.shareCode), user.id));
   });
   route('get', '/me', async req => {
     const { user, session } = await account(req);
-    return { user: publicUser(user), rokidBound: session.kind === 'mini' ? await o.store.hasRokidBinding(user.id) : !!session.rokidBindingId };
+    return { user: presentUser(user), rokidBound: session.kind === 'mini' ? await o.store.hasRokidBinding(user.id) : !!session.rokidBindingId };
   });
   route('patch', '/me', async req => {
     const { user } = await account(req, ['mini']);
     const nickname = stringField(req.body.nickname, '昵称', 128);
     if ([...nickname].length > 24 || /[\p{Cc}\p{Cf}]/u.test(nickname)) throw new ApiError(422, 'INVALID_NICKNAME', '昵称须为 1–24 个字符');
-    return { user: publicUser(await o.store.updateNickname(user.id, nickname)) };
+    return { user: presentUser(await o.store.updateNickname(user.id, nickname)) };
   });
   route('post', '/auth/phone', async req => {
     const { user } = await account(req, ['mini']); await o.tickets.limit('phone:' + user.id, 10, 60);
     const phone = await o.wechat.phone(stringField(req.body.code, '微信手机号授权凭证', 256));
-    return { user: publicUser(await o.store.updatePhone(user.id, phone)) };
+    return { user: presentUser(await o.store.updatePhone(user.id, phone)) };
   });
   route('post', '/bindings', async req => {
     const { user } = await account(req, ['mini']);
@@ -157,14 +266,14 @@ export function createApp(o: AppOptions) {
     if (!binding || Date.parse(binding.expiresAt) <= Date.now()) throw new ApiError(410, 'TICKET_EXPIRED', '二维码已使用或已过期，请在小程序刷新');
     const token = newToken(7);
     const user = await o.store.bindRokid(binding.userId, accountHash, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
-    return { ...token, user: publicUser(user), rokidBound: true };
+    return { ...token, user: presentUser(user), rokidBound: true };
   });
   route('post', '/auth/rokid', async req => {
     await ipLimit(req, 'rokid-login', 30);
     const accountHash = await verifyRokid(req);
     const token = newToken(7);
     const user = await o.store.recoverRokid(accountHash, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
-    return { ...token, user: publicUser(user), rokidBound: true };
+    return { ...token, user: presentUser(user), rokidBound: true };
   });
   route('delete', '/bindings/rokid', async req => {
     const { user, session } = await account(req);
@@ -200,7 +309,7 @@ export function createApp(o: AppOptions) {
     const userId = req.headers.authorization ? (await account(req)).user.id : null;
     const limit = limitParam(req.query.limit, 50, 100);
     const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period) : await o.store.socialLeaderboard(userId, limit, metric, period);
-    return { ...board, metric, period };
+    return { ...board, items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
   });
   route('post', '/admin/login', async (req, res) => {
     if (o.adminLogin) throw new ApiError(404, 'NOT_FOUND', '请使用微信小程序扫码登录');
@@ -213,9 +322,9 @@ export function createApp(o: AppOptions) {
   route('get', '/admin/session', async req => { await admin(req); return { ok: true }; });
   route('post', '/admin/logout', async (req, res) => { const s = await admin(req); await o.store.revoke(s.hash); setAdminCookie(res, '', 0); return { ok: true }; });
   route('get', '/admin/overview', async req => { await admin(req); return o.store.overview(); });
-  route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...publicUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt })) }; });
+  route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...presentUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt })) }; });
   route('get', '/admin/runs', async req => {
-    await admin(req); return { items: (await o.store.runs(limitParam(req.query.limit, 100, 100))).map(r => ({ id: r.id, userId: r.userId, nickname: r.nickname, score: r.score, status: r.status, createdAt: r.createdAt })) };
+    await admin(req); return { items: (await o.store.runs(limitParam(req.query.limit, 100, 100))).map(r => withAvatar({ id: r.id, userId: r.userId, nickname: r.nickname, score: r.score, status: r.status, createdAt: r.createdAt, avatarUrl: r.avatarUrl })) };
   });
   route('post', '/admin/runs/:id/void', async req => {
     const s = await admin(req); await o.store.voidRun(validId(req.params.id), stringField(req.body.reason, '作废理由', 256), s.hash); return { ok: true };

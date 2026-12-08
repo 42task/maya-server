@@ -57,6 +57,10 @@ services:
       MYSQL_USER: ${MYSQL_USER:-maya}
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:?Set MYSQL_PASSWORD in Portainer}
       REDIS_URL: redis://redis:6379
+      # CVM role provides rotating credentials; no permanent COS keys.
+      AVATAR_COS_BUCKET: maya-avatars-1251022382
+      AVATAR_COS_REGION: ap-nanjing
+      AVATAR_COS_ROLE_NAME: maya-avatar-writer
       # Traefik -> NGINX -> API. Only the two controlled proxy hops are trusted.
       TRUST_PROXY: "2"
     depends_on:

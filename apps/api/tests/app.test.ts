@@ -60,7 +60,7 @@ test('WeChat login uses server identity; phone authorization gates QR and never 
   const bad = await f.req('/auth/wechat', { method: 'POST', body: { code: 'untrusted' } }); assert.equal(bad.status, 401);
   const alice = await f.login();
   assert.match(alice.accessToken, /^[a-f0-9]{64}$/); assert.equal(alice.user.phoneVerified, false); assert.equal(alice.user.phoneMasked, null);
-  assert.deepEqual(Object.keys(alice.user).sort(), ['id', 'nickname', 'phoneMasked', 'phoneVerified']);
+  assert.deepEqual(Object.keys(alice.user).sort(), ['avatarUrl', 'id', 'nickname', 'phoneMasked', 'phoneVerified']);
   assert.equal((await f.login()).user.id, alice.user.id);
   assert.equal((await f.req('/bindings', { method: 'POST', token: alice.accessToken, body: {} })).status, 403);
   assert.equal(f.tickets.bindings.size, 0);
@@ -189,7 +189,7 @@ test('score submission binds to both account and device session; exact retry suc
   const simultaneous = await Promise.all([f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: RESULT }), f.req(`/runs/${id}/result`, { method: 'POST', token: a.accessToken, body: makeResult(14) })]);
   assert.deepEqual(simultaneous.map(r => r.status).sort(), [200, 409]);
   const board = await f.req('/leaderboard?gameId=leqi-manufacturing&limit=1', { token: a.accessToken });
-  assert.deepEqual(board.data.items, [{ rank: 1, userId: alice.user.id, nickname: '', score: 10 }]); assert.deepEqual(board.data.me, board.data.items[0]);
+  assert.deepEqual(board.data.items, [{ rank: 1, userId: alice.user.id, nickname: '', avatarUrl: null, score: 10 }]); assert.deepEqual(board.data.me, board.data.items[0]);
   assert.equal((await f.req('/leaderboard')).data.me, null);
 });
 
@@ -461,10 +461,10 @@ test('admin APIs expose masked public fields only; void preserves original score
   const low = await f.run(device.accessToken, makeResult(8)), high = await f.run(device.accessToken, makeResult(12));
   await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: device.accessToken, body: {} });
   const users = await f.req('/admin/users?limit=100', { cookie: admin.cookie }); assert.equal(users.status, 200);
-  assert.deepEqual(Object.keys(users.data.items[0]).sort(), ['createdAt', 'id', 'invitedCount', 'nickname', 'phoneMasked', 'phoneVerified']);
+  assert.deepEqual(Object.keys(users.data.items[0]).sort(), ['avatarUrl', 'createdAt', 'id', 'invitedCount', 'nickname', 'phoneMasked', 'phoneVerified']);
   assert.equal(JSON.stringify(users.data).includes('13800138000'), false); assert.equal(users.data.items[0].phoneVerified, true);
   const runs = await f.req('/admin/runs?limit=100', { cookie: admin.cookie }); assert.equal(runs.data.items.length, 2);
-  assert.deepEqual(Object.keys(runs.data.items[0]).sort(), ['createdAt', 'id', 'nickname', 'score', 'status', 'userId']);
+  assert.deepEqual(Object.keys(runs.data.items[0]).sort(), ['avatarUrl', 'createdAt', 'id', 'nickname', 'score', 'status', 'userId']);
   assert.equal(JSON.stringify(runs.data).includes(hash(device.accessToken)), false);
   assert.deepEqual((await f.req('/admin/overview', { cookie: admin.cookie })).data, { users: 1, verifiedUsers: 1, boundDevices: 1, submittedRuns: 2 });
   assert.equal((await f.req(`/admin/runs/${high.id}/void`, { method: 'POST', cookie: admin.cookie, origin: ORIGIN, body: { reason: '   ' } })).status, 422);

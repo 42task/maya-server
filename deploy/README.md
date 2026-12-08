@@ -59,3 +59,13 @@ MySQL 和 Redis 同样固定官方镜像 digest，应用发布不会顺带升级
 镜像构建或校验失败不会推进生产别名。TCR 别名更新或版本验收失败时 CI 标记失败，保留日志中的安全错误信息；健康超时不表示已经回滚。先检查现有 Watchtower 的目标标签、Registry 认证和最近拉取记录，再核对两个 HTTPS 版本端点。
 
 自动部署不自动回退数据库迁移。恢复前记录现行镜像与源提交并备份 MySQL；先判断旧代码与当前数据库兼容，再在 `publish` 提交修复。需要临时回退时，可将两应用一起固定为同一已核验提交的 `:sha-完整SHA` 镜像并暂停其更新标签；修复后恢复两者 `:publish` 与更新标签。CI 摘要及不可变 SHA 标签保留版本依据。生产别名统一由本仓库发布流水线管理。
+
+## 微信头像直传 COS
+
+头像桶为南京 `maya-avatars-1251022382`，默认 ACL 私有读写、SSE-COS。仅 `avatars/*` 允许匿名 GetObject；`avatar-uploads/*` 为私有原图，生命周期在最后修改一天后删除，不开启低频或归档转换。服务器角色 `maya-avatar-writer` 绑定 `ins-g93bzg2s`，只允许私有目录 PostObject/GetObject/DeleteObject 以及公开目录 PutObject/GetObject/DeleteObject，不授予 List、ACL 或桶管理权限。
+
+Compose 给 API 配置三个非秘密字段 `AVATAR_COS_BUCKET`、`AVATAR_COS_REGION`、`AVATAR_COS_ROLE_NAME`。服务通过 CVM 本机元数据读取轮换临时凭据，不配置永久 Key，不给 GitHub Actions 传云密钥。同机进程可能使用该角色凭据，此范围已由用户确认。数据库和缓存继续保留现有卷与容器。
+
+小程序只在用户明确保存时调用 prepare→COS POST→complete。票据五分钟、限定当前用户一个随机对象及精确文件大小；微信 Bearer 只发本服务，不发送 COS。服务端校验并解码图片、旋转裁切为256×256 WebP、去除元数据，再发布唯一对象 URL 并原子保存昵称及头像元数据。MySQL 不保存图片二进制；010 迁移仅增加可空用户资料字段及有租约的上传意图表，不删除原数据。成功后尽力删除私有原图及旧头像，失败原图由生命周期兜底。旧公开头像可能在缓存中保留最多五分钟。
+
+小程序 request/uploadFile 保留 `https://g.4mr.cn`，uploadFile/downloadFile 需加入 `https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com`。用户已配置并经官方开发工具原生传输检查。送审前仍须在微信隐私声明填写用户昵称、头像及榜单/分享用途；开发上传不等于已声明或已正式发布。真实资料验收由用户原生选择并保存，不用测试图片覆盖实际账号。

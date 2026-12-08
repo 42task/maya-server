@@ -65,6 +65,18 @@ export async function migrate(store: MysqlStore) {
         await db.commit();
       } catch (error) { await db.rollback(); throw error; }
     }
+    const avatarStatements = (await readFile(new URL('../database/010-user-avatar.sql', import.meta.url), 'utf8')).split(';').map(value => value.trim()).filter(Boolean);
+    const avatarChecks = [
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_user' AND column_name='avatar_hash' LIMIT 1",
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_user' AND column_name='avatar_object_key' LIMIT 1",
+      "SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='game_user' AND index_name='ix_user_avatar_hash' LIMIT 1",
+    ];
+    if (avatarStatements.length !== avatarChecks.length + 1) throw new Error('Invalid avatar metadata migration');
+    for (let index = 0; index < avatarChecks.length; index++) {
+      const [existing] = await db.query<RowDataPacket[]>(avatarChecks[index]);
+      if (!existing.length) await db.query(avatarStatements[index]);
+    }
+    await db.query(avatarStatements[avatarChecks.length]);
   } catch (error) {
     failed = true;
     migrationError = error;

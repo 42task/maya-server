@@ -34,3 +34,5 @@
 }
 .legal-content th:nth-child(1) { width: 23%; }
 .legal-content th:nth-child(2) { width: 30%; }
+
+.player-identity{display:inline-flex;align-items:center;gap:8px}.player-avatar{width:32px;height:32px;flex:none;border-radius:50%;object-fit:cover;background:#edf4ee}.player-avatar[hidden]{display:none}

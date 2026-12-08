@@ -428,7 +428,7 @@ test('a late QR response cannot replace a new image and blob URLs are revoked on
   assert.equal(h.timers.size, 0);
 });
 
-test('the Admin image CSP allows the local blob URLs used by QR images', async () => {
+test('the Admin image CSP allows QR blobs and the exact avatar bucket', async () => {
   const nginx = await readFile(new URL('../nginx.conf', import.meta.url), 'utf8');
-  assert.match(nginx, /img-src 'self' blob:;/);
+  assert.match(nginx, /img-src 'self' blob: https:\/\/maya-avatars-1251022382\.cos\.ap-nanjing\.myqcloud\.com;/);
 });

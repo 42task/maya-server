@@ -2,11 +2,14 @@ FROM node:24-bookworm-slim AS build
 WORKDIR /app
 RUN npm install --global pnpm@11.25.0 --ignore-scripts
 COPY package.json pnpm-lock.yaml ./
-RUN pnpm install --frozen-lockfile --ignore-scripts
+# Optional native-package downloads can fail without a nonzero pnpm exit.
+# Verify native loading before accepting the install layer, then again after prune.
+RUN pnpm install --frozen-lockfile --ignore-scripts --fetch-retries=4 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=20000 \
+    && node -e "require('sharp')"
 COPY tsconfig.json ./
 COPY src ./src
 COPY database ./database
-RUN pnpm run build && pnpm prune --prod --ignore-scripts
+RUN pnpm run build && pnpm prune --prod --ignore-scripts && node -e "require('sharp')"
 
 FROM node:24-bookworm-slim
 ARG GIT_COMMIT=development

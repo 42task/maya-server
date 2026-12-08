@@ -6,6 +6,8 @@ import { WeChatHttp } from './wechat.ts';
 import { RokidHttp } from './rokid.ts';
 import { AdminLoginStore } from './admin-login-store.ts';
 import { adminLoginEnv, rootPhone } from './admin-auth.ts';
+import { AvatarUploadStore } from './avatar-upload-store.ts';
+import { createCosAvatarStorageFromEnv } from './cos-avatar-storage.ts';
 const appId = process.env.WECHAT_APP_ID || '';
 const appSecret = process.env.WECHAT_APP_SECRET || '';
 const trustedProxyHops = proxyHops(process.env.TRUST_PROXY);
@@ -19,6 +21,7 @@ const store = new MysqlStore(); const tickets = new RedisTickets(process.env.RED
 await store.ping(); await tickets.connect();
 const wechat = new WeChatHttp(appId, appSecret);
 const app = createApp({ store, tickets, wechat, rokid: developerSk ? new RokidHttp(developerSk) : undefined, appId, publicOrigin: process.env.PUBLIC_ORIGIN || '',
+  avatarStorage: createCosAvatarStorageFromEnv(process.env), avatarUploads: new AvatarUploadStore(store),
   adminLogin: { repository: new AdminLoginStore(store.pool), codeProvider: wechat, rootPhone: configuredRootPhone, envVersion: loginEnv },
   production: process.env.NODE_ENV === 'production', trustProxy: trustedProxyHops, gitCommit });
 const server = app.listen(Number(process.env.PORT || 8080), process.env.HOST || '0.0.0.0', () => console.log('Maya API listening'));

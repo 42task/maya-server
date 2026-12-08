@@ -1,21 +1,22 @@
 import { createHash, randomBytes } from 'node:crypto';
 
 export const GAME_ID = 'leqi-manufacturing';
+export const AVATAR_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
 export const hash = (value: string) => createHash('sha256').update(value).digest('hex');
 export const secret = () => randomBytes(32).toString('hex');
 export class ApiError extends Error {
   status: number; code: string;
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
-export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number }
+export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number; avatarUrl?: string | null }
 export interface InviteStats { inviteCode: string; invitedCount: number }
-export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean }
+export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean; avatarUrl?: string | null }
 export type SocialMetric = 'likes' | 'invites';
-export interface SocialRank { rank: number; userId: string; nickname: string; count: number }
+export interface SocialRank { rank: number; userId: string; nickname: string; count: number; avatarUrl?: string | null }
 export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; bossCleared?: number; maxCombo: number; perfects: number; durationMs: number }
-export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string }
+export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string; avatarUrl?: string | null }
 export interface PersonalRun extends Metrics { runId: string; rank: number; finishedAt: string }
 export type Period = 'all' | 'week';
 // Asia/Shanghai has a fixed UTC+08 offset. Weeks start Monday 00:00 local time.
@@ -24,15 +25,16 @@ export function weekWindow(now = Date.now()) {
   const monday = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - (local.getUTCDay() + 6) % 7) - 8 * 3_600_000;
   return { start: new Date(monday).toISOString(), end: new Date(monday + 7 * 86_400_000).toISOString() };
 }
-export interface Rank { rank: number; userId: string; nickname: string; score: number; beatenUsers?: number }
+export interface Rank { rank: number; userId: string; nickname: string; score: number; beatenUsers?: number; avatarUrl?: string | null }
 export interface WeeklyResult {
   period: 'week'; start: string; end: string; score: number; rank: number | null;
   previousBestScore: number; improved: boolean; beatenUsers: number;
 }
+export const avatarPath = (digest: unknown, userId: string): string | null => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) && /^[1-9][0-9]{0,19}$/.test(userId) ? '/avatars/' + userId + '/' + digest + '.webp' : null;
 export interface Binding { userId: string; expiresAt: string }
 export function publicUser(user: User) {
   const phone = user.phone;
-  return { id: user.id, nickname: user.nickname, phoneVerified: !!phone,
+  return { id: user.id, nickname: user.nickname, avatarUrl: user.avatarUrl ?? null, phoneVerified: !!phone,
     phoneMasked: phone ? phone.length >= 7 ? phone.slice(0, 3) + '****' + phone.slice(-4) : '****' : null };
 }
 export function stringField(value: unknown, name: string, max = 256): string {
@@ -67,6 +69,9 @@ export interface Store {
   user(id: string): Promise<User | null>;
   updatePhone(id: string, phone: string): Promise<User>;
   updateNickname(id: string, nickname: string): Promise<User>;
+  saveAvatar(userId: string, digest: string, objectKey: string, nickname?: string): Promise<{ user: User; previousObjectKey: string | null }>;
+  avatar(digest: string): Promise<{ objectKey: string } | null>;
+  avatarObjectInUse(objectKey: string): Promise<boolean>;
   createSession(session: Session): Promise<void>;
   session(tokenHash: string): Promise<Session | null>;
   revoke(tokenHash: string): Promise<void>;

@@ -1,6 +1,7 @@
 'use strict';
 
 const API_BASE = '/api/v1';
+const AVATAR_COS_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
 const GAME_ID = 'leqi-manufacturing';
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
@@ -296,6 +297,24 @@ function table(headers, rows, emptyText) {
   element.append(head, body); wrap.append(element); panel.append(wrap); return panel;
 }
 function items(data) { if (!Array.isArray(data?.items)) throw new Error('服务返回的数据格式异常。'); return data.items; }
+function playerCell(player) {
+  const result = cell('', 'wrap'), identity = node('span', 'player-identity');
+  if (typeof player.avatarUrl === 'string') {
+    try {
+      const url = new URL(player.avatarUrl, location.origin);
+      const ownerId = String(player.id ?? player.userId ?? '');
+      const ownCosPath = /^[1-9][0-9]{0,19}$/.test(ownerId) && new RegExp('^/avatars/' + ownerId + '/[a-f0-9]{64}\\.webp$').test(url.pathname);
+      const approvedSource = (url.origin === AVATAR_COS_ORIGIN && ownCosPath) ||
+        (url.origin === location.origin && /^\/api\/v1\/avatars\/[a-f0-9]{64}\.webp$/.test(url.pathname));
+      if (approvedSource && !url.username && !url.password && !url.search && !url.hash) {
+        const image = node('img', 'player-avatar'); image.src = url.href; image.alt = '';
+        image.width = 32; image.height = 32; image.loading = 'lazy'; image.decoding = 'async'; image.referrerPolicy = 'no-referrer';
+        image.addEventListener('error', () => { image.hidden = true; }, { once: true }); identity.append(image);
+      }
+    } catch { /* Missing or malformed optional avatars keep the player's name visible. */ }
+  }
+  identity.append(node('span', '', player.nickname || '未设置昵称')); result.append(identity); return result;
+}
 async function loadPage(page = currentPage) {
   if (!signedIn || !Object.hasOwn(pageInfo, page)) return;
   currentPage = page;
@@ -354,7 +373,7 @@ function renderPage(page, data, metric = 'score') {
     const row = node('tr');
     const action = cell('');
     action.append(button('撤销会话', () => revokeUser(user), 'danger'));
-    row.append(cell(user.id, 'wrap'), cell(user.nickname || '未设置昵称', 'wrap'), cell(user.phoneMasked || '—'), cell(user.phoneVerified ? '已验证' : '未验证'), cell(user.invitedCount ?? 0, 'num'), cell(date(user.createdAt)), action);
+    row.append(cell(user.id, 'wrap'), playerCell(user), cell(user.phoneMasked || '—'), cell(user.phoneVerified ? '已验证' : '未验证'), cell(user.invitedCount ?? 0, 'num'), cell(date(user.createdAt)), action);
     return row;
   }), '还没有玩家。');
   if (page === 'runs') return table(['成绩 ID', '玩家', '得分', '状态', '提交时间', '操作'], items(data).map(run => {
@@ -366,7 +385,7 @@ function renderPage(page, data, metric = 'score') {
   }), '还没有已提交的成绩。');
   const board = leaderboardMetrics[metric];
   return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
-    const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), cell(entry.nickname || '未设置昵称', 'wrap'), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
+    const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), playerCell(entry), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
   }), board.empty);
 }
 function mutationDialog({ title, description, submitText, reasonRequired, action, successText }) {

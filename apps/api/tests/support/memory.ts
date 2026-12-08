@@ -1,9 +1,10 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
+import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 
 export class MemoryStore implements Store {
+  avatarObjects = new Map<string, string>();
   accounts = new Map<string, User>();
   identities = new Map<string, string>();
   accountApps = new Map<string, string>();
@@ -37,7 +38,7 @@ export class MemoryStore implements Store {
     const ownerId = [...this.inviteCodes].find(([, code]) => code === shareCode)?.[0];
     const owner = ownerId ? this.accounts.get(ownerId) : null;
     if (!owner || (viewerId && this.accountApps.get(viewerId) !== this.accountApps.get(owner.id))) return null;
-    return { shareCode, userId: owner.id, nickname: owner.nickname,
+    return { shareCode, userId: owner.id, nickname: owner.nickname, avatarUrl: owner.avatarUrl ?? null,
       likeCount: [...this.shareLikes.values()].filter(like => like.ownerId === owner.id).length,
       invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === owner.id && referral.qualifiedAt).length,
       likedByMe: viewerId ? this.shareLikes.has(owner.id + ':' + viewerId) : false };
@@ -63,12 +64,26 @@ export class MemoryStore implements Store {
     }
     const sorted = [...counts].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
     const ranked: SocialRank[] = sorted.map(([id, count]) => ({ rank: sorted.filter(([, value]) => value > count).length + 1,
-      userId: id, nickname: this.accounts.get(id)!.nickname, count }));
+      userId: id, nickname: this.accounts.get(id)!.nickname, avatarUrl: this.accounts.get(id)!.avatarUrl ?? null, count }));
     return { items: ranked.slice(0, limit), me: ranked.find(row => row.userId === userId) ?? null };
   }
   async user(id: string) { return this.accounts.get(id) ?? null; }
   async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
   async updateNickname(id: string, nickname: string) { const user = this.accounts.get(id)!; user.nickname = nickname; return user; }
+  async saveAvatar(userId: string, digest: string, objectKey: string, nickname?: string) {
+    const owner = this.accounts.get(userId);
+    if (!owner) throw new ApiError(401, 'LOGIN_REQUIRED', '账号不存在，请重新登录');
+    const previousObjectKey = this.avatarObjects.get(userId) ?? null;
+    this.avatarObjects.set(userId, objectKey);
+    owner.avatarUrl = avatarPath(digest, userId);
+    if (nickname !== undefined) owner.nickname = nickname;
+    return { user: owner, previousObjectKey };
+  }
+  async avatar(digest: string) {
+    for (const [userId, objectKey] of this.avatarObjects) if (this.accounts.get(userId)?.avatarUrl === avatarPath(digest, userId)) return { objectKey };
+    return null;
+  }
+  async avatarObjectInUse(objectKey: string) { return [...this.avatarObjects.values()].includes(objectKey); }
   private qualifyBinding(userId: string) {
     const referral = this.referrals.get(userId);
     if (referral && !referral.qualifiedAt && this.accounts.get(userId)?.phone) referral.qualifiedAt = new Date().toISOString();
@@ -175,7 +190,7 @@ export class MemoryStore implements Store {
       if (run.gameId === GAME_ID && run.status === 'finished' && (period === 'all' || (finishedAt >= monday && finishedAt < nextMonday))) best.set(run.userId, Math.max(best.get(run.userId) ?? 0, run.score));
     }
     const sorted = [...best].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
-    return sorted.map(([id, score]) => ({ rank: sorted.filter(([, value]) => value > score).length + 1, userId: id, nickname: this.accounts.get(id)!.nickname, score }));
+    return sorted.map(([id, score]) => ({ rank: sorted.filter(([, value]) => value > score).length + 1, userId: id, nickname: this.accounts.get(id)!.nickname, avatarUrl: this.accounts.get(id)!.avatarUrl ?? null, score }));
   }
   async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
     const window = weekWindow();
@@ -196,7 +211,7 @@ export class MemoryStore implements Store {
       submittedRuns: [...this.attempts.values()].filter(run => run.status !== 'started').length };
   }
   async users(limit: number) { return [...this.accounts.values()].reverse().slice(0, limit).map(user => ({ ...user, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === user.id && referral.qualifiedAt).length })); }
-  async runs(limit: number) { return [...this.attempts.values()].filter(run => run.status !== 'started').reverse().slice(0, limit).map(run => ({ ...run, nickname: this.accounts.get(run.userId)!.nickname })); }
+  async runs(limit: number) { return [...this.attempts.values()].filter(run => run.status !== 'started').reverse().slice(0, limit).map(run => ({ ...run, nickname: this.accounts.get(run.userId)!.nickname, avatarUrl: this.accounts.get(run.userId)!.avatarUrl ?? null })); }
   async voidRun(id: string, reason: string, actor: string) {
     const run = this.attempts.get(id);
     if (!run) throw new ApiError(404, 'RUN_NOT_FOUND', '成绩不存在');

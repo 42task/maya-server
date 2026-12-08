@@ -26,7 +26,7 @@ async function fixture() {
     querySelectorAll: selector => body.all().filter(element => selector === '[data-page]' ? element.dataset.page : element.tag === selector),
   };
   const requests = [];
-  const context = vm.createContext({ document, Intl, Date, setTimeout, clearTimeout, fetch: url => new Promise(resolve => requests.push({ url, respond(data) { resolve({ ok: true, status: 200, json: async () => data }); } })) });
+  const context = vm.createContext({ document, Intl, Date, URL, location: { origin: 'https://g.4mr.cn' }, setTimeout, clearTimeout, fetch: url => new Promise(resolve => requests.push({ url, respond(data) { resolve({ ok: true, status: 200, json: async () => data }); } })) });
   vm.runInContext(await readFile(new URL('../public/admin.js', import.meta.url), 'utf8'), context);
   assert.equal(requests[0].url, '/api/v1/admin/session'); requests[0].respond({ ok: true }); await setImmediate();
   requests[1].respond({ users: 0, verifiedUsers: 0, boundDevices: 0, submittedRuns: 0 }); await setImmediate();
@@ -106,4 +106,31 @@ test('a mismatched leaderboard response cannot display counts under the wrong ty
   click('刷新');
   requests[4].respond({ metric: 'likes', period: 'week', items: [{ rank: 1, userId: '3', nickname: '错误周期', count: 12 }], me: null }); await setImmediate();
   assert.match(app.textContent, /排行榜类型或周期不匹配/); assert.doesNotMatch(app.textContent, /错误周期/);
+});
+
+test('player avatars use only current same-origin image URLs and keep names visible on image failure', async () => {
+  const { body, app, requests, context } = await fixture();
+  vm.runInContext("loadPage('users')", context);
+  const url = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com/avatars/1/' + 'a'.repeat(64) + '.webp';
+  requests[2].respond({ items: [{ id: '1', nickname: '头像玩家', avatarUrl: url, invitedCount: 0 }] }); await setImmediate();
+  const image = body.all().find(element => element.tag === 'img');
+  assert.ok(image); assert.equal(image.src, url); assert.equal(image.alt, '');
+  assert.equal(image.width, 32); assert.equal(image.referrerPolicy, 'no-referrer');
+  image.events.error(); assert.equal(image.hidden, true); assert.match(app.textContent, /头像玩家/);
+  const row = body.all().find(element => element.tag === 'tbody').children[0]; assert.equal(row.children.length, 7);
+});
+
+test('leaderboard avatars reject external, credentialed and query-bearing URLs without hiding player names', async () => {
+  const { body, app, requests, context } = await fixture();
+  vm.runInContext("loadPage('leaderboard')", context);
+  const path = '/api/v1/avatars/' + 'b'.repeat(64) + '.webp';
+  const invalid = [null, 'https://example.com' + path, 'https://g.4mr.cn.evil.test' + path,
+    'https://token@g.4mr.cn' + path, 'https://g.4mr.cn' + path + '?token=secret',
+    'data:image/svg+xml,<svg/>', 'javascript:alert(1)', 'https://g.4mr.cn/api/v1/avatars/not-a-hash.webp',
+    'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com/avatar-uploads/1/' + 'a'.repeat(32),
+    'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com/avatars/99/' + 'a'.repeat(64) + '.webp',
+    'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com/avatars/1/' + 'a'.repeat(64) + '.webp?signature=secret'];
+  requests[2].respond({ metric: 'score', period: 'all', items: invalid.map((avatarUrl, index) => ({ rank: index + 1, userId: String(index), nickname: '玩家' + index, avatarUrl, score: 100 })) }); await setImmediate();
+  assert.equal(body.all().filter(element => element.tag === 'img').length, 0);
+  for (let index = 0; index < invalid.length; index++) assert.match(app.textContent, new RegExp('玩家' + index));
 });
