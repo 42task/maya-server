@@ -6,9 +6,11 @@ import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
+import { feedbackBody, feedbackReaction, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
+export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'react' | 'queue' | 'retry' | 'decide'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -303,6 +305,45 @@ export function createApp(o: AppOptions) {
     return { ok: true };
   });
   route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });
+  const feedbackStore = () => {
+    if (!o.designFeedback) throw new ApiError(503, 'DESIGN_FEEDBACK_UNAVAILABLE', '留言板暂不可用，请稍后再试');
+    return o.designFeedback;
+  };
+  async function moderateFeedback(repository: DesignFeedbackRepository, attempt: FeedbackAttempt) {
+    let result: 'pass' | 'review' | 'risky' | undefined;
+    try {
+      result = await o.wechat.checkText?.(`[nickname]${attempt.nickname}\n[content]${attempt.item.content}`, attempt.openid);
+    } catch {
+      // Persist a private error state. Provider details may include user data.
+    }
+    const status = result === 'pass' ? 'approved' : result === 'risky' ? 'rejected' : result === 'review' ? 'review' : 'error';
+    return repository.finish(attempt, status);
+  }
+  async function submitFeedback(userId: string, body: Record<string, unknown>) {
+    await o.tickets.limit('design-feedback-write:' + userId, 5, 60);
+    const { content, submissionId, parentId } = feedbackBody(body);
+    const repository = feedbackStore();
+    const { item, attempt } = await repository.start(o.appId, userId, content, submissionId, parentId);
+    return { item: attempt ? await moderateFeedback(repository, attempt) : item };
+  }
+  route('get', '/games/:gameId/design-feedback', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const userId = req.headers.authorization === undefined ? null : (await account(req, ['mini'])).user.id;
+    if (userId === null) await ipLimit(req, 'design-feedback-read-anonymous', 60);
+    else await o.tickets.limit('design-feedback-read:' + userId, 60, 60);
+    return feedbackStore().list(o.appId, userId);
+  });
+  route('post', '/games/:gameId/design-feedback', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    return submitFeedback(user.id, req.body);
+  });
+  route('post', '/games/:gameId/design-feedback/:id/reaction', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('design-feedback-reaction:' + user.id, 30, 60);
+    return feedbackStore().react(o.appId, user.id, validId(req.params.id), feedbackReaction(req.body));
+  });
   route('get', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req);
@@ -350,6 +391,31 @@ export function createApp(o: AppOptions) {
   });
   route('post', '/admin/runs/:id/void', async req => {
     const s = await admin(req); await o.store.voidRun(validId(req.params.id), stringField(req.body.reason, '作废理由', 256), s.hash); return { ok: true };
+  });
+  route('get', '/admin/design-feedback', async req => {
+    await admin(req);
+    return { items: await feedbackStore().queue(o.appId, limitParam(req.query.limit, 50, 100)) };
+  });
+  route('get', '/admin/design-feedback/board', async req => {
+    const session = await admin(req);
+    return feedbackStore().list(o.appId, session.userId);
+  });
+  route('post', '/admin/design-feedback', async req => {
+    const session = await admin(req);
+    if (!session.userId) throw new ApiError(403, 'DESIGN_FEEDBACK_MINI_ACCOUNT_REQUIRED', '请使用已绑定眼镜的微信小程序账号登录');
+    return submitFeedback(session.userId, req.body);
+  });
+  route('post', '/admin/design-feedback/:id/:action', async req => {
+    const session = await admin(req);
+    const id = validId(req.params.id), action = req.params.action;
+    const repository = feedbackStore();
+    if (action === 'retry') {
+      await o.tickets.limit('design-feedback-review:' + session.hash, 20, 60);
+      const attempt = await repository.retry(o.appId, id, session.hash);
+      return { item: await moderateFeedback(repository, attempt) };
+    }
+    if (action === 'approve' || action === 'reject') return { item: await repository.decide(o.appId, id, action, session.hash) };
+    throw new ApiError(404, 'NOT_FOUND', '接口不存在');
   });
   route('post', '/admin/sessions/revoke-user', async req => { await admin(req); await o.store.revokeDevices(validId(req.body.userId, true)); return { ok: true }; });
   if (o.adminLogin) registerAdminAuth(app, { appId: o.appId, publicOrigin: o.publicOrigin, tickets: o.tickets, authenticateMini: req => account(req, ['mini']), login: o.adminLogin });

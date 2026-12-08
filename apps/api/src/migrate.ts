@@ -85,6 +85,12 @@ export async function migrate(store: MysqlStore) {
         ADD KEY ix_session_device_binding (device_binding_id),
         ADD CONSTRAINT fk_session_device_binding FOREIGN KEY (device_binding_id) REFERENCES game_device_binding(id) ON DELETE SET NULL`);
     }
+    await db.query(await readFile(new URL('../database/012-design-feedback.sql', import.meta.url), 'utf8'));
+    const [addThread, createReactions] = (await readFile(new URL('../database/013-design-feedback-discussion.sql', import.meta.url), 'utf8'))
+      .split(';').map(statement => statement.trim()).filter(Boolean);
+    const [feedbackParent] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='parent_id' LIMIT 1");
+    if (!feedbackParent.length) await db.query(addThread);
+    await db.query(createReactions);
   } catch (error) {
     failed = true;
     migrationError = error;

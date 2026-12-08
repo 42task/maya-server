@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers/promises';
+import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import test from 'node:test';
 
@@ -9,10 +10,24 @@ const challengePath = '/api/v1/admin/auth/challenges';
 
 class Element {
   constructor(tag) { this.tag = tag; this.children = []; this.attributes = {}; this.dataset = {}; this.events = {}; this._text = ''; }
-  set textContent(value) { this._text = String(value); this.children = []; }
+  set textContent(value) { this.replaceChildren(); this._text = String(value); }
   get textContent() { return this._text + this.children.map(child => child.textContent).join(''); }
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this._text = ''; this.children = children; }
+  get isConnected() { return this.tag === 'body' || this.parent?.isConnected === true; }
+  append(...children) { for (const child of children) child.parent = this; this.children.push(...children); }
+  replaceChildren(...children) {
+    for (const child of this.children) child.parent = null;
+    this._text = ''; this.children = []; this.append(...children);
+  }
+  remove() {
+    if (!this.parent) return;
+    this.parent.children = this.parent.children.filter(child => child !== this);
+    this.parent = null;
+  }
+  showModal() { this.open = true; }
+  close() { if (this.open) { this.open = false; this.events.close?.(); } }
+  focus() {}
+  reportValidity() { return true; }
+  setCustomValidity(message) { this.validationMessage = message; }
   setAttribute(name, value) { this.attributes[name] = value; }
   removeAttribute(name) { delete this.attributes[name]; }
   addEventListener(name, callback) { this.events[name] = callback; }
@@ -38,7 +53,7 @@ function harness({ manualImages = false } = {}) {
   };
   const window = { location: { origin: 'https://g.4mr.cn' }, addEventListener: (name, callback) => { windowEvents[name] = callback; } };
   const context = vm.createContext({
-    document, window, Intl, Date: Clock, URL: BrowserURL, AbortController,
+    document, window, Intl, Date: Clock, URL: BrowserURL, AbortController, crypto: webcrypto,
     setTimeout(callback, delay) { const id = ++timerId; timers.set(id, { at: now + delay, callback }); return id; },
     clearTimeout(id) { timers.delete(id); },
     // Deliberately allow an aborted request to resolve, exercising generation guards.
@@ -431,4 +446,206 @@ test('a late QR response cannot replace a new image and blob URLs are revoked on
 test('the Admin image CSP allows QR blobs and the exact avatar bucket', async () => {
   const nginx = await readFile(new URL('../nginx.conf', import.meta.url), 'utf8');
   assert.match(nginx, /img-src 'self' blob: https:\/\/maya-avatars-1251022382\.cos\.ap-nanjing\.myqcloud\.com;/);
+});
+
+const feedbackPath = '/api/v1/admin/design-feedback';
+const createdAt = '2026-12-08T03:00:00.000Z';
+const overview = { users: 0, verifiedUsers: 0, boundDevices: 0, submittedRuns: 0 };
+
+function feedbackRow(id, status, retryable = false) {
+  return { id: String(id), nickname: '留言作者', content: '第一行\n第二行', createdAt, status, retryable };
+}
+
+function click(root, title) {
+  const option = root.all().find(element => element.tag === 'button' && element.textContent === title);
+  assert.ok(option, 'button exists: ' + title);
+  option.events.click();
+}
+
+async function openFeedbackQueue(entries) {
+  const h = harness();
+  await h.respond(h.requests[0], { ok: true });
+  await h.respond(h.requests[1], overview);
+  click(h.app, '留言审核');
+  assert.equal(h.requests[2].url, feedbackPath);
+  assert.equal(h.requests[2].options.credentials, 'same-origin');
+  await h.respond(h.requests[2], { items: entries });
+  return h;
+}
+
+async function openFeedbackBoard(data) {
+  const h = harness();
+  await h.respond(h.requests[0], { ok: true });
+  await h.respond(h.requests[1], overview);
+  click(h.app, '设计师留言板');
+  assert.equal(h.requests[2].url, feedbackPath + '/board');
+  assert.equal(h.requests[2].options.credentials, 'same-origin');
+  await h.respond(h.requests[2], data);
+  return h;
+}
+
+const parentNote = {
+  id: 'a'.repeat(32), nickname: '<b>作者</b>', content: '<img>已上墙原文', createdAt,
+  replies: [{ id: 'b'.repeat(32), nickname: '回复者', content: '<script>已上墙回复', createdAt }],
+};
+
+test('the Admin board renders plain text threads and own statuses without offering an unbound account authoring', async () => {
+  const h = await openFeedbackBoard({ items: [parentNote], mine: [feedbackRow(1, 'review')], canPost: false });
+  assert.match(h.app.textContent, /已绑定眼镜的小程序账号/);
+  assert.match(h.app.textContent, /<b>作者<\/b>.*<img>已上墙原文.*<script>已上墙回复/u);
+  assert.match(h.app.textContent, /我的投稿待人工复核/);
+  assert.equal(h.app.all().some(element => ['img', 'b', 'script'].includes(element.tag)), false);
+  assert.equal(h.app.all().some(element => element.tag === 'button' && ['写留言', '回复'].includes(element.textContent)), false);
+});
+
+test('bound Admin writes notes and replies with own cookie and reuses uncertain submission identifiers', async () => {
+  const boardData = { items: [parentNote], mine: [], canPost: true };
+  const h = await openFeedbackBoard(boardData);
+  click(h.app, '写留言');
+  let dialog = h.document.querySelectorAll('dialog')[0];
+  let form = dialog.children[0];
+  let field = dialog.all().find(element => element.tag === 'textarea');
+  const event = { preventDefault() {} };
+  field.value = '字';
+  await form.events.submit(event);
+  assert.equal(h.requests.length, 3);
+  field.value = '  🐤设计建议  ';
+  const uncertain = form.events.submit(event);
+  await form.events.submit(event);
+  assert.equal(h.requests.length, 4);
+  const first = h.requests[3];
+  const body = JSON.parse(first.options.body);
+  assert.equal(first.url, feedbackPath);
+  assert.equal(first.options.method, 'POST');
+  assert.equal(first.options.credentials, 'same-origin');
+  assert.deepEqual(body, { content: '🐤设计建议', submissionId: body.submissionId });
+  assert.match(body.submissionId, /^[0-9a-f-]{36}$/);
+  await h.respond(first, { error: { message: '结果未确认' } }, 503);
+  await uncertain;
+  assert.equal(field.value, '  🐤设计建议  ');
+  assert.match(dialog.textContent, /结果未确认/);
+
+  const retry = form.events.submit(event);
+  assert.deepEqual(JSON.parse(h.requests[4].options.body), body);
+  const item = { ...feedbackRow(1, 'review'), content: body.content, parentId: null };
+  await h.respond(h.requests[4], { item });
+  assert.equal(h.requests[5].url, feedbackPath + '/board');
+  await h.respond(h.requests[5], { ...boardData, mine: [item] });
+  await retry;
+  assert.match(h.document.querySelector('#notice').textContent, /等待人工复核/);
+  assert.match(h.app.textContent, /我的投稿待人工复核.*🐤设计建议/u);
+
+  click(h.app, '回复');
+  dialog = h.document.querySelectorAll('dialog')[0];
+  form = dialog.children[0];
+  field = dialog.all().find(element => element.tag === 'textarea');
+  assert.match(dialog.textContent, /原留言 #a+ · <img>已上墙原文/);
+  field.value = '<b>回复内容';
+  const reply = form.events.submit(event);
+  const replyBody = JSON.parse(h.requests[6].options.body);
+  assert.equal(replyBody.parentId, parentNote.id);
+  assert.equal(replyBody.content, '<b>回复内容');
+  assert.notEqual(replyBody.submissionId, body.submissionId);
+  await h.respond(h.requests[6], { item: { ...feedbackRow(2, 'approved'), parentId: parentNote.id } });
+  await h.respond(h.requests[7], boardData);
+  await reply;
+  assert.match(h.document.querySelector('#notice').textContent, /已通过审核并上墙/);
+});
+
+test('the feedback queue renders text literally and uses the server retry flag', async () => {
+  const content = '<img src=x onerror=alert(1)>\n第二行';
+  const nickname = '<b>昵称</b>';
+  const h = await openFeedbackQueue([
+    { ...feedbackRow(1, 'review'), content, nickname }, feedbackRow(2, 'error', true),
+    feedbackRow(3, 'pending'), feedbackRow(4, 'pending', true),
+    feedbackRow(5, 'approved', true), feedbackRow(6, 'rejected'),
+  ]);
+  const rows = h.app.all().find(element => element.tag === 'tbody').children;
+  assert.deepEqual(rows.map(row => row.children[3].textContent), ['待人工复核', '审核失败', '审核中', '审核中', '已通过', '已拒绝']);
+  assert.deepEqual(rows.map(row => row.all().filter(element => element.tag === 'button').map(element => element.textContent)), [
+    ['通过', '拒绝'], ['重新审核'], [], ['重新审核'], [], [],
+  ]);
+  assert.equal(rows[0].children[0].textContent, nickname);
+  assert.equal(rows[0].children[1].textContent, content);
+  assert.equal(h.app.all().some(element => ['img', 'b'].includes(element.tag)), false);
+});
+
+test('reply rows and decisions show a bounded literal excerpt of the original note', async () => {
+  const parentContent = '<b>原文</b>\n' + '🐤'.repeat(110);
+  const h = await openFeedbackQueue([
+    feedbackRow(2, 'approved'),
+    { ...feedbackRow(3, 'review'), content: '<img>回复正文', parentId: '2', parentContent },
+    { ...feedbackRow(4, 'pending'), parentId: '1' },
+  ]);
+  const rows = h.app.all().find(element => element.tag === 'tbody').children;
+  assert.equal(rows[0].all().some(element => element.className === 'feedback-parent'), false);
+  const context = rows[1].all().find(element => element.className === 'feedback-parent');
+  assert.equal(context.children[0].textContent, '回复');
+  const excerpt = context.children[1].textContent;
+  assert.match(excerpt, /^原留言 #2 · <b>原文<\/b> 🐤/);
+  assert.equal(Array.from(excerpt.split(' · ')[1]).length, 101);
+  assert.ok(excerpt.endsWith('🐤…'));
+  assert.match(rows[2].textContent, /回复原留言 #1/);
+  assert.equal(h.app.all().some(element => ['img', 'b'].includes(element.tag)), false);
+
+  click(rows[1], '通过');
+  const dialog = h.document.querySelectorAll('dialog')[0];
+  assert.match(dialog.textContent, /通过这条回复？/);
+  assert.ok(dialog.textContent.includes(excerpt + '\n\n<img>回复正文'));
+  assert.equal(dialog.all().some(element => ['img', 'b'].includes(element.tag)), false);
+});
+
+test('each feedback action requires confirmation, submits once, and reloads the queue', async t => {
+  for (const [action, label, initialStatus, finalStatus] of [
+    ['approve', '通过', 'review', 'approved'],
+    ['reject', '拒绝', 'review', 'rejected'],
+    ['retry', '重新审核', 'error', 'review'],
+  ]) await t.test(action, async () => {
+    const row = feedbackRow(7, initialStatus, action === 'retry');
+    const h = await openFeedbackQueue([row]);
+    click(h.app, label);
+    let dialog = h.document.querySelectorAll('dialog')[0];
+    click(dialog, '取消');
+    assert.equal(h.requests.length, 3);
+
+    click(h.app, label);
+    dialog = h.document.querySelectorAll('dialog')[0];
+    assert.match(dialog.textContent, /第一行\n第二行/);
+    const form = dialog.children[0];
+    const event = { preventDefault() {} };
+    const submitted = form.events.submit(event);
+    await form.events.submit(event);
+    assert.equal(h.requests.length, 4);
+    const mutation = h.requests[3];
+    assert.equal(mutation.url, feedbackPath + '/7/' + action);
+    assert.equal(mutation.options.method, 'POST');
+    assert.equal(mutation.options.body, '{}');
+    assert.equal(mutation.options.credentials, 'same-origin');
+    await h.respond(mutation, { item: { ...row, status: finalStatus } });
+    assert.equal(h.requests[4].url, feedbackPath);
+    await h.respond(h.requests[4], { items: [{ ...row, status: finalStatus, retryable: false }] });
+    await submitted;
+    assert.equal(h.document.querySelectorAll('dialog').length, 0);
+  });
+});
+
+test('a feedback mutation response from a logged-out session cannot notify or reload a new session', async () => {
+  const h = await openFeedbackQueue([feedbackRow(8, 'review')]);
+  click(h.app, '通过');
+  const dialog = h.document.querySelectorAll('dialog')[0];
+  const submitted = dialog.children[0].events.submit({ preventDefault() {} });
+  const mutation = h.requests[3];
+  click(h.app, '退出登录');
+  assert.equal(h.requests[4].url, '/api/v1/admin/logout');
+  await h.respond(h.requests[4], { ok: true });
+  assert.equal(h.signedIn(), false);
+  assert.equal(h.document.querySelectorAll('dialog').length, 0);
+
+  vm.runInContext("currentPage = 'overview'; showShell()", h.context);
+  await h.respond(h.requests[6], overview);
+  await h.respond(mutation, { item: feedbackRow(8, 'approved') });
+  await submitted;
+  assert.equal(h.requests.length, 7);
+  assert.equal(h.document.querySelector('#notice').hidden, true);
+  assert.match(h.app.textContent, /运营总览/);
 });

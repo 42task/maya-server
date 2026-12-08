@@ -102,6 +102,7 @@ export interface Tickets {
 export interface WeChat {
   login(code: string): Promise<{ openid: string }>;
   phone(code: string): Promise<string>;
+  checkText?(content: string, openid: string): Promise<'pass' | 'review' | 'risky'>;
 }
 export interface RokidVerifier {
   verify(accountId: string, accountCode: string): Promise<boolean>;

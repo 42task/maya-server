@@ -3,6 +3,7 @@
 const API_BASE = '/api/v1';
 const AVATAR_COS_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
 const GAME_ID = 'leqi-manufacturing';
+const DESIGN_FEEDBACK_PATH = '/admin/design-feedback';
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const pageInfo = {
@@ -10,6 +11,27 @@ const pageInfo = {
   users: ['玩家', '展示最近 100 位玩家；手机号仅显示脱敏结果。'],
   runs: ['成绩', '展示最近 100 条已提交成绩；作废会重新计算玩家最佳成绩。'],
   leaderboard: ['排行榜', '按玩家最佳成绩排序，分数相同的玩家共享名次。'],
+  feedbackBoard: ['设计师留言板', '查看已上墙的留言与回复，提交新的设计建议。'],
+  designFeedback: ['留言审核', '查看设计留言板的留言与回复，处理待复核或审核失败的内容。'],
+};
+const feedbackStatuses = {
+  pending: '审核中',
+  review: '待人工复核',
+  error: '审核失败',
+  approved: '已通过',
+  rejected: '已拒绝',
+};
+const feedbackDecisions = {
+  approve: { label: '通过', description: '通过后，这条内容将对小程序留言板的访客可见。', success: '已通过审核。' },
+  reject: { label: '拒绝', description: '拒绝后，这条内容不会在小程序留言板展示。', success: '已拒绝。', className: 'danger' },
+  retry: { label: '重新审核', description: '将这条内容重新提交给微信内容安全服务。', success: '已重新提交审核。' },
+};
+const feedbackSubmissionMessages = {
+  pending: '已提交，可在「我的投稿」查看审核进度。',
+  review: '已提交，等待人工复核。',
+  error: '内容已保存，审核暂缓。',
+  approved: '内容已通过审核并上墙。',
+  rejected: '内容未通过审核，可在「我的投稿」查看。',
 };
 let currentPage = 'overview';
 let leaderboardPeriod = 'all';
@@ -87,6 +109,7 @@ async function request(path, { method = 'GET', body, signal } = {}) {
   if (!response.ok) {
     const error = new Error(data?.error?.message || '操作未完成，请稍后重试。');
     error.status = response.status;
+    error.code = data?.error?.code;
     if (response.status === 401 && wasSignedIn && signedIn && requestGeneration === generation) showLogin('登录已过期，请重新扫码登录。');
     throw error;
   }
@@ -263,7 +286,7 @@ function showShell() {
   signedIn = true;
   const layout = node('main', 'layout');
   const header = node('header', 'header');
-  const copy = node('div', 'header-copy'); copy.append(node('p', 'eyebrow', 'MAYA MANUFACTURING'), node('h1', '', '码鸭制造 · 管理后台'), node('small', '', '玩家身份与游戏成绩管理'));
+  const copy = node('div', 'header-copy'); copy.append(node('p', 'eyebrow', 'MAYA MANUFACTURING'), node('h1', '', '码鸭制造 · 管理后台'), node('small', '', '玩家身份、游戏成绩与留言管理'));
   const logout = button('退出登录', async () => {
     logout.disabled = true;
     try { await request('/admin/logout', { method: 'POST', body: {} }); showLogin(); }
@@ -349,7 +372,14 @@ async function loadPage(page = currentPage) {
   const result = node('div'); result.append(node('p', 'empty', '正在加载…')); result.setAttribute('aria-busy', 'true');
   content.replaceChildren(head, result);
   try {
-    const paths = { overview: '/admin/overview', users: '/admin/users?limit=100', runs: '/admin/runs?limit=100', leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100' };
+    const paths = {
+      overview: '/admin/overview',
+      users: '/admin/users?limit=100',
+      runs: '/admin/runs?limit=100',
+      leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100',
+      feedbackBoard: DESIGN_FEEDBACK_PATH + '/board',
+      designFeedback: DESIGN_FEEDBACK_PATH,
+    };
     const data = await request(paths[page]);
     if (epoch !== generation || !signedIn) return;
     if (page === 'leaderboard' && ((data.metric !== undefined && data.metric !== requestedMetric) || (data.period !== undefined && data.period !== requestedPeriod))) throw new Error('服务返回的排行榜类型或周期不匹配，请刷新后重试。');
@@ -383,46 +413,204 @@ function renderPage(page, data, metric = 'score') {
     row.append(cell(run.id, 'wrap'), cell((run.nickname || '未设置昵称') + ' · ' + run.userId, 'wrap'), cell(run.score, 'num'), status, cell(date(run.createdAt)), action);
     return row;
   }), '还没有已提交的成绩。');
+  if (page === 'feedbackBoard') return renderFeedbackBoard(data);
+  if (page === 'designFeedback') return renderDesignFeedback(data);
   const board = leaderboardMetrics[metric];
   return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
     const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), playerCell(entry), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
   }), board.empty);
 }
-function mutationDialog({ title, description, submitText, reasonRequired, action, successText }) {
+function feedbackParentContext(feedback) {
+  if (typeof feedback.parentId !== 'string' || !feedback.parentId) return '';
+  const reference = '原留言 #' + feedback.parentId;
+  const parentContent = typeof feedback.parentContent === 'string' ? feedback.parentContent.trim() : '';
+  if (!parentContent) return reference;
+  const characters = Array.from(parentContent.replace(/\s+/g, ' '));
+  const excerpt = characters.length > 100 ? characters.slice(0, 100).join('') + '…' : characters.join('');
+  return reference + ' · ' + excerpt;
+}
+function feedbackStatusBadge(status) {
+  const known = Object.hasOwn(feedbackStatuses, status);
+  const badge = node('span', 'badge', known ? feedbackStatuses[status] : '未知状态');
+  if (known) badge.dataset.status = status;
+  return badge;
+}
+function renderDesignFeedback(data) {
+  const rows = items(data).map(feedback => {
+    const row = node('tr');
+    const status = cell('');
+    status.append(feedbackStatusBadge(feedback.status));
+
+    const actions = node('div', 'feedback-actions');
+    if (feedback.status === 'review') {
+      for (const decision of ['approve', 'reject']) {
+        const { label, className } = feedbackDecisions[decision];
+        actions.append(button(label, () => decideDesignFeedback(feedback, decision), className));
+      }
+    } else if (feedback.retryable === true && ['error', 'pending'].includes(feedback.status)) {
+      actions.append(button(feedbackDecisions.retry.label, () => decideDesignFeedback(feedback, 'retry')));
+    }
+    const actionCell = cell('—');
+    if (actions.children.length) actionCell.replaceChildren(actions);
+    const content = cell(feedback.content, 'feedback-content');
+    const parentContext = feedbackParentContext(feedback);
+    if (parentContext) {
+      const context = node('div', 'feedback-parent');
+      context.append(node('span', 'badge', '回复'), node('small', '', parentContext));
+      content.replaceChildren(context, node('p', '', feedback.content));
+    }
+    row.append(cell(feedback.nickname || '未设置昵称', 'wrap'), content, cell(date(feedback.createdAt)), status, actionCell);
+    return row;
+  });
+  return table(['昵称', '留言内容', '提交时间', '审核状态', '操作'], rows, '还没有留言。');
+}
+function feedbackEntry(item, privateEntry = false) {
+  const entry = node('div', 'feedback-board-entry');
+  const meta = node('div', 'feedback-board-meta');
+  if (privateEntry) {
+    meta.append(feedbackStatusBadge(item.status));
+    const parent = feedbackParentContext(item);
+    if (parent) meta.append(node('small', '', '回复 · ' + parent));
+  } else {
+    meta.append(node('strong', '', item.nickname || '未设置昵称'));
+  }
+  meta.append(node('small', '', date(item.createdAt)));
+  entry.append(meta, node('p', 'feedback-board-text', item.content));
+  return entry;
+}
+function renderFeedbackBoard(data) {
+  const board = node('div', 'feedback-board');
+  const canPost = data.canPost === true;
+  if (canPost) {
+    const controls = node('div');
+    controls.append(button('写留言', () => composeFeedback(), 'primary'));
+    board.append(controls);
+  } else {
+    board.append(node('p', 'muted', '使用已绑定眼镜的小程序账号登录后，可以留言和回复。'));
+  }
+  const mine = node('details', 'panel feedback-thread');
+  mine.append(node('summary', '', '我的投稿'));
+  if (Array.isArray(data.mine) && data.mine.length) {
+    for (const item of data.mine) mine.append(feedbackEntry(item, true));
+  } else {
+    mine.append(node('p', 'muted feedback-board-entry', '还没有投稿。'));
+  }
+  board.append(mine);
+
+  const approved = items(data);
+  if (!approved.length) {
+    const empty = node('div', 'panel');
+    empty.append(node('p', 'empty', '还没有已上墙的留言。'));
+    board.append(empty);
+  }
+  for (const item of approved) {
+    const thread = node('article', 'panel feedback-thread');
+    thread.append(feedbackEntry(item));
+    if (canPost) thread.append(button('回复', () => composeFeedback(item)));
+    if (Array.isArray(item.replies) && item.replies.length) {
+      const replies = node('div', 'feedback-replies');
+      replies.setAttribute('aria-label', '已上墙的回复');
+      for (const reply of item.replies) replies.append(feedbackEntry(reply));
+      thread.append(replies);
+    }
+    board.append(thread);
+  }
+  return board;
+}
+function feedbackTextError(text) {
+  const length = Array.from(text).length;
+  return length < 3 || length > 500 || /[\p{Cc}\p{Cs}]/u.test(text.replace(/[\n\t]/g, ''))
+    ? '请输入 3–500 个有效字符。' : '';
+}
+function composeFeedback(parent) {
+  const parentId = parent?.id;
+  const parentContext = feedbackParentContext({ parentId, parentContent: parent?.content });
+  let draft;
+  mutationDialog({
+    title: parent ? '回复留言' : '写留言',
+    description: ['内容通过审核后会显示在设计师留言板。', parentContext].filter(Boolean).join('\n\n'),
+    submitText: '提交审核',
+    submitClass: 'primary',
+    field: { label: parent ? '回复内容' : '留言内容', placeholder: '输入 3–500 个字符', error: feedbackTextError },
+    async action(content) {
+      if (draft?.content !== content) draft = { content, submissionId: crypto.randomUUID() };
+      try {
+        const response = await request(DESIGN_FEEDBACK_PATH, {
+          method: 'POST', body: parentId ? { ...draft, parentId } : draft,
+        });
+        const status = response?.item?.status;
+        if (!Object.hasOwn(feedbackSubmissionMessages, status)) throw new Error('提交结果未确认，请重试。');
+        return feedbackSubmissionMessages[status];
+      } catch (failure) {
+        if (failure.code === 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT') draft = null;
+        throw failure;
+      }
+    },
+  });
+}
+function mutationDialog({ title, description, submitText, field, action, successText, submitClass = 'danger' }) {
+  const epoch = generation;
+  const isCurrentPage = () => signedIn && epoch === generation;
   const dialog = node('dialog');
   const form = node('form');
   const heading = node('h2', '', title); heading.id = 'mutation-title'; dialog.setAttribute('aria-labelledby', heading.id);
   form.append(heading, node('p', 'muted', description));
-  let reason;
-  if (reasonRequired) {
-    const label = node('label', 'field', '作废理由'); reason = node('textarea'); reason.required = true; reason.maxLength = 256; reason.placeholder = '填写可供追溯的理由'; label.append(reason); form.append(label);
+  let input;
+  if (field) {
+    const label = node('label', 'field', field.label);
+    input = node('textarea');
+    input.required = true;
+    if (field.maxLength) input.maxLength = field.maxLength;
+    input.placeholder = field.placeholder;
+    label.append(input);
+    form.append(label);
   }
   const error = node('div', 'error'); error.hidden = true; error.setAttribute('role', 'alert');
-  const controls = node('div', 'dialog-actions'), cancel = button('取消', () => dialog.close()), submit = button(submitText, null, 'danger'); submit.type = 'submit';
+  const controls = node('div', 'dialog-actions'), cancel = button('取消', () => dialog.close()), submit = button(submitText, null, submitClass); submit.type = 'submit';
   controls.append(cancel, submit); form.append(error, controls); dialog.append(form); document.body.append(dialog);
   let pending = false;
   dialog.addEventListener('cancel', event => { if (pending) event.preventDefault(); });
   dialog.addEventListener('close', () => dialog.remove(), { once: true });
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (pending || !form.reportValidity()) return;
-    const text = reason?.value.trim();
-    if (reason && !text) { reason.setCustomValidity('请填写作废理由。'); reason.reportValidity(); reason.setCustomValidity(''); return; }
-    pending = true; cancel.disabled = true; submit.disabled = true; if (reason) reason.disabled = true; error.hidden = true;
-    try { await action(text); dialog.close(); if (signedIn) { notify(successText); await loadPage(); } }
-    catch (failure) { if (dialog.isConnected) { error.textContent = failure.message; error.hidden = false; } }
-    finally { pending = false; cancel.disabled = false; submit.disabled = false; if (reason) reason.disabled = false; }
+    if (pending || !isCurrentPage() || !form.reportValidity()) return;
+    const text = input?.value.trim();
+    const inputError = field?.error(text);
+    if (inputError) { input.setCustomValidity(inputError); input.reportValidity(); input.setCustomValidity(''); return; }
+    pending = true; cancel.disabled = true; submit.disabled = true; if (input) input.disabled = true; error.hidden = true;
+    try {
+      const outcome = await action(text);
+      dialog.close();
+      if (isCurrentPage()) { notify(successText ?? outcome); await loadPage(); }
+    }
+    catch (failure) { if (isCurrentPage() && dialog.isConnected) { error.textContent = failure.message; error.hidden = false; } }
+    finally { pending = false; cancel.disabled = false; submit.disabled = false; if (input) input.disabled = false; }
   });
   dialog.showModal();
-  (reason || cancel).focus();
+  (input || cancel).focus();
 }
 function voidRun(run) {
-  mutationDialog({ title: '作废这条成绩？', description: '成绩 ' + run.id + '，得分 ' + run.score + '。原始记录会保留，排行榜将重新计算。', submitText: '确认作废', reasonRequired: true,
+  mutationDialog({ title: '作废这条成绩？', description: '成绩 ' + run.id + '，得分 ' + run.score + '。原始记录会保留，排行榜将重新计算。', submitText: '确认作废',
+    field: { label: '作废理由', placeholder: '填写可供追溯的理由', maxLength: 256, error: text => text ? '' : '请填写作废理由。' },
     action: reason => request('/admin/runs/' + encodeURIComponent(run.id) + '/void', { method: 'POST', body: { reason } }), successText: '成绩已作废，排行榜已更新。' });
 }
 function revokeUser(user) {
-  mutationDialog({ title: '撤销玩家的眼镜会话？', description: (user.nickname || '未设置昵称') + '（' + user.id + '）的所有眼镜会话将失效，需要重新绑定后继续提交成绩。微信小程序登录和历史成绩会保留。', submitText: '确认撤销', reasonRequired: false,
+  mutationDialog({ title: '撤销玩家的眼镜会话？', description: (user.nickname || '未设置昵称') + '（' + user.id + '）的所有眼镜会话将失效，需要重新绑定后继续提交成绩。微信小程序登录和历史成绩会保留。', submitText: '确认撤销',
     action: () => request('/admin/sessions/revoke-user', { method: 'POST', body: { userId: user.id } }), successText: '该玩家的眼镜会话已撤销。' });
+}
+function decideDesignFeedback(feedback, decision) {
+  const { label, description, success, className } = feedbackDecisions[decision];
+  const parentContext = feedbackParentContext(feedback);
+  mutationDialog({
+    title: label + (parentContext ? '这条回复？' : '这条留言？'),
+    description: [description, parentContext, feedback.content].filter(Boolean).join('\n\n'),
+    submitText: '确认' + label,
+    submitClass: className || 'primary',
+    action: () => request(DESIGN_FEEDBACK_PATH + '/' + encodeURIComponent(feedback.id) + '/' + decision, {
+      method: 'POST', body: {},
+    }),
+    successText: success,
+  });
 }
 async function boot() {
   const epoch = ++generation;
