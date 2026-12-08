@@ -37,22 +37,26 @@ function verify(sha) {
   summary(`### Verified Maya images\n\nSource: \`${sha}\`\n\n- API: \`${verified.api}\`\n- Admin: \`${verified.admin}\`\n\nBoth images are linux/amd64 and report the same source revision.`);
 }
 
-function aliases(sha) {
-  if (!sourceIsCurrent(sha)) {
-    console.log('A newer source commit is present; branch aliases will not be changed.');
-    return;
+export function aliases(sha, { run = execute, env = process.env, log = console.log } = {}) {
+  sourceRevision(sha);
+  if (!sourceIsCurrent(sha, env.GITHUB_REF_NAME, run)) {
+    log('A newer source commit is present; branch aliases will not be changed.');
+    return false;
   }
-  const branch = process.env.GITHUB_REF_NAME;
+  const branch = env.GITHUB_REF_NAME;
+  // Validate the complete verified pair before making either alias mutable.
+  const digests = Object.fromEntries(Object.keys(repositories).map(service => [service, imageDigest(env[`${service.toUpperCase()}_DIGEST`])]));
   const tags = branch === 'publish' ? [branch, 'latest'] : [branch];
   for (const [service, repository] of Object.entries(repositories)) {
-    const digest = imageDigest(process.env[`${service.toUpperCase()}_DIGEST`]);
+    const digest = digests[service];
     for (const tag of tags) {
       // Do not turn a single-platform schema2 image into an OCI index.
-      execute('docker', ['buildx', 'imagetools', 'create', '--prefer-index=false', '--tag', `${repository}:${tag}`, `${repository}@${digest}`]);
-      if (registryDigest(`${repository}:${tag}`) !== digest) throw new Error(`${service}:${tag} does not match its verified image digest`);
+      run('docker', ['buildx', 'imagetools', 'create', '--prefer-index=false', '--tag', `${repository}:${tag}`, `${repository}@${digest}`]);
+      if (registryDigest(`${repository}:${tag}`, { run }) !== digest) throw new Error(`${service}:${tag} does not match its verified image digest`);
     }
   }
-  console.log(`Updated current ${branch} image aliases. Deployment uses digests, not these aliases.`);
+  log(`Updated current ${branch} TCR image aliases.${branch === 'publish' ? ' Production Watchtower follows the publish tags.' : ''}`);
+  return true;
 }
 
 if (import.meta.main) {

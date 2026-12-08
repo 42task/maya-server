@@ -1,5 +1,7 @@
 # New isolated Portainer Docker Standalone stack: maya.
-# CI writes both verified immutable digests to compose.yml on the deploy branch.
+# CI verifies both immutable images before advancing their :publish aliases.
+# Store this Compose in Portainer Web Editor; the existing label-enabled
+# Watchtower pulls API/Admin directly from Tencent Hong Kong TCR.
 # Set credentials only in Portainer Stack environment variables, never in Git/CI.
 name: maya
 services:
@@ -20,7 +22,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     labels:
-      com.centurylinklabs.watchtower.enable: "false"
+      com.centurylinklabs.watchtower.enable: "true"
       traefik.enable: "true"
       traefik.docker.network: ${TRAEFIK_NETWORK:-proxy}
       traefik.http.routers.maya.rule: Host(`g.4mr.cn`)
@@ -66,7 +68,7 @@ services:
     security_opt: [no-new-privileges:true]
     cap_drop: [ALL]
     labels:
-      com.centurylinklabs.watchtower.enable: "false"
+      com.centurylinklabs.watchtower.enable: "true"
       traefik.enable: "false"
 
   mysql:

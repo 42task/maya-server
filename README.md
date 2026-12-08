@@ -18,11 +18,11 @@ Admin 使用小程序扫码并明确确认登录，浏览器只持有 HttpOnly /
 
 - `main` / `develop` / `publish` 先运行 API 单元、真实 MySQL/Redis 集成、TypeScript 构建和 Admin 测试，再构建两个 `linux/amd64` 镜像。
 - 镜像仓库为 `hkccr.ccs.tencentyun.com/gdgeek/maya-api` 和 `.../maya-admin`，沿用 `TENCENT_DOCKER_USERNAME` / `TENCENT_DOCKER_PASSWORD` Actions Secrets。微信密钥、管理员手机号和生产数据库密码不进入 CI。
-- 只有 `publish` 分支晋级生产。CI 验证两镜像的 digest 和内置提交号后，一次提交两条不可变 `@sha256` 镜像引用到 `deploy` 分支的 `compose.yml`，并记录 `release.json`。晋级串行执行、检查源分支最新提交，避免旧流水线覆盖新发布。
-- Portainer environment 2 的独立 `maya` 栈匿名读取本公开仓库的 `refs/heads/deploy` / `compose.yml`；管理权限仅限 administrators。
-- 配置栈专属 webhook 到 Actions Secret `PORTAINER_MAYA_WEBHOOK` 后，CI 触发更新并轮询 `/health` 的 API `gitCommit` 和 `/version.json` 的 Admin `gitCommit`，两者均等于本次提交才算部署成功。首次未配置 webhook 时只发布镜像与部署清单，明确记录尚未部署。
+- 只有 `publish` 分支晋级生产。CI 在生产串行锁内确认源分支最新提交、复核两个 SHA 镜像的 digest 和内置提交号，再推进两镜像的 `:publish` 别名，避免旧流水线覆盖新发布。
+- Portainer environment 2 的独立 `maya` 栈使用 Web Editor 保存 [Compose](deploy/compose.portainer.yml)，API/Admin 直接引用香港 TCR 的 `:publish` 镜像。复用服务器已有、按标签选择容器的 Watchtower，每 180 秒检查更新；仅两个应用容器启用更新，MySQL/Redis 固定镜像并禁用更新。
+- CI 轮询 `/health` 的 API `gitCommit` 和 `/version.json` 的 Admin `gitCommit`，两者健康且均等于本次提交才算部署成功。服务器不再克隆 GitHub；CI 不调用 Portainer webhook，也不持有 Portainer 管理员令牌。
 
-完整设置与恢复操作见 [deploy/README.md](deploy/README.md)。发布工作流见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。不要手工覆盖 `deploy` 分支或依赖可变标签判断线上版本。
+完整设置与恢复操作见 [deploy/README.md](deploy/README.md)。发布工作流见 [.github/workflows/ci.yml](.github/workflows/ci.yml)。运行标签用于自动拉取，实际部署以两端提交号验收；不可变 SHA 标签保留用于审阅与恢复。
 
 `42task` 使用 GitHub Free，组织级 Secrets 不能注入私有仓库。此仓库按用户授权公开源码，直接复用与租赁 API 相同的组织级 TCR Secrets；若以后改为私有，需先配置同名仓库级 Secrets 或调整组织套餐。所有生产密钥仍只在部署环境中配置。
 
@@ -34,7 +34,7 @@ cp .env.example .env
 docker compose up -d --build --wait
 ```
 
-默认 `http://127.0.0.1:3000`，所有管理请求必须与 `PUBLIC_ORIGIN` 同源。API、MySQL、Redis 不发布宿主机端口。生产模板为 `deploy/compose.portainer.yml`；由 CI 固定镜像 digest，不能直接把本机 `.env` 写入 Git 或镜像。
+默认 `http://127.0.0.1:3000`，所有管理请求必须与 `PUBLIC_ORIGIN` 同源。API、MySQL、Redis 不发布宿主机端口。生产模板为 `deploy/compose.portainer.yml`；镜像先经 CI 验证再更新生产标签，不能直接把本机 `.env` 写入 Git 或镜像。
 
 MySQL 使用独立命名卷。迁移幂等创建表和索引，不删除业务数据。Redis 重启会使未消费二维码失效，玩家可以重新生成。数据库备份与真实微信/眼镜验收需在部署环境完成。
 

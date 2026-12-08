@@ -1,8 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { renderRelease, promote } from './promote.mjs';
-import { registryDigest } from './images.mjs';
-import { validateWebhook, verifyDeployment, redeploy } from './redeploy.mjs';
+import { readFile } from 'node:fs/promises';
+import { aliases, registryDigest } from './images.mjs';
+import { repositories } from './lib.mjs';
+import { currentProduction, verifyDeployment, redeploy } from './redeploy.mjs';
 
 // Test fixtures must not publish fake deployment summaries or step outputs in
 // the verify job that executes this file.
@@ -10,110 +11,33 @@ delete process.env.GITHUB_OUTPUT;
 delete process.env.GITHUB_STEP_SUMMARY;
 
 const sha = 'a'.repeat(40), apiDigest = 'sha256:' + 'b'.repeat(64), adminDigest = 'sha256:' + 'c'.repeat(64);
-const fixture = `name: maya
-services:
-  admin:
-    image: admin:placeholder
-    pull_policy: always
-    networks: [app, proxy]
-  api:
-    image: api:placeholder
-    pull_policy: always
-    environment:
-      ADMIN_PASSWORD: \${ADMIN_PASSWORD:?set in Portainer}
-    networks: [app, database]
-  mysql:
-    image: mysql:8.4
-    volumes: [mysql_data:/var/lib/mysql]
-volumes:
-  mysql_data:
-networks:
-  app:
-  database:
-    internal: true
-  proxy:
-    external: true
-    name: proxy
-`;
+const env = { GITHUB_SHA: sha, GITHUB_REPOSITORY: '42task/maya-server', GITHUB_REF_NAME: 'publish', API_DIGEST: apiDigest, ADMIN_DIGEST: adminDigest };
+const quiet = () => {};
 
-test('one release replaces exactly the image pair and preserves configuration and secret placeholders', () => {
-  const result = renderRelease(fixture, { sha, apiDigest, adminDigest, publishedAt: '2026-12-08T00:00:00.000Z' });
-  const sourceLines = fixture.split('\n'), outputLines = result.compose.split('\n');
-  assert.equal(sourceLines.length, outputLines.length);
-  const changed = sourceLines.flatMap((line, index) => line === outputLines[index] ? [] : [index]);
-  assert.equal(changed.length, 2);
-  assert.ok(changed.every(index => /^    image:/.test(sourceLines[index])));
-  assert.ok(result.compose.includes('@' + apiDigest));
-  assert.ok(result.compose.includes('@' + adminDigest));
-  assert.ok(result.compose.includes('${ADMIN_PASSWORD:?set in Portainer}'));
-  const metadata = JSON.parse(result.release);
-  assert.equal(metadata.source.commit, sha);
-  assert.equal(Object.keys(metadata.images).length, 2);
-  assert.ok(!result.release.includes('ADMIN_PASSWORD'));
-});
-
-test('release rejects mutable digests, duplicate/missing services, wrong projects and local-only pull policy', () => {
-  for (const [source, options] of [
-    [fixture, { apiDigest: 'latest' }],
-    [fixture, { sha: 'short' }],
-    [fixture.replace('name: maya', 'name: rental'), {}],
-    [fixture.replace('    image: api:placeholder\n', ''), {}],
-    [fixture.replace('    image: api:placeholder', '    image: api:placeholder\n    image: duplicate'), {}],
-    [fixture.replaceAll('pull_policy: always', 'pull_policy: never'), {}],
-  ]) assert.throws(() => renderRelease(source, { sha, apiDigest, adminDigest, ...options }));
-});
-
-test('a stale source never pushes the production branch', () => {
-  const commands = [];
+function commandFixture({ head = sha, checkout = sha, failTag, mismatchedTag } = {}) {
+  const calls = [], published = new Map();
   const run = (binary, args) => {
-    commands.push(args);
-    if (args[0] === 'rev-parse') return { stdout: sha };
-    if (args[0] === 'ls-remote') return { stdout: 'd'.repeat(40) + '\trefs/heads/publish\n' };
-    throw new Error('A stale release must not perform other Git operations');
-  };
-  assert.equal(promote({ run, template: fixture, env: { GITHUB_SHA: sha, GITHUB_REPOSITORY: '42task/maya-server', GITHUB_REF_NAME: 'publish', API_DIGEST: apiDigest, ADMIN_DIGEST: adminDigest } }), false);
-  assert.equal(commands.some(args => args[0] === 'push'), false);
-});
-
-test('promotion contains only the release pair, preserves history and uses a normal fast-forward push', () => {
-  const commands = [], objectIds = ['d', 'e', 'f', '1'].map(value => value.repeat(40));
-  let object = 0, headChecks = 0, treeInput;
-  const parent = '2'.repeat(40);
-  const run = (binary, args, options = {}) => {
-    commands.push(args);
-    if (args[0] === 'rev-parse') return { stdout: args[1] === 'HEAD' ? sha : parent };
-    if (args[0] === 'ls-remote') {
-      if (args.at(-1) === 'refs/heads/publish') { headChecks++; return { stdout: sha + '\trefs/heads/publish\n' }; }
-      return { stdout: parent + '\trefs/heads/deploy\n' };
+    calls.push({ binary, args: [...args] });
+    if (binary === 'git' && args[0] === 'rev-parse' && args[1] === 'HEAD') return { status: 0, stdout: checkout };
+    if (binary === 'git' && args[0] === 'ls-remote') {
+      const current = typeof head === 'function' ? head() : head;
+      return { status: 0, stdout: current + '\t' + args.at(-1) + '\n' };
     }
-    if (args[0] === 'mktree') treeInput = options.input;
-    if (['hash-object', 'mktree', 'commit-tree'].includes(args[0])) return { stdout: objectIds[object++] };
-    if (['fetch', 'push'].includes(args[0])) return { stdout: '' };
-    throw new Error('Unexpected Git operation');
-  };
-  assert.equal(promote({ run, template: fixture, env: { GITHUB_SHA: sha, GITHUB_REPOSITORY: '42task/maya-server', GITHUB_REF_NAME: 'publish', API_DIGEST: apiDigest, ADMIN_DIGEST: adminDigest } }), true);
-  assert.equal(headChecks, 2);
-  assert.deepEqual(treeInput.trim().split('\n').map(line => line.split('\t')[1]), ['compose.yml', 'release.json']);
-  assert.deepEqual(commands.find(args => args[0] === 'commit-tree').slice(-2), ['-p', parent]);
-  assert.deepEqual(commands.find(args => args[0] === 'push'), ['push', 'origin', objectIds[3] + ':refs/heads/deploy']);
-  assert.equal(commands.flat().some(arg => /--force|--delete|^down$/.test(arg)), false);
-});
-
-test('a publish head change during manifest preparation prevents the push', () => {
-  let checks = 0, pushed = false;
-  const run = (binary, args) => {
-    if (args[0] === 'rev-parse') return { stdout: sha };
-    if (args[0] === 'ls-remote') {
-      if (args.at(-1) === 'refs/heads/deploy') return { stdout: '' };
-      return { stdout: (++checks === 1 ? sha : 'd'.repeat(40)) + '\trefs/heads/publish\n' };
+    if (binary === 'docker' && args.slice(0, 3).join(' ') === 'buildx imagetools create') {
+      const tag = args[args.indexOf('--tag') + 1];
+      if (tag === failTag) throw new Error('Simulated alias publication failure');
+      published.set(tag, args.at(-1).split('@')[1]);
+      return { status: 0, stdout: '' };
     }
-    if (['hash-object', 'mktree', 'commit-tree'].includes(args[0])) return { stdout: 'e'.repeat(40) };
-    if (args[0] === 'push') pushed = true;
-    throw new Error('Unexpected Git operation');
+    if (binary === 'docker' && args.slice(0, 3).join(' ') === 'buildx imagetools inspect') {
+      const digest = args[3] === mismatchedTag ? 'sha256:' + 'd'.repeat(64) : published.get(args[3]);
+      assert.ok(digest, 'only a tag published by this fixture may be inspected');
+      return { status: 0, stdout: digest + '\n' };
+    }
+    throw new Error('Unexpected command in release fixture: ' + binary + ' ' + args[0]);
   };
-  assert.equal(promote({ run, template: fixture, env: { GITHUB_SHA: sha, GITHUB_REPOSITORY: '42task/maya-server', GITHUB_REF_NAME: 'publish', API_DIGEST: apiDigest, ADMIN_DIGEST: adminDigest } }), false);
-  assert.equal(pushed, false);
-});
+  return { run, calls, published, writes: () => calls.filter(call => call.binary === 'docker' && call.args[2] === 'create') };
+}
 
 test('registry lookup only treats an explicit absent manifest as missing, not authentication or network failure', () => {
   const runWith = (status, stderr = '', stdout = '') => () => ({ status, stderr, stdout });
@@ -123,32 +47,139 @@ test('registry lookup only treats an explicit absent manifest as missing, not au
   assert.equal(registryDigest('image:sha', { run: runWith(0, '', apiDigest + '\n') }), apiDigest);
 });
 
-test('health verification rejects mixed versions and waits for the matching healthy pair', async () => {
+test('production preflight accepts only the expected repository, branch and exact source checkout', () => {
+  for (const changed of [{ GITHUB_REPOSITORY: 'other/maya-server' }, { GITHUB_REF_NAME: 'develop' }, { GITHUB_SHA: 'short' }])
+    assert.throws(() => currentProduction({ env: { ...env, ...changed }, run() { throw new Error('No command allowed'); }, log: quiet }));
+  const wrongCheckout = commandFixture({ checkout: 'd'.repeat(40) });
+  assert.throws(() => currentProduction({ env, run: wrongCheckout.run, log: quiet }), /checkout/);
+  assert.equal(wrongCheckout.writes().length, 0);
+  assert.equal(currentProduction({ env, run: commandFixture().run, log: quiet }), true);
+});
+
+test('a stale publish source changes no aliases and performs no health request', async () => {
+  const commands = commandFixture({ head: 'd'.repeat(40) });
+  assert.equal(currentProduction({ env, run: commands.run, log: quiet }), false);
+  assert.equal(await redeploy({ env, run: commands.run, log: quiet, request() { assert.fail('A stale release must not verify deployment'); } }), 'skipped_stale');
+  assert.equal(commands.writes().length, 0);
+  assert.ok(commands.calls.every(call => call.binary === 'git' && ['rev-parse', 'ls-remote'].includes(call.args[0])));
+});
+
+test('a publish head change after preflight is rechecked before either production alias changes', async () => {
+  let checks = 0;
+  const commands = commandFixture({ head: () => ++checks === 1 ? sha : 'd'.repeat(40) });
+  assert.equal(currentProduction({ env, run: commands.run, log: quiet }), true);
+  assert.equal(await redeploy({ env, run: commands.run, log: quiet, request() { assert.fail('No health request for an obsolete source'); } }), 'skipped_stale');
+  assert.equal(checks, 2);
+  assert.equal(commands.writes().length, 0);
+});
+
+test('both immutable digests must be valid before publishing either production image alias', async () => {
+  const commands = commandFixture();
+  await assert.rejects(redeploy({ env: { ...env, ADMIN_DIGEST: 'latest' }, run: commands.run, log: quiet,
+    request() { assert.fail('Invalid images must not reach health verification'); } }), /immutable sha256/);
+  assert.equal(commands.writes().length, 0);
+});
+
+test('an alias publication failure or digest mismatch prevents health verification', async t => {
+  for (const failure of ['publish', 'digest']) await t.test(failure, async () => {
+    const tag = repositories.admin + ':publish';
+    const commands = commandFixture(failure === 'publish' ? { failTag: tag } : { mismatchedTag: tag });
+    let healthRequests = 0;
+    await assert.rejects(redeploy({ env, run: commands.run, log: quiet, request() { healthRequests++; assert.fail('Aliases are incomplete'); } }), /publication failure|does not match/);
+    assert.equal(healthRequests, 0);
+    assert.ok(commands.writes().length > 0);
+    assert.equal(commands.calls.some(call => call.binary === 'git' && call.args[0] === 'push'), false);
+  });
+});
+
+test('main and develop aliases remain independent of production tags', () => {
+  for (const branch of ['main', 'develop']) {
+    const commands = commandFixture();
+    assert.equal(aliases(sha, { env: { ...env, GITHUB_REF_NAME: branch }, run: commands.run, log: quiet }), true);
+    assert.deepEqual([...commands.published.keys()], Object.values(repositories).map(repository => repository + ':' + branch));
+  }
+});
+
+test('a verified release publishes both TCR digest pairs, then only reads the two public HTTPS endpoints', async () => {
+  const commands = commandFixture(), urls = [];
   let attempt = 0, pauses = 0;
-  const request = async url => {
-    if (url.endsWith('/health')) {
-      attempt++;
-      return Response.json({ ok: true, gitCommit: sha });
-    }
+  const request = async (url, options) => {
+    assert.equal(commands.published.size, 4, 'both publish/latest aliases must be verified before health checks');
+    assert.equal(options.method, undefined, 'verification makes GET requests only');
+    assert.equal(options.redirect, 'error');
+    assert.equal(options.cache, 'no-store');
+    urls.push(url);
+    if (url.endsWith('/health')) { attempt++; return Response.json({ ok: true, gitCommit: sha }); }
     return Response.json({ gitCommit: attempt < 2 ? 'd'.repeat(40) : sha });
   };
-  assert.equal(await verifyDeployment(sha, { request, pause: async () => { pauses++; }, attempts: 2, log() {} }), true);
+  assert.equal(await redeploy({ env, run: commands.run, request, pause: async () => { pauses++; }, verification: { attempts: 2 }, log: quiet }), 'verified');
   assert.equal(pauses, 1);
-  await assert.rejects(verifyDeployment(sha, { request: async () => Response.json({ ok: false, gitCommit: sha }), attempts: 1, log() {} }), /did not reach matching healthy/);
+  assert.deepEqual([...new Set(urls)], ['https://g.4mr.cn/health', 'https://g.4mr.cn/version.json']);
+  for (const [service, repository] of Object.entries(repositories)) {
+    const digest = service === 'api' ? apiDigest : adminDigest;
+    for (const tag of ['publish', 'latest']) assert.equal(commands.published.get(repository + ':' + tag), digest);
+  }
+  for (const write of commands.writes()) {
+    assert.ok(write.args.includes('--prefer-index=false'));
+    assert.match(write.args.at(-1), /@sha256:[a-f0-9]{64}$/);
+  }
 });
 
-test('deployment accepts only a dedicated HTTPS stack webhook on the authorized host', () => {
-  const id = '12345678-1234-1234-1234-123456789abc';
-  assert.equal(validateWebhook(`https://port.f.01xr.com/api/stacks/webhooks/${id}`).hostname, 'port.f.01xr.com');
-  for (const url of [
-    `http://port.f.01xr.com/api/stacks/webhooks/${id}`,
-    `https://evil.example/api/stacks/webhooks/${id}`,
-    `https://port.f.01xr.com/api/stacks/27`,
-    `https://port.f.01xr.com/api/stacks/webhooks/${id}?tag=latest`,
-  ]) assert.throws(() => validateWebhook(url));
+test('health verification rejects mixed versions until both matching revisions are healthy in the same round', async () => {
+  let round = -1, pauses = 0;
+  const versions = [
+    [{ ok: true, gitCommit: sha }, { gitCommit: 'd'.repeat(40) }],
+    [{ ok: false, gitCommit: sha }, { gitCommit: sha }],
+    [{ ok: true, gitCommit: sha }, { gitCommit: sha }],
+  ];
+  const request = async url => url.endsWith('/health') ? Response.json(versions[++round][0]) : Response.json(versions[round][1]);
+  assert.equal(await verifyDeployment(sha, { request, pause: async () => { pauses++; }, attempts: 3, log: quiet }), true);
+  assert.equal(pauses, 2);
 });
 
-test('initial setup without a webhook makes no network request and does not report a verified deployment', async () => {
-  const status = await redeploy({ env: { GITHUB_SHA: sha }, request() { throw new Error('No network is authorized before webhook setup'); } });
-  assert.equal(status, 'pending_initial_setup');
+test('health network, JSON and non-success responses are retried without accepting a mixed deployment', async () => {
+  let round = -1;
+  const request = async url => {
+    if (url.endsWith('/health')) {
+      round++;
+      if (round === 0) throw new Error('Network failed');
+      if (round === 1) return new Response('unhealthy', { status: 503 });
+      return Response.json({ ok: true, gitCommit: sha });
+    }
+    return round === 2 ? new Response('invalid json') : Response.json({ gitCommit: sha });
+  };
+  assert.equal(await verifyDeployment(sha, { request, pause: async () => {}, attempts: 4, log: quiet }), true);
+  assert.equal(round, 3);
+});
+
+test('the eight-minute verification budget covers multiple 180-second scans and never reports rollback or success on timeout', async () => {
+  let time = 0, requests = 0;
+  const waits = [], commands = commandFixture();
+  await assert.rejects(redeploy({ env, run: commands.run, log: quiet,
+    request: async () => { requests++; return Response.json({ ok: false, gitCommit: 'd'.repeat(40) }); },
+    pause: async milliseconds => { waits.push(milliseconds); time += milliseconds; },
+    verification: { now: () => time, intervalMs: 180000 },
+  }), /did not reach matching healthy.*no rollback was attempted/);
+  assert.equal(time, 480000);
+  assert.deepEqual(waits, [180000, 180000, 120000]);
+  assert.equal(requests, 6);
+  assert.equal(commands.writes().length, 4, 'timeout neither republishes nor rolls back aliases');
+  assert.ok(commands.calls.every(call => call.binary === 'docker' || ['rev-parse', 'ls-remote'].includes(call.args[0])));
+});
+
+test('workflow keeps production aliases inside the read-only deployment lock after source preflight and immutable image verification', async () => {
+  const workflow = await readFile(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+  const images = workflow.split('\n  images:\n')[1].split('\n  deploy:\n')[0];
+  const deploy = workflow.split('\n  deploy:\n')[1];
+  assert.match(images, /name: Update non-production branch aliases\n\s+if: github.ref != 'refs\/heads\/publish'/);
+  assert.match(deploy, /permissions:\n\s+contents: read/);
+  assert.match(deploy, /group: maya-production\n\s+cancel-in-progress: false/);
+  assert.match(deploy, /timeout-minutes: 15/);
+  const preflight = deploy.indexOf('run: node scripts/ci/redeploy.mjs current');
+  const login = deploy.indexOf('uses: docker/login-action');
+  const verify = deploy.indexOf('run: node scripts/ci/images.mjs verify');
+  const release = deploy.lastIndexOf('run: node scripts/ci/redeploy.mjs');
+  assert.ok(preflight < login && login < verify && verify < release);
+  assert.equal((deploy.match(/if: steps.release.outputs.current == 'true'/g) || []).length, 4);
+  assert.doesNotMatch(workflow, /PORTAINER|promote\.mjs|contents: write|refs\/heads\/deploy/);
 });

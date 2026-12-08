@@ -142,7 +142,8 @@ jobs:
           API_EXPECTED_DIGEST: ${{ steps.api.outputs.digest || steps.existing.outputs.api_digest }}
           ADMIN_EXPECTED_DIGEST: ${{ steps.admin.outputs.digest || steps.existing.outputs.admin_digest }}
         run: node scripts/ci/images.mjs verify
-      - name: Update current branch aliases
+      - name: Update non-production branch aliases
+        if: github.ref != 'refs/heads/publish'
         env:
           API_DIGEST: ${{ steps.verified.outputs.api_digest }}
           ADMIN_DIGEST: ${{ steps.verified.outputs.admin_digest }}
@@ -154,8 +155,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-    # Keep manifest promotion, the webhook and health verification in one lock.
+      contents: read
+    # Keep production alias publication and Watchtower verification in one lock.
     concurrency:
       group: maya-production
       cancel-in-progress: false
@@ -164,14 +165,27 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
-      - name: Promote the matching digest pair to the deploy branch
+      - name: Check that this source is still the publish branch head
         id: release
+        run: node scripts/ci/redeploy.mjs current
+      - uses: docker/setup-buildx-action@v4
+        if: steps.release.outputs.current == 'true'
+      - name: Authenticate to Tencent Hong Kong registry
+        if: steps.release.outputs.current == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: hkccr.ccs.tencentyun.com
+          username: ${{ secrets.TENCENT_DOCKER_USERNAME }}
+          password: ${{ secrets.TENCENT_DOCKER_PASSWORD }}
+      - name: Reverify both immutable images before production publication
+        if: steps.release.outputs.current == 'true'
+        env:
+          API_EXPECTED_DIGEST: ${{ needs.images.outputs.api_digest }}
+          ADMIN_EXPECTED_DIGEST: ${{ needs.images.outputs.admin_digest }}
+        run: node scripts/ci/images.mjs verify
+      - name: Publish the TCR image pair and verify the Watchtower deployment
+        if: steps.release.outputs.current == 'true'
         env:
           API_DIGEST: ${{ needs.images.outputs.api_digest }}
           ADMIN_DIGEST: ${{ needs.images.outputs.admin_digest }}
-        run: node scripts/ci/promote.mjs
-      - name: Trigger the Maya stack and verify both public revisions
-        if: steps.release.outputs.promoted == 'true'
-        env:
-          PORTAINER_MAYA_WEBHOOK: ${{ secrets.PORTAINER_MAYA_WEBHOOK }}
         run: node scripts/ci/redeploy.mjs
