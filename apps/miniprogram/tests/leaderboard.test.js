@@ -44,10 +44,10 @@ test("the leaderboard API requests an explicit period and defaults to all-time",
   assert.equal(first.searchParams.get("metric"), "score");
   assert.equal(second.searchParams.get("period"), "week");
   assert.equal(second.searchParams.get("metric"), "score");
-  await api.leaderboard("week", "likes");
+  await api.leaderboard("week", "invites");
   const social = new URL(urls[2], "https://test.invalid");
   assert.equal(social.searchParams.get("period"), "week");
-  assert.equal(social.searchParams.get("metric"), "likes");
+  assert.equal(social.searchParams.get("metric"), "invites");
 });
 
 test("the ranking tab requests the weekly board unless a direct link selects all-time", async () => {
@@ -140,35 +140,35 @@ const metricChange = metric => ({ currentTarget: { dataset: { metric } } });
 const socialResponse = (metric, period, count) => ({ metric, period,
   items: [{ userId: "u1", nickname: "玩家", rank: 1, count }], me: { userId: "u1", rank: 1, count } });
 
-test("selecting a social metric clears scores and ignores a score response that finishes later", async () => {
+test("selecting invitations clears scores and ignores a score response that finishes later", async () => {
   const { p, pending } = fixture();
   const old = p.loadLeaderboard();
   p.data.items = [{ score: 2000 }]; p.data.me = { score: 2000 }; p.data.boardExpanded = true;
-  const current = p.selectBoardMetric(metricChange("likes"));
-  assert.equal(p.data.boardMetric, "likes"); assert.equal(p.data.me, null); assert.equal(p.data.rankItems.length, 0);
+  const current = p.selectBoardMetric(metricChange("invites"));
+  assert.equal(p.data.boardMetric, "invites"); assert.equal(p.data.me, null); assert.equal(p.data.rankItems.length, 0);
   assert.equal(p.data.boardExpanded, false);
-  assert.deepEqual(pending.map(value => [value.metric, value.period]), [["score", "week"], ["likes", "week"]]);
+  assert.deepEqual(pending.map(value => [value.metric, value.period]), [["score", "week"], ["invites", "week"]]);
   pending[0].resolve(response("week", 2000)); await old;
   assert.equal(p.data.boardLoading, true); assert.equal(p.data.items.length, 0);
-  pending[1].resolve(socialResponse("likes", "week", 12)); await current;
+  pending[1].resolve(socialResponse("invites", "week", 12)); await current;
   assert.equal(p.data.me.count, 12); assert.equal(p.data.items[0].score, undefined); assert.equal(p.data.boardLoading, false);
 });
 
-test("rapid metric and period changes keep only the latest social board and ignore old failures", async () => {
+test("rapid metric and period changes keep only the latest board and ignore old failures", async () => {
   const { p, pending } = fixture("all");
-  const first = p.selectBoardMetric(metricChange("likes"));
+  const first = p.selectBoardMetric(metricChange("invites"));
   const second = p.selectBoardPeriod(change("week"));
-  const latest = p.selectBoardMetric(metricChange("invites"));
-  pending[2].resolve(socialResponse("invites", "week", 3)); await latest;
-  pending[1].reject(new Error("old like week failed")); pending[0].resolve(socialResponse("likes", "all", 50));
+  const latest = p.selectBoardMetric(metricChange("score"));
+  pending[2].resolve(response("week", 3)); await latest;
+  pending[1].reject(new Error("old invitation week failed")); pending[0].resolve(socialResponse("invites", "all", 50));
   await Promise.all([first, second]);
-  assert.equal(p.data.boardMetric, "invites"); assert.equal(p.data.boardPeriod, "week");
-  assert.equal(p.data.me.count, 3); assert.equal(p.data.boardError, ""); assert.equal(p.data.boardLoading, false);
+  assert.equal(p.data.boardMetric, "score"); assert.equal(p.data.boardPeriod, "week");
+  assert.equal(p.data.me.score, 3); assert.equal(p.data.boardError, ""); assert.equal(p.data.boardLoading, false);
 });
 
 test("social metrics require an exact metric response while legacy score responses remain supported", async () => {
-  for (const result of [response("week", 2000), socialResponse("invites", "week", 7)]) {
-    const { p, pending } = fixture(); const request = p.selectBoardMetric(metricChange("likes"));
+  for (const result of [response("week", 2000), socialResponse("likes", "week", 7)]) {
+    const { p, pending } = fixture(); const request = p.selectBoardMetric(metricChange("invites"));
     pending[0].resolve(result); await request;
     assert.match(p.data.boardError, /响应无效/); assert.equal(p.data.me, null); assert.equal(p.data.items.length, 0);
   }
@@ -176,15 +176,19 @@ test("social metrics require an exact metric response while legacy score respons
   pending[0].resolve(response("week", 2000)); await request; assert.equal(p.data.me.score, 2000);
 });
 
-test("invalid and already selected metrics cannot trigger a request", () => {
+test("only score and invitations appear, and unsupported metrics cannot trigger a request", () => {
+  const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
+  assert.deepEqual(Array.from(template.matchAll(/data-metric="([^"]+)"[^>]*>([^<]+)<\/button>/g),
+    ([, metric, label]) => [metric, label]), [["score", "冲分"], ["invites", "邀请"]]);
   const { p, pending } = fixture();
-  p.selectBoardMetric(metricChange("score")); p.selectBoardMetric(metricChange("invalid"));
+  for (const metric of ["score", "likes", "campaign", "invalid"])
+    p.selectBoardMetric(metricChange(metric));
   assert.equal(pending.length, 0);
 });
 
-test("a hidden page ignores a pending social response", async () => {
-  const { p, pending } = fixture(); const request = p.selectBoardMetric(metricChange("likes"));
-  p.onHide(); pending[0].resolve(socialResponse("likes", "week", 99)); await request;
+test("a hidden page ignores a pending invitation response", async () => {
+  const { p, pending } = fixture(); const request = p.selectBoardMetric(metricChange("invites"));
+  p.onHide(); pending[0].resolve(socialResponse("invites", "week", 99)); await request;
   assert.equal(p.data.me, null); assert.equal(p.data.items.length, 0);
 });
 
@@ -215,15 +219,15 @@ test("the ranking summary displays the appropriate public score or social count 
   assert.equal(displayed(p, "best-score"), 0);
   assert.match(displayed(p, "best-detail"), /第 1 名/);
 
-  const likes = p.selectBoardMetric(metricChange("likes"));
-  pending[1].resolve(socialResponse("likes", "week", 8));
-  await likes;
-  assert.equal(displayed(p, "best-label"), "我的本周点赞");
+  const invites = p.selectBoardMetric(metricChange("invites"));
+  pending[1].resolve(socialResponse("invites", "week", 8));
+  await invites;
+  assert.equal(displayed(p, "best-label"), "我的本周邀请");
   assert.equal(displayed(p, "best-score"), 8);
   const all = p.selectBoardPeriod(change("all"));
-  pending[2].resolve(socialResponse("likes", "all", 19));
+  pending[2].resolve(socialResponse("invites", "all", 19));
   await all;
-  assert.equal(displayed(p, "best-label"), "我的累计点赞");
+  assert.equal(displayed(p, "best-label"), "我的累计邀请");
   assert.equal(displayed(p, "best-score"), 19);
 });
 
@@ -284,12 +288,12 @@ test("a cached ranking tab consumes only fresh handoffs and a metric-only link p
 
   p.setData({ boardExpanded: true });
   homeTab.stageAction("join");
-  homeTab.stageBoard("likes");
+  homeTab.stageBoard("invites");
   const cached = p.onShow();
-  assert.equal(pending[1].metric, "likes");
+  assert.equal(pending[1].metric, "invites");
   assert.equal(pending[1].period, "all");
   assert.equal(p.data.boardExpanded, false);
-  pending[1].resolve(socialResponse("likes", "all", 9));
+  pending[1].resolve(socialResponse("invites", "all", 9));
   await cached;
   assert.equal(homeTab.takeBoard(), null);
   assert.equal(homeTab.takeAction(), "join");

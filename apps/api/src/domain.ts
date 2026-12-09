@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { CampaignProgress, CampaignUpdate } from './campaign.ts';
+import type { CampaignProgress, CampaignState, CampaignUpdate } from './campaign.ts';
 
 export const GAME_ID = 'leqi-manufacturing';
 export const AVATAR_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
@@ -12,7 +12,7 @@ export class ApiError extends Error {
 export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number; avatarUrl?: string | null }
 export interface InviteStats { inviteCode: string; invitedCount: number }
 export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean; avatarUrl?: string | null }
-export type SocialMetric = 'likes' | 'invites';
+export interface PersonalStats { likeCount: number; campaignProgress: Pick<CampaignState, 'loop' | 'chapter' | 'offset'> | null }
 export interface SocialRank { rank: number; userId: string; nickname: string; count: number; avatarUrl?: string | null }
 export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string; deviceBindingId?: string }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
@@ -71,8 +71,9 @@ export interface Store {
   invites(userId: string): Promise<InviteStats>;
   shareCard(shareCode: string, viewerId: string | null): Promise<ShareCard | null>;
   likeShare(shareCode: string, userId: string): Promise<ShareCard>;
-  socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period?: Period): Promise<{ items: SocialRank[]; me: SocialRank | null }>;
+  inviteLeaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: SocialRank[]; me: SocialRank | null }>;
   user(id: string): Promise<User | null>;
+  personalStats(userId: string): Promise<PersonalStats>;
   updatePhone(id: string, phone: string): Promise<User>;
   updateNickname(id: string, nickname: string): Promise<User>;
   saveAvatar(userId: string, digest: string, objectKey: string, nickname?: string): Promise<{ user: User; previousObjectKey: string | null }>;

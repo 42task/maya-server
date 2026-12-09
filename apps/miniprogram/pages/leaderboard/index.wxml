@@ -1,8 +1,7 @@
 <view class="leaderboard">
   <view class="metric-tabs" aria-role="tablist" aria-label="排行榜类型">
-    <button class="metric-tab {{boardMetric === 'score' ? 'metric-tab-active' : ''}}" data-metric="score" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'score'}}">成绩榜</button>
-    <button class="metric-tab {{boardMetric === 'likes' ? 'metric-tab-active' : ''}}" data-metric="likes" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'likes'}}">点赞榜</button>
-    <button class="metric-tab {{boardMetric === 'invites' ? 'metric-tab-active' : ''}}" data-metric="invites" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'invites'}}">邀请榜</button>
+    <button class="metric-tab {{boardMetric === 'score' ? 'metric-tab-active' : ''}}" data-metric="score" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'score'}}">冲分</button>
+    <button class="metric-tab {{boardMetric === 'invites' ? 'metric-tab-active' : ''}}" data-metric="invites" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'invites'}}">邀请</button>
   </view>
   <view class="board-heading">
     <view class="board-tabs" aria-role="tablist" aria-label="榜单周期">
@@ -12,20 +11,20 @@
     <navigator wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound && boardMetric === 'score'}}" class="text-button board-personal" url="/pages/personal/index?period={{boardPeriod}}">我的战绩</navigator>
     <button wx:if="{{boardError}}" class="text-button board-refresh" disabled="{{boardLoading}}" bindtap="loadLeaderboard">重试</button>
   </view>
-  <view wx:if="{{boardPeriod === 'week' || boardMetric !== 'score'}}" class="muted week-note">{{boardMetric === 'score' ? '北京时间周一至周日，每人取本周最高分。' : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '本周新增好友点赞，同一好友只计一次。' : '按累计好友点赞人数排行，同一好友只计一次。') : (boardPeriod === 'week' ? '按本周首次成功绑定的受邀新玩家人数排行。' : '新玩家验证手机号并首次绑定眼镜后计入邀请榜。'))}}<text wx:if="{{boardPeriod === 'week' && boardMetric !== 'score'}}">北京时间周一 00:00 更新统计周期。</text></view>
+  <view wx:if="{{boardPeriod === 'week' || boardMetric === 'invites'}}" class="muted week-note">{{boardMetric === 'score' ? '北京时间周一至周日，每人取本周最高分。' : (boardPeriod === 'week' ? '按本周首次成功绑定的受邀新玩家人数排行。北京时间周一 00:00 更新统计周期。' : '新玩家验证手机号并首次绑定眼镜后计入邀请榜。')}}</view>
 
   <view wx:if="{{!singlePage}}" class="board-summary">
     <view class="best-summary">
-      <view class="best-label">{{boardMetric === 'score' ? (boardPeriod === 'week' ? '我的本周榜最高分' : '我的总榜最高分') : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '我的本周点赞' : '我的累计点赞') : (boardPeriod === 'week' ? '我的本周邀请' : '我的累计邀请'))}}</view>
+      <view class="best-label">{{boardMetric === 'score' ? (boardPeriod === 'week' ? '我的本周榜最高分' : '我的总榜最高分') : (boardPeriod === 'week' ? '我的本周邀请' : '我的累计邀请')}}</view>
       <view class="best-score">{{boardLoading ? '…' : (me ? (boardMetric === 'score' ? me.score : me.count) : '—')}}<text wx:if="{{me && !boardLoading}}" class="best-unit"> {{boardMetric === 'score' ? '分' : '人'}}</text></view>
-      <view class="best-detail">{{boardLoading ? '正在查询' : (boardError ? '稍后刷新排行榜' : (me ? (boardMetric === 'score' ? '公开榜第 ' + me.rank + ' 名' : '第 ' + me.rank + ' 名') : (selfUserId ? (boardMetric === 'score' ? '暂无公开榜名次' : (boardMetric === 'likes' ? '暂无好友点赞排名' : '暂无有效邀请排名')) : '登录后查看我的排名')))}}</view>
+      <view class="best-detail">{{boardLoading ? '正在查询' : (boardError ? '稍后刷新排行榜' : (me ? (boardMetric === 'score' ? '公开榜第 ' + me.rank + ' 名' : '第 ' + me.rank + ' 名') : (selfUserId ? (boardMetric === 'score' ? '暂无公开榜名次' : '暂无有效邀请排名') : '登录后查看我的排名')))}}</view>
     </view>
     <image class="maya-programmer" src="/assets/maya-programmer.png" mode="aspectFit" aria-hidden="{{true}}" />
   </view>
 
   <view wx:if="{{boardError}}" class="board-status" role="alert">{{boardError}}</view>
   <view wx:if="{{boardLoading && !items.length}}" class="board-status" role="status">正在加载{{boardPeriod === 'week' ? '本周榜' : '总榜'}}…</view>
-  <view wx:if="{{!boardLoading && !items.length && !boardError}}" class="board-status">{{boardMetric === 'score' ? '暂无成绩' : (boardMetric === 'likes' ? '暂无点赞' : '暂无邀请')}}</view>
+  <view wx:if="{{!boardLoading && !items.length && !boardError}}" class="board-status">{{boardMetric === 'score' ? '暂无成绩' : '暂无邀请'}}</view>
   <view class="rank-list">
     <view wx:for="{{rankItems}}" wx:key="userId" class="rank-row {{selfUserId && item.userId === selfUserId ? 'self-row' : ''}}">
       <text class="rank-number">{{item.rank < 10 ? '0' + item.rank : item.rank}}</text>

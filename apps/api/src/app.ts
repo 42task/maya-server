@@ -240,10 +240,15 @@ export function createApp(o: AppOptions) {
   });
   route('get', '/me', async req => {
     const { user, session } = await account(req);
-    const [rokidBound, deviceBound] = session.kind === 'mini'
-      ? await Promise.all([o.store.hasRokidBinding(user.id), o.store.hasDeviceBinding(user.id)])
-      : [!!session.rokidBindingId, !!session.deviceBindingId];
-    return { user: presentUser(user), rokidBound, deviceBound, bound: rokidBound || deviceBound };
+    const profile = presentUser(user);
+    if (session.kind === 'mini') {
+      const [rokidBound, deviceBound, stats] = await Promise.all([
+        o.store.hasRokidBinding(user.id), o.store.hasDeviceBinding(user.id), o.store.personalStats(user.id),
+      ]);
+      return { user: profile, rokidBound, deviceBound, bound: rokidBound || deviceBound, ...stats };
+    }
+    const rokidBound = !!session.rokidBindingId, deviceBound = !!session.deviceBindingId;
+    return { user: profile, rokidBound, deviceBound, bound: rokidBound || deviceBound };
   });
   route('patch', '/me', async req => {
     const { user } = await account(req, ['mini']);
@@ -413,10 +418,12 @@ export function createApp(o: AppOptions) {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const period = periodParam(req.query.period);
     const metric = req.query.metric ?? 'score';
-    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜、点赞榜或邀请榜');
+    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜或邀请榜');
     const userId = req.headers.authorization ? (await account(req)).user.id : null;
     const limit = limitParam(req.query.limit, 50, 100);
-    const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period) : await o.store.socialLeaderboard(userId, limit, metric, period);
+    // Older mini builds still request this option. Share likes remain available on player cards.
+    if (metric === 'likes') return { metric, period, items: [], me: null };
+    const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period) : await o.store.inviteLeaderboard(userId, limit, period);
     return { ...board, items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
   });
   route('post', '/admin/login', async (req, res) => {

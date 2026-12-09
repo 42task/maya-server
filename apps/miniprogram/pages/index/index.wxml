@@ -1,3 +1,16 @@
+<template name="player-stats">
+  <view class="profile-stats">
+    <view class="profile-stat">
+      <text class="profile-stat-label">战役进度</text>
+      <text class="profile-stat-value">{{stats ? stats.campaignLabel : '—'}}</text>
+    </view>
+    <view class="profile-stat">
+      <text class="profile-stat-label">获赞数</text>
+      <text class="profile-stat-value">{{stats && stats.likeCount !== null ? stats.likeCount : '—'}}</text>
+    </view>
+  </view>
+</template>
+
 <view class="page">
   <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="home-toolbar">
     <button class="home-share" open-type="share" hover-class="home-share-pressed" aria-label="{{receivedShareCode ? '转发朋友卡片' : '分享给好友'}}">
@@ -23,6 +36,7 @@
       </view>
       <image class="maya-programmer" src="/assets/maya-programmer.png" mode="aspectFit" aria-hidden="{{true}}" />
     </view>
+    <template is="player-stats" data="{{stats: profileStats}}" />
     <view class="card-actions">
       <button wx:if="{{!bindingPanelOpen}}" class="text-button account-link" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">编辑资料</button>
       <button wx:else class="text-button account-link" bindtap="closeProfile" aria-expanded="{{true}}">收起资料</button>
@@ -40,7 +54,7 @@
 
   <view wx:if="{{singlePage}}" class="notice preview-note">当前为朋友圈预览。点击微信底部“前往小程序”{{receivedShareCode ? '后，可以为朋友点赞或加入。' : '后查看排行榜。'}}</view>
   <view wx:if="{{singlePage && rankPreview}}" class="received-share">
-    <view class="player-name" aria-role="heading">{{boardPeriod === 'week' ? '本周' : '总榜'}} · {{boardMetric === 'score' ? '成绩榜' : (boardMetric === 'likes' ? '点赞榜' : '邀请榜')}}</view>
+    <view class="player-name" aria-role="heading">{{boardPeriod === 'week' ? '本周' : '总榜'}} · {{boardMetric === 'score' ? '冲分榜' : '邀请榜'}}</view>
     <view wx:if="{{rankPreview.loading}}" class="small muted" aria-role="status">正在加载榜单预览…</view>
     <view wx:elif="{{rankPreview.error}}" class="small muted" aria-role="status">{{rankPreview.error}}</view>
     <view wx:elif="{{!rankPreview.items.length}}" class="small muted">暂无上榜玩家</view>
@@ -140,6 +154,7 @@
       </view>
       <button class="text-button" disabled="{{busy}}" bindtap="logout">退出登录</button>
     </view>
+    <template wx:if="{{!glassesBound}}" is="player-stats" data="{{stats: profileStats}}" />
     <view class="profile-editor">
       <view class="nickname-row">
         <block wx:for="{{nicknameInputKeys}}" wx:for-item="profileInput" wx:key="key">

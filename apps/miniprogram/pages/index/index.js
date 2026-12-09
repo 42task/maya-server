@@ -9,6 +9,16 @@ const bindingPollGraceMs = 6000;
 const lastBindingComicPage = 2;
 const defaultHomeTitle = "码鸭制造";
 
+function profileStats(result) {
+  const progress = result.campaignProgress;
+  const validProgress = progress && Number.isSafeInteger(progress.loop) && progress.loop >= 1 &&
+    Number.isSafeInteger(progress.chapter) && progress.chapter >= 0 && progress.chapter <= 8 &&
+    Number.isSafeInteger(progress.offset) && progress.offset >= 0 && progress.offset <= 24;
+  let campaignLabel = progress === null ? "暂无云存档" : "—";
+  if (validProgress) campaignLabel = `第 ${progress.loop} 周目 · 大关 ${progress.chapter + 1} · 推进 ${progress.offset} 小关`;
+  return { campaignLabel, likeCount: Number.isSafeInteger(result.likeCount) && result.likeCount >= 0 ? result.likeCount : null };
+}
+
 Page({
   data: {
     user: null,
@@ -21,6 +31,7 @@ Page({
     profileError: "",
     profileNotice: "",
     profileCanRetry: false,
+    profileStats: null,
     busy: false,
     error: "",
     notice: "",
@@ -82,7 +93,7 @@ Page({
     const singlePage = typeof invites.isPreview === "function" && invites.isPreview();
     const ref = options && options.ref;
     const receivedShareCode = typeof ref === "string" && /^[a-f0-9]{32}$/i.test(ref) ? ref.toLowerCase() : "";
-    const metric = ["score", "likes", "invites"].includes(options?.metric) ? options.metric : null;
+    const metric = homeTab.isBoardMetric(options?.metric) ? options.metric : null;
     const period = options?.period === "week" || options?.period === "all" ? options.period : null;
     const boardMetric = metric || "score";
     const boardPeriod = period || "week";
@@ -107,7 +118,7 @@ Page({
         this._revision++;
         this.clearBinding(false);
         this.clearProfile();
-        this.setData({ user: null, nickname: "", nicknameDirty: false, glassesBound: false, bindingMode: null,
+        this.setData({ user: null, nickname: "", nicknameDirty: false, profileStats: null, glassesBound: false, bindingMode: null,
           inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "", bindingPanelOpen: false,
           bindingComicVisible: false, bindingComicPage: 0, bindingStatusKnown: false });
       } else {
@@ -148,7 +159,7 @@ Page({
     this.clearPersonalBest();
     this.clearBinding(false);
     this.clearProfile();
-    if (!this._destroyed) this.setData({ bindingComicVisible: false, bindingStatusKnown: false });
+    if (!this._destroyed) this.setData({ bindingComicVisible: false, bindingStatusKnown: false, profileStats: null });
   },
   syncIdentity() {
     const user = this.data.singlePage ? null : session.load()?.user || null;
@@ -161,7 +172,7 @@ Page({
       this.clearPersonalBest();
       this.clearBinding(false);
       this.clearProfile();
-      this.setData({ glassesBound: false, bindingMode: null, bindingStatusKnown: false, bindingPanelOpen: false,
+      this.setData({ glassesBound: false, bindingMode: null, bindingStatusKnown: false, bindingPanelOpen: false, profileStats: null,
         bindingComicVisible: false, bindingComicPage: continueComic ? this.data.bindingComicPage : 0,
         nicknameDirty: false, nickname: user ? user.nickname || "" : "",
         inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
@@ -202,6 +213,7 @@ Page({
     const userId = session.load()?.user.id;
     if (!userId) return;
     const revision = bindingWatch ? this._identityRevision : ++this._identityRevision;
+    if (this._active && !bindingWatch) this.setData({ profileStats: null });
     const result = await api.me();
     if (revision !== this._identityRevision || session.load()?.user.id !== userId || result.user?.id !== userId ||
         (bindingWatch && this._bindingWatch !== bindingWatch)) return;
@@ -217,6 +229,7 @@ Page({
         this.setData({ notice: "眼镜绑定成功" });
       }
       this.setBindingStatus(glassesBound, bindingMode);
+      if (!bindingWatch) this.setData({ profileStats: profileStats(result) });
     }
   },
   async onPullDownRefresh() {

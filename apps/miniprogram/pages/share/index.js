@@ -179,7 +179,7 @@ Page({
   onViewBoard(event) {
     if (!this.allowAction()) return;
     const metric = event.currentTarget.dataset.metric;
-    if (!["likes", "invites"].includes(metric)) return;
+    if (metric !== "invites") return;
     this.switchTab(homeTab.BOARD_PATH, homeTab.stageBoard(metric), "暂时无法打开排行榜，请重试");
   },
   switchTab(url, cancelHandoff, message) {

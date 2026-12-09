@@ -142,7 +142,7 @@ test("an obsolete invite response after logout cannot restore another session's 
   assert.equal(p.data.inviteLoading, false);
 });
 
-test("forwarding a received player's card preserves that owner and carries the selected social metric", () => {
+test("forwarding a received player's legacy likes link preserves the owner and drops the old rank metric", () => {
   const invites = moduleFixture();
   const p = page({
     "../../utils/api": {}, "../../utils/session": { load: () => ({ user: { id: "u1" } }) },
@@ -153,6 +153,6 @@ test("forwarding a received player's card preserves that owner and carries the s
   p.syncIdentity();
   p.setBindingStatus(true, "device");
   p.data.inviteCode = "a".repeat(32);
-  assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "b".repeat(32) + "&metric=likes&period=week");
-  assert.equal(p.onShareTimeline().query, "ref=" + "b".repeat(32) + "&metric=likes&period=week");
+  assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "b".repeat(32) + "&period=week");
+  assert.equal(p.onShareTimeline().query, "ref=" + "b".repeat(32) + "&period=week");
 });

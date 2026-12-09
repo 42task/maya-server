@@ -45,6 +45,21 @@
 
 .card-identity,
 .card-score,
+.profile-stats { margin-top: 8px; }
+
+.profile-stat {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 4px 0;
+  color: var(--home-muted);
+  font-size: 13px;
+  line-height: 19px;
+}
+
+.profile-stat-label { flex-shrink: 0; }
+.profile-stat-value { color: var(--home-ink); font-weight: 600; text-align: right; overflow-wrap: anywhere; }
+
 .card-actions {
   display: flex;
   align-items: center;

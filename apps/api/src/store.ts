@@ -1,6 +1,6 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
+import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type PersonalStats, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
 
 type Row = RowDataPacket & Record<string, any>;
@@ -102,6 +102,19 @@ export class MysqlStore implements Store {
     return (await this.shareCard(shareCode, userId))!;
   }
   async user(id: string) { const rows = await this.rows('SELECT * FROM game_user WHERE id=?', [id]); return rows[0] ? userRow(rows[0]) : null; }
+  async personalStats(userId: string): Promise<PersonalStats> {
+    const row = (await this.rows(`SELECT
+      (SELECT COUNT(*) FROM game_share_like l WHERE l.owner_id=u.id) AS like_count,
+      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.loop')) AS campaign_loop,
+      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.chapter')) AS campaign_chapter,
+      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.offset')) AS campaign_offset
+      FROM game_user u LEFT JOIN game_campaign_progress p ON p.user_id=u.id AND p.game_id=?
+      WHERE u.id=?`, [GAME_ID, userId]))[0];
+    const campaignProgress = row?.campaign_loop != null && row.campaign_chapter != null && row.campaign_offset != null
+      ? { loop: Number(row.campaign_loop), chapter: Number(row.campaign_chapter), offset: Number(row.campaign_offset) }
+      : null;
+    return { likeCount: Number(row?.like_count ?? 0), campaignProgress };
+  }
   async updatePhone(id: string, phone: string) { await this.pool.execute('UPDATE game_user SET phone=?,phone_verified_at=UTC_TIMESTAMP(3) WHERE id=?', [phone, id]); return (await this.user(id))!; }
   async updateNickname(id: string, nickname: string) { await this.pool.execute('UPDATE game_user SET nickname=? WHERE id=?', [nickname, id]); return (await this.user(id))!; }
   async saveAvatar(userId: string, digest: string, objectKey: string, nickname?: string): Promise<{ user: User; previousObjectKey: string | null }> {
@@ -362,14 +375,11 @@ export class MysqlStore implements Store {
     const own = (await this.rows(ranked + 'SELECT r.*,u.nickname,u.avatar_hash FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId], db))[0];
     return own ? { ...rankRow(own), ...(period === 'week' ? { beatenUsers: Number(own.beaten_users) } : {}) } : null;
   }
-  async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: Period = 'all') {
+  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all') {
     const window = weekWindow();
     const params: any[] = period === 'week' ? [sqlDate(window.start), sqlDate(window.end)] : [];
-    const owner = metric === 'likes' ? 'owner_id' : 'inviter_id';
-    const table = metric === 'likes' ? 'game_share_like' : 'game_referral';
-    const timestamp = metric === 'likes' ? 'created_at' : 'qualified_at';
-    const source = `SELECT ${owner} AS user_id,COUNT(*) AS count FROM ${table} WHERE ${timestamp} IS NOT NULL` +
-      (period === 'week' ? ` AND ${timestamp}>=? AND ${timestamp}<?` : '') + ` GROUP BY ${owner}`;
+    const source = 'SELECT inviter_id AS user_id,COUNT(*) AS count FROM game_referral WHERE qualified_at IS NOT NULL' +
+      (period === 'week' ? ' AND qualified_at>=? AND qualified_at<?' : '') + ' GROUP BY inviter_id';
     // The same permanent staff exclusion applies to all public competition.
     // Zero-count users have no entry; ties share a competition rank.
     const ranked = 'WITH counts AS (' + source + '), eligible AS (' +

@@ -4,7 +4,6 @@ const invites = require("../../utils/invites");
 const profile = require("../../utils/profile");
 const homeTab = require("../../utils/home-tab");
 
-const metrics = ["score", "likes", "invites"];
 const periods = ["week", "all"];
 const signedInRead = { auth: "optional", recoverSession: false };
 const anonymousRead = { auth: "none" };
@@ -87,7 +86,7 @@ Page({
   },
 
   setBoardFilters(selection) {
-    const boardMetric = metrics.includes(selection?.metric) ? selection.metric : this.data.boardMetric;
+    const boardMetric = homeTab.isBoardMetric(selection?.metric) ? selection.metric : this.data.boardMetric;
     const boardPeriod = periods.includes(selection?.period) ? selection.period : this.data.boardPeriod;
     if (boardMetric === this.data.boardMetric && boardPeriod === this.data.boardPeriod) return false;
     this.setData({ boardMetric, boardPeriod, items: [], rankItems: [], boardExpanded: false, me: null, boardError: "" });

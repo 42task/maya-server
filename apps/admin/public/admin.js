@@ -11,7 +11,7 @@ const pageInfo = {
   overview: ['运营总览', '查看玩家、身份绑定与成绩提交情况。'],
   users: ['玩家', '展示最近 100 位玩家；手机号仅显示脱敏结果。'],
   runs: ['成绩', '展示最近 100 条已提交成绩；作废会重新计算玩家最佳成绩。'],
-  leaderboard: ['排行榜', '按玩家最佳成绩排序，分数相同的玩家共享名次。'],
+  leaderboard: ['排行榜', '查看冲分和有效邀请排名。'],
   feedbackBoard: ['设计师留言板', '查看已上墙的留言与回复，提交新的设计建议。'],
   designFeedback: ['留言审核', '查看设计留言板的留言与回复，处理待复核或审核失败的内容。'],
   announcements: ['通告', '管理小程序首页的官方通告。'],
@@ -47,13 +47,10 @@ let leaderboardPeriod = 'all';
 let leaderboardMetric = 'score';
 let feedbackQuery = '';
 const leaderboardMetrics = {
-  score: { label: '成绩榜', column: '最佳成绩', empty: '排行榜暂无成绩。',
+  score: { label: '冲分', column: '最佳成绩', empty: '暂无冲分成绩。',
     all: '按玩家历史最佳成绩排序，分数相同的玩家共享名次。',
     week: '北京时间周一 00:00 至下周一，每位玩家取本周最高分，并列共享名次。' },
-  likes: { label: '点赞榜', column: '点赞人数', empty: '还没有好友点赞。',
-    all: '按累计好友点赞人数排序，每位已登录好友对同一玩家只计一次，不能给自己点赞。',
-    week: '北京时间周一 00:00 至下周一，统计本周新增好友点赞人数；同一好友对同一玩家只计一次，不能给自己点赞。' },
-  invites: { label: '邀请榜', column: '有效邀请人数', empty: '还没有有效邀请。',
+  invites: { label: '邀请', column: '有效邀请人数', empty: '还没有有效邀请。',
     all: '按累计有效邀请人数排序，受邀新玩家需验证手机号并首次成功绑定眼镜。',
     week: '北京时间周一 00:00 至下周一，统计本周首次完成手机号验证和眼镜绑定的受邀新玩家人数。' },
 };

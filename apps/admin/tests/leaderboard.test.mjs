@@ -63,48 +63,50 @@ test('switching all/week keeps the latest period when responses resolve out of o
   assert.equal(cells[4].textContent, '7'); assert.equal(cells[2].textContent, '138****1234');
 });
 
-test('separate likes and invites boards keep their count fields and latest selection across request races', async () => {
+test('only sprint and invitation boards are selectable and keep their period and fields during request races', async () => {
   const { body, app, requests, context, click } = await fixture();
   vm.runInContext("loadPage('leaderboard')", context);
-  const scoreRequest = requests[2]; assert.match(scoreRequest.url, /metric=score&period=all&limit=100$/);
-  click('点赞榜');
-  const likesAllRequest = requests[3]; assert.match(likesAllRequest.url, /metric=likes&period=all&limit=100$/);
+  const options = body.all().find(element => element.className === 'metric-tabs').children;
+  assert.deepEqual(options.map(option => option.textContent), ['冲分', '邀请']);
+  assert.equal(options[0].attributes['aria-pressed'], 'true');
+  const allScoreRequest = requests[2]; assert.match(allScoreRequest.url, /metric=score&period=all&limit=100$/);
   click('本周榜');
-  const likesWeekRequest = requests[4]; assert.match(likesWeekRequest.url, /metric=likes&period=week&limit=100$/);
-  click('邀请榜');
-  const invitesRequest = requests[5]; assert.match(invitesRequest.url, /metric=invites&period=week&limit=100$/);
+  const weekScoreRequest = requests[3]; assert.match(weekScoreRequest.url, /metric=score&period=week&limit=100$/);
+  click('邀请');
+  const invitesRequest = requests[4]; assert.match(invitesRequest.url, /metric=invites&period=week&limit=100$/);
   invitesRequest.respond({ metric: 'invites', period: 'week', items: [{ rank: 1, userId: '4', nickname: '邀请玩家', count: 7 }], me: null }); await setImmediate();
   assert.match(app.textContent, /邀请玩家/); assert.match(app.textContent, /有效邀请人数/); assert.match(app.textContent, /本周首次完成手机号验证和眼镜绑定/);
   assert.match(app.textContent, /管理员和 root 不参与排名/);
   const inviteCells = body.all().find(element => element.tag === 'tbody').children[0].children;
   assert.equal(inviteCells[3].textContent, '7');
-  assert.equal(body.all().find(element => element.tag === 'button' && element.textContent === '邀请榜').attributes['aria-pressed'], 'true');
+  assert.equal(body.all().find(element => element.tag === 'button' && element.textContent === '邀请').attributes['aria-pressed'], 'true');
   assert.equal(body.all().find(element => element.tag === 'button' && element.textContent === '本周榜').attributes['aria-pressed'], 'true');
-  for (const [request, metric, period, nickname] of [[scoreRequest, 'score', 'all', '旧成绩玩家'], [likesAllRequest, 'likes', 'all', '旧累计点赞玩家'], [likesWeekRequest, 'likes', 'week', '旧本周点赞玩家']]) {
-    request.respond({ metric, period, items: [{ rank: 1, userId: '2', nickname, count: 99, score: 2880 }], me: null }); await setImmediate();
+  for (const [request, period, nickname] of [[allScoreRequest, 'all', '旧总榜玩家'], [weekScoreRequest, 'week', '旧周榜玩家']]) {
+    request.respond({ metric: 'score', period, items: [{ rank: 1, userId: '2', nickname, score: 2880 }], me: null }); await setImmediate();
     assert.match(app.textContent, /邀请玩家/); assert.doesNotMatch(app.textContent, /旧.*玩家/);
   }
-  click('刷新'); assert.match(requests[6].url, /metric=invites&period=week&limit=100$/);
-  requests[6].respond({ metric: 'invites', period: 'week', items: [], me: null }); await setImmediate();
+  click('刷新'); assert.match(requests[5].url, /metric=invites&period=week&limit=100$/);
+  requests[5].respond({ metric: 'invites', period: 'week', items: [], me: null }); await setImmediate();
   assert.match(app.textContent, /还没有有效邀请/);
-  click('点赞榜'); assert.match(requests[7].url, /metric=likes&period=week&limit=100$/);
-  requests[7].respond({ metric: 'likes', period: 'week', items: [{ rank: 1, userId: '3', nickname: '点赞玩家', count: 12 }], me: null }); await setImmediate();
-  assert.match(app.textContent, /点赞人数/); assert.match(app.textContent, /同一好友对同一玩家只计一次，不能给自己点赞/);
+  click('总榜'); assert.match(requests[6].url, /metric=invites&period=all&limit=100$/);
+  requests[6].respond({ metric: 'invites', period: 'all', items: [{ rank: 1, userId: '3', nickname: '累计邀请玩家', count: 12 }], me: null }); await setImmediate();
+  assert.match(app.textContent, /累计有效邀请人数/);
   assert.equal(body.all().find(element => element.tag === 'tbody').children[0].children[3].textContent, '12');
-  click('总榜'); assert.match(requests[8].url, /metric=likes&period=all&limit=100$/);
-  requests[8].respond({ metric: 'likes', period: 'all', items: [], me: null }); await setImmediate();
-  assert.match(app.textContent, /还没有好友点赞/); assert.match(app.textContent, /累计好友点赞人数/);
+  click('冲分'); assert.match(requests[7].url, /metric=score&period=all&limit=100$/);
+  requests[7].respond({ metric: 'score', period: 'all', items: [{ rank: 1, userId: '3', nickname: '冲分玩家', score: 271 }], me: null }); await setImmediate();
+  assert.match(app.textContent, /冲分玩家/);
+  assert.equal(body.all().find(element => element.tag === 'tbody').children[0].children[3].textContent, '271');
 });
 
 test('a mismatched leaderboard response cannot display counts under the wrong type or period', async () => {
   const { app, requests, context, click } = await fixture();
   vm.runInContext("loadPage('leaderboard')", context);
   requests[2].respond({ metric: 'score', period: 'all', items: [], me: null }); await setImmediate();
-  click('点赞榜');
-  requests[3].respond({ metric: 'invites', period: 'all', items: [{ rank: 1, userId: '3', nickname: '错误数据', count: 12 }], me: null }); await setImmediate();
+  click('邀请');
+  requests[3].respond({ metric: 'score', period: 'all', items: [{ rank: 1, userId: '3', nickname: '错误数据', score: 12 }], me: null }); await setImmediate();
   assert.match(app.textContent, /排行榜类型或周期不匹配/); assert.doesNotMatch(app.textContent, /错误数据/);
   click('刷新');
-  requests[4].respond({ metric: 'likes', period: 'week', items: [{ rank: 1, userId: '3', nickname: '错误周期', count: 12 }], me: null }); await setImmediate();
+  requests[4].respond({ metric: 'invites', period: 'week', items: [{ rank: 1, userId: '3', nickname: '错误周期', count: 12 }], me: null }); await setImmediate();
   assert.match(app.textContent, /排行榜类型或周期不匹配/); assert.doesNotMatch(app.textContent, /错误周期/);
 });
 

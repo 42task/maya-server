@@ -16,7 +16,7 @@ function fixture(options = {}) {
   const personalCalls = [], boardCalls = [];
   const p = page({
     "../../utils/api": {
-      me: async () => ({ user: signedIn.user, deviceBound: true }),
+      me: () => options.me ? options.me(signedIn) : Promise.resolve({ user: signedIn.user, deviceBound: true }),
       invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
       shareCard: async code => ({ shareCode: code, userId: "friend", likeCount: 0, invitedCount: 0 }),
       personalBest(period) {
@@ -93,6 +93,55 @@ test("a ref-bearing link with all-time social context still shows the private we
   assert.equal(displayed["best-label"], "本周最高单局成绩");
   assert.equal(displayed["best-score"], 42);
   assert.equal(displayed["best-detail"], "");
+});
+
+test("the account card shows cloud campaign progress and a valid zero of received likes", async () => {
+  let campaignProgress = { loop: 2, chapter: 3, offset: 0 };
+  let failure = false;
+  const f = fixture({ me: async signedIn => {
+    if (failure) throw new Error("账号信息暂时不可用");
+    return { user: signedIn.user, deviceBound: true, campaignProgress, likeCount: 0 };
+  } });
+
+  const statTemplate = template.match(/<template name="player-stats">([\s\S]+?)<\/template>/)[1];
+  const labels = Array.from(statTemplate.matchAll(/class="profile-stat-value">{{([^}]+)}}/g), ([, expression]) => expression);
+  const reported = () => labels.map(expression => vm.runInNewContext(expression, { stats: f.p.data.profileStats }));
+  await f.p.onShow();
+  assert.deepEqual(reported(), ["第 2 周目 · 大关 4 · 推进 0 小关", 0]);
+  assert.match(template, /<template is="player-stats" data="{{stats: profileStats}}" \/>/);
+  assert.match(template, /<template wx:if="{{!glassesBound}}" is="player-stats"/);
+
+  campaignProgress = null;
+  await f.p.refresh();
+  assert.deepEqual(reported(), ["暂无云存档", 0]);
+  failure = true;
+  await f.p.refresh();
+  assert.deepEqual(reported(), ["—", "—"]);
+  assert.match(f.p.data.error, /暂时不可用/);
+});
+
+test("a stale account result cannot repopulate personal progress or received likes", async () => {
+  const pending = [];
+  const f = fixture({ me: signedIn => {
+    const request = deferred();
+    pending.push({ ...request, user: signedIn.user });
+    return request.promise;
+  } });
+  const old = f.p.refreshIdentity();
+  f.setIdentity(identity("second"));
+  f.p.syncIdentity();
+  const current = f.p.refreshIdentity();
+  pending[1].resolve({ user: pending[1].user, campaignProgress: null, likeCount: 4 });
+  await current;
+  pending[0].resolve({ user: pending[0].user, campaignProgress: { loop: 3, chapter: 2, offset: 8 }, likeCount: 11 });
+  await old;
+  assert.deepEqual({ ...f.p.data.profileStats }, { campaignLabel: "暂无云存档", likeCount: 4 });
+
+  const hiding = f.p.refreshIdentity();
+  f.p.onHide();
+  pending[2].resolve({ user: pending[2].user, campaignProgress: null, likeCount: 99 });
+  await hiding;
+  assert.equal(f.p.data.profileStats, null);
 });
 
 test("a valid zero score is displayed, while an empty private history is explicitly unsettled", async t => {

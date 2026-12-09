@@ -24,7 +24,6 @@
   <button wx:if="{{canRetry}}" class="action secondary" disabled="{{loading}}" bindtap="loadCard">重新加载卡片</button>
   <view wx:if="{{notice}}" class="notice">{{notice}}</view>
   <view class="board-links">
-    <button class="board-link" data-metric="likes" bindtap="onViewBoard">查看点赞榜</button>
     <button class="board-link" data-metric="invites" bindtap="onViewBoard">查看邀请榜</button>
   </view>
   <view class="rules">每位已登录好友对同一玩家只计一次点赞。邀请新玩家验证手机号并首次成功绑定眼镜后计入邀请榜。分享和浏览本身不增加人数。</view>

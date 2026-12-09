@@ -61,7 +61,12 @@ test('share cards are public metadata, friend likes require mini login and retri
   assert.equal((await f.req(path, friend.accessToken)).data.likedByMe, true);
   assert.equal((await f.req(path)).data.likedByMe, false);
   assert.equal((await f.req(path)).data.invitedCount, 0);
-  assert.equal((await f.req('/leaderboard?metric=likes', owner.accessToken)).data.me.count, 1);
+  assert.equal((await f.req('/me', owner.accessToken)).data.likeCount, 1);
+  for (const period of ['all', 'week']) {
+    const legacy = { metric: 'likes', period, items: [], me: null };
+    assert.deepEqual((await f.req('/leaderboard?metric=likes&period=' + period, owner.accessToken)).data, legacy);
+    assert.deepEqual((await f.req('/leaderboard?metric=likes&period=' + period)).data, legacy);
+  }
   const invalid = await f.req('/shares/invalid/likes', friend.accessToken, {}); assert.equal(invalid.status, 404);
   const expired = secret(); assert.equal((await f.req(path, expired)).status, 401);
   const foreign = await f.store.login('another-app', 'foreign');
@@ -87,24 +92,24 @@ test('share referral becomes an invite rank only after verified first binding an
   // Repeated successful authorization and binding preserves one qualification.
   await f.req('/auth/phone', friend.accessToken, { code: 'wx-phone-authorized' });
   assert.equal((await f.req('/leaderboard?metric=invites&period=week')).data.items[0].count, 1);
-  assert.equal((await f.req('/leaderboard?metric=likes')).data.items[0].count, 1);
+  assert.equal((await f.req('/me', owner.accessToken)).data.likeCount, 1);
   assert.equal((await f.req('/leaderboard')).data.items.length, 0);
   assert.equal((await f.req('/shares/me', eye.accessToken)).status, 401);
 });
 
-test('social rank ties, out-of-limit me, zero activity and persistent administrator exclusion apply to both metrics', async t => {
+test('invitation ranks handle ties, out-of-limit me, zero activity and persistent administrator exclusion', async t => {
   const f = await fixture(t);
   const players = await Promise.all(['root', 'first', 'tie', 'third', 'inactive'].map(name => f.login(name)));
   for (const [index, player] of players.entries()) {
     const ownerId = player.user.id;
     for (let j = 0; j < [4, 2, 2, 1, 0][index]; j++) {
       const likerId = 'liker-' + index + '-' + j;
-      f.store.shareLikes.set(ownerId + ':' + likerId, { ownerId, likerId, createdAt: new Date().toISOString() });
       f.store.referrals.set(likerId, { inviterId: ownerId, qualifiedAt: new Date().toISOString() });
     }
   }
   f.store.adminAuthorities.set('wx-test-app', { appId: 'wx-test-app', userId: players[0].user.id, active: false, createdAt: new Date().toISOString() });
-  for (const metric of ['likes', 'invites']) for (const period of ['all', 'week']) {
+  const metric = 'invites';
+  for (const period of ['all', 'week']) {
     const board = await f.req('/leaderboard?metric=' + metric + '&period=' + period + '&limit=1', players[3].accessToken);
     assert.equal(board.status, 200); assert.equal(board.data.metric, metric); assert.equal(board.data.period, period);
     assert.deepEqual(board.data.items.map((row: any) => [row.userId, row.rank, row.count]), [[players[1].user.id, 1, 2]]);
@@ -114,12 +119,12 @@ test('social rank ties, out-of-limit me, zero activity and persistent administra
     const all = await f.req('/leaderboard?metric=' + metric);
     assert.deepEqual(all.data.items.map((row: any) => row.rank), [1, 1, 3]); assert.equal(all.data.me, null);
   }
-  for (const query of ['metric=other', 'metric=likes&metric=invites', 'metric=likes&period=month', 'metric=invites&limit=0', 'metric=likes&gameId=other']) {
+  for (const query of ['metric=campaign', 'metric=other', 'metric=likes&metric=invites', 'metric=likes&period=month', 'metric=likes&limit=0', 'metric=invites&limit=0', 'metric=likes&gameId=other']) {
     assert.ok([404, 422].includes((await f.req('/leaderboard?' + query)).status));
   }
 });
 
-test('weekly social counts use Beijing event boundaries and duplicate likes retain their original week', async t => {
+test('weekly invites use Beijing qualification boundaries while duplicate likes preserve the cumulative count', async t => {
   const f = await fixture(t), owner = await f.login('historical-owner'), friend = await f.login('historical-friend');
   const card = (await f.req('/shares/me', owner.accessToken)).data;
   const anchor = Date.parse('2026-12-09T04:00:00Z'), window = weekWindow(anchor);
@@ -131,11 +136,9 @@ test('weekly social counts use Beijing event boundaries and duplicate likes reta
     f.store.shareLikes.set(owner.user.id + ':' + likerId, { ownerId: owner.user.id, likerId, createdAt: new Date(time).toISOString() });
     f.store.referrals.set('invite-boundary-' + index, { inviterId: owner.user.id, qualifiedAt: new Date(time).toISOString() });
   });
-  for (const metric of ['likes', 'invites']) {
-    assert.equal((await f.req('/leaderboard?metric=' + metric + '&period=all', owner.accessToken)).data.me.count, 4);
-    assert.equal((await f.req('/leaderboard?metric=' + metric + '&period=week', owner.accessToken)).data.me.count, 2);
-  }
+  assert.equal((await f.req('/leaderboard?metric=invites&period=all', owner.accessToken)).data.me.count, 4);
+  assert.equal((await f.req('/leaderboard?metric=invites&period=week', owner.accessToken)).data.me.count, 2);
   assert.equal((await f.req('/shares/' + card.shareCode + '/likes', friend.accessToken, {})).data.likeCount, 4);
-  assert.equal((await f.req('/leaderboard?metric=likes&period=week', owner.accessToken)).data.me.count, 2);
+  assert.equal((await f.req('/me', owner.accessToken)).data.likeCount, 4);
   assert.equal(f.store.shareLikes.get(owner.user.id + ':' + friend.user.id)!.createdAt, new Date(start - 1).toISOString());
 });

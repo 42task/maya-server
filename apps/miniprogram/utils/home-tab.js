@@ -2,6 +2,7 @@ const HOME_PATH = "/pages/index/index";
 const BOARD_PATH = "/pages/leaderboard/index";
 const HANDOFF_LIFETIME_MS = 10000;
 const pending = new Map();
+const isBoardMetric = metric => metric === "score" || metric === "invites";
 
 function stage(path, value) {
   const selection = { value, expiresAt: Date.now() + HANDOFF_LIFETIME_MS };
@@ -24,12 +25,12 @@ function stageAction(action) {
 }
 
 function stageBoard(metric, period) {
-  if (!["score", "likes", "invites"].includes(metric)) return () => false;
+  if (!isBoardMetric(metric)) return () => false;
   return stage(BOARD_PATH, period === "week" || period === "all" ? { metric, period } : { metric });
 }
 
 module.exports = {
-  HOME_PATH, BOARD_PATH, stageAction, stageBoard,
+  HOME_PATH, BOARD_PATH, isBoardMetric, stageAction, stageBoard,
   takeAction: () => take(HOME_PATH),
   takeBoard: () => take(BOARD_PATH),
 };

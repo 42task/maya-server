@@ -34,7 +34,7 @@ function isPreview(options) {
 function query(inviteCode, period, metric) {
   // Build from an allowlist; never forward a page query or screenshot the page.
   return (valid(inviteCode) ? "ref=" + inviteCode.toLowerCase() + "&" : "") +
-    (metric === "likes" || metric === "invites" ? "metric=" + metric + "&" : "") +
+    (metric === "invites" ? "metric=invites&" : "") +
     "period=" + (period === "week" ? "week" : "all");
 }
 

@@ -109,7 +109,7 @@ test('avatar URLs follow profile, binding, admin, score and social/share respons
   const run = await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: eye.accessToken, body: {} });
   await f.req('/runs/' + run.data.runId + '/result', { method: 'POST', token: eye.accessToken,
     body: { score: 2, attempted: 2, cleared: 2, bossCleared: 0, maxCombo: 2, perfects: 0, durationMs: 1000 } });
-  for (const metric of ['score', 'likes', 'invites']) for (const period of ['all', 'week']) {
+  for (const metric of ['score', 'invites']) for (const period of ['all', 'week']) {
     const board = (await f.req('/leaderboard?metric=' + metric + '&period=' + period, { token: owner.accessToken })).data;
     assert.equal(board.me.avatarUrl, url); assert.equal(board.items.find((row: any) => row.userId === owner.user.id).avatarUrl, url);
     assert.equal('avatar_hash' in board.me, false);

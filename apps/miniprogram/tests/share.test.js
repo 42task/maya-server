@@ -228,29 +228,28 @@ test("discovering one's own identity after explicit login prevents a self-like",
   await p.onLike(); assert.equal(p.data.owner, true); assert.equal(calls.likes.length, 0); assert.match(p.data.notice, /不能给自己点赞/);
 });
 
-test("join opens Home after explicit login and social links open the ranking tab without login", async () => {
+test("join opens Home after explicit login and only the invitation link opens the ranking tab", async () => {
   const { p, calls, homeTab } = fixture(); await p.onLoad({ ref: REF });
   p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
-  assert.equal(homeTab.takeBoard()?.metric, "likes");
   assert.equal(homeTab.takeBoard(), null);
   p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
   assert.equal(homeTab.takeBoard()?.metric, "invites");
   p.onViewBoard({ currentTarget: { dataset: { metric: "not-a-metric" } } });
   assert.equal(calls.logins.length, 0);
-  assert.deepEqual(calls.navigation.map(value => value.url), ["/pages/leaderboard/index", "/pages/leaderboard/index"]);
-  await p.onJoin(); assert.equal(calls.logins.length, 1); assert.equal(calls.navigation[2].url, "/pages/index/index");
+  assert.deepEqual(calls.navigation.map(value => value.url), ["/pages/leaderboard/index"]);
+  await p.onJoin(); assert.equal(calls.logins.length, 1); assert.equal(calls.navigation[1].url, "/pages/index/index");
   assert.equal(homeTab.takeAction(), "join");
   assert.deepEqual(calls.remember, [{ ref: REF, existing: false }]);
 });
 
 test("failed native tab navigation clears only its own handoff", async () => {
   const { p, calls, homeTab } = fixture(); await p.onLoad({ ref: REF });
-  p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
+  p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
   p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
   calls.navigation[0].fail();
   assert.equal(p.data.error, "");
   assert.equal(homeTab.takeBoard()?.metric, "invites");
-  p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
+  p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
   calls.navigation[2].fail();
   assert.equal(homeTab.takeBoard(), null);
   assert.match(p.data.error, /暂时无法打开排行榜/);

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { before, after, test } from 'node:test';
 import mysql from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
@@ -6,6 +7,8 @@ import { MysqlStore } from '../../src/store.ts';
 import { migrate } from '../../src/migrate.ts';
 import { ApiError, GAME_ID, hash, secret, type Session, type User } from '../../src/domain.ts';
 import { emptyCampaign, type CampaignState, type CampaignUpdate } from '../../src/campaign.ts';
+import { createApp } from '../../src/app.ts';
+import { MemoryTickets, TestWeChat } from '../support/memory.ts';
 
 const host = process.env.TEST_MYSQL_HOST || '127.0.0.1', database = process.env.TEST_MYSQL_DATABASE || 'leqi_test';
 assert.ok(['127.0.0.1', 'localhost', '::1'].includes(host)); assert.equal(database, 'leqi_test');
@@ -37,12 +40,54 @@ after(async () => {
     const ids = [...users];
     if (ids.length) {
       const placeholders = ids.map(() => '?').join(',');
-      for (const table of ['game_campaign_progress', 'game_session', 'game_device_binding', 'game_rokid_binding']) {
+      await pool.execute(`DELETE FROM game_share_like WHERE owner_id IN (${placeholders}) OR liker_id IN (${placeholders})`, [...ids, ...ids]);
+      for (const table of ['game_campaign_progress', 'game_invite_code', 'game_session', 'game_device_binding', 'game_rokid_binding']) {
         await pool.execute(`DELETE FROM ${table} WHERE user_id IN (${placeholders})`, ids);
       }
       await pool.execute(`DELETE FROM game_user WHERE id IN (${placeholders})`, ids);
     }
   } finally { await pool.end(); }
+});
+
+test('mini profile returns only its own MySQL campaign summary and cumulative likes', async t => {
+  const alice = await owner('profile-alice'), bob = await owner('profile-bob');
+  const app = createApp({ store, tickets: new MemoryTickets(), wechat: new TestWeChat(), appId: namespace,
+    publicOrigin: 'https://leqi.test', adminPassword: 'fixture-password-at-least-16' });
+  const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
+  const address = server.address(); assert.ok(address && typeof address !== 'string');
+  t.after(() => new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections(); }));
+  async function request(path: string, token?: string) {
+    return fetch(`http://127.0.0.1:${address.port}/api/v1${path}`, {
+      headers: token ? { Authorization: 'Bearer ' + token } : {},
+    });
+  }
+  async function miniToken(userId: string) {
+    const token = secret();
+    await store.createSession({ hash: hash(token), kind: 'mini', userId, agentDeviceId: null, expiresAt: alice.actor.expiresAt });
+    return token;
+  }
+  const aliceToken = await miniToken(alice.user.id), bobToken = await miniToken(bob.user.id);
+  const initial = await request('/me', aliceToken); assert.equal(initial.status, 200);
+  const before = await initial.json();
+  assert.equal(before.likeCount, 0); assert.equal(before.campaignProgress, null);
+  const { inviteCode } = await store.invites(alice.user.id);
+  await store.likeShare(inviteCode, bob.user.id);
+  await store.likeShare(inviteCode, bob.user.id);
+  const initialSave = await store.saveCampaign(alice.user.id, alice.actor, update(0, { ...fresh(), seed: 112, loop: 3, offset: 7 }));
+  await store.saveCampaign(alice.user.id, alice.actor, update(initialSave.revision, { ...fresh(), seed: 112, loop: 4 }));
+
+  const profile = await request('/me', aliceToken);
+  assert.equal(profile.status, 200); assert.equal(profile.headers.get('cache-control'), 'no-store');
+  assert.deepEqual(await profile.json(), { ...before, likeCount: 1, campaignProgress: { loop: 4, chapter: 0, offset: 0 } });
+  const other = await request('/me?userId=' + alice.user.id, bobToken);
+  assert.equal(other.status, 200);
+  const otherProfile = await other.json();
+  assert.equal(otherProfile.user.id, bob.user.id); assert.equal(otherProfile.likeCount, 0); assert.equal(otherProfile.campaignProgress, null);
+  assert.equal((await request('/me')).status, 401);
+  assert.equal((await request('/games/' + GAME_ID + '/campaign', aliceToken)).status, 401);
+  await store.unbindDevice(alice.user.id, alice.actor);
+  const unbound = await (await request('/me', aliceToken)).json();
+  assert.equal(unbound.bound, false); assert.deepEqual(unbound.campaignProgress, { loop: 4, chapter: 0, offset: 0 });
 });
 
 test('campaign migration is additive, repeatable and unique per user/game', async () => {

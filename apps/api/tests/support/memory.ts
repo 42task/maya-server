@@ -1,6 +1,6 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
+import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignUpdate } from '../../src/campaign.ts';
 
@@ -54,12 +54,10 @@ export class MemoryStore implements Store {
     if (!this.shareLikes.has(key)) this.shareLikes.set(key, { ownerId: card.userId, likerId: userId, createdAt: new Date().toISOString() });
     return (await this.shareCard(shareCode, userId))!;
   }
-  async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: 'all' | 'week' = 'all') {
+  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all') {
     const window = weekWindow(), start = Date.parse(window.start), end = Date.parse(window.end);
     const counts = new Map<string, number>();
-    const events = metric === 'likes'
-      ? [...this.shareLikes.values()].map(like => ({ ownerId: like.ownerId, at: like.createdAt }))
-      : [...this.referrals.values()].filter(referral => referral.qualifiedAt).map(referral => ({ ownerId: referral.inviterId, at: referral.qualifiedAt! }));
+    const events = [...this.referrals.values()].filter(referral => referral.qualifiedAt).map(referral => ({ ownerId: referral.inviterId, at: referral.qualifiedAt! }));
     for (const event of events) {
       if ([...this.adminAuthorities.values()].some(authority => authority.userId === event.ownerId && authority.appId === this.accountApps.get(event.ownerId))) continue;
       const at = Date.parse(event.at);
@@ -71,6 +69,11 @@ export class MemoryStore implements Store {
     return { items: ranked.slice(0, limit), me: ranked.find(row => row.userId === userId) ?? null };
   }
   async user(id: string) { return this.accounts.get(id) ?? null; }
+  async personalStats(userId: string) {
+    const state = this.campaigns.get(userId)?.progress.state;
+    return { likeCount: [...this.shareLikes.values()].filter(like => like.ownerId === userId).length,
+      campaignProgress: state ? { loop: state.loop, chapter: state.chapter, offset: state.offset } : null };
+  }
   async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
   async updateNickname(id: string, nickname: string) { const user = this.accounts.get(id)!; user.nickname = nickname; return user; }
   async saveAvatar(userId: string, digest: string, objectKey: string, nickname?: string) {
