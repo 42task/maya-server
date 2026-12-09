@@ -11,7 +11,7 @@ import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbac
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
-export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'react' | 'queue' | 'retry' | 'decide'>;
+export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'remove' | 'react' | 'queue' | 'retry' | 'decide'>;
 
 export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
@@ -372,6 +372,12 @@ export function createApp(o: AppOptions) {
       throw new ApiError(401, 'DESIGN_FEEDBACK_SEARCH_LOGIN_REQUIRED', '请先微信登录后搜索手机号');
     }
     return feedbackStore().list(o.appId, userId, search, feedbackCursor(req.body.cursor));
+  });
+  route('delete', '/games/:gameId/design-feedback/:id', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('design-feedback-delete:' + user.id, 20, 60);
+    return feedbackStore().remove(o.appId, user.id, feedbackThreadId(req.params.id));
   });
   route('post', '/games/:gameId/design-feedback/:id/reaction', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');

@@ -13,7 +13,8 @@
 
 <template name="author">
   <view class="posted-heading">
-    <view wx:if="{{note.avatarLabel}}" class="posted-avatar" aria-hidden="{{true}}">{{note.avatarLabel}}</view>
+    <image wx:if="{{note.avatarSrc}}" class="posted-avatar posted-avatar-image" src="{{note.avatarSrc}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{note.id}}" data-source="{{note.avatarSrc}}" binderror="onAvatarError" aria-hidden="{{true}}" />
+    <view wx:else class="posted-avatar" aria-hidden="{{true}}">{{note.avatarLabel}}</view>
     <view class="posted-byline">
       <text class="posted-author">{{note.nickname || '玩家'}}</text>
       <text wx:if="{{note.dateLabel}}" class="posted-date">{{note.dateLabel}}</text>
@@ -34,6 +35,7 @@
       <button wx:if="{{!singlePage && canPost}}" class="join-design-group" bindtap="openDesignGroup" aria-label="加入游戏设计群" disabled="{{submitting || !!votingId}}">加群</button>
       <button class="header-search" bindtap="toggleSearch" aria-label="{{searchOpen ? '收起搜索' : '搜索留言'}}" aria-expanded="{{searchOpen}}">
         <image class="header-search-icon" src="/assets/board-search.png" mode="aspectFit" aria-hidden="{{true}}" />
+        <text>搜索</text>
       </button>
     </view>
     <view wx:if="{{searchOpen}}" class="search-row">
@@ -47,7 +49,7 @@
       <view class="feed-tabs" aria-role="tablist" aria-label="留言列表">
         <button class="feed-tab {{tab === 'public' ? 'feed-tab-active' : ''}}" data-tab="public" bindtap="selectTab" aria-role="tab" aria-label="最新公开留言" aria-selected="{{tab === 'public'}}">最新</button>
         <button class="feed-tab {{tab === 'official' ? 'feed-tab-active' : ''}}" data-tab="official" bindtap="selectTab" aria-role="tab" aria-label="官方通告" aria-selected="{{tab === 'official'}}">官方</button>
-        <button wx:if="{{canPost || mine.length}}" class="feed-tab {{tab === 'mine' ? 'feed-tab-active' : ''}}" data-tab="mine" bindtap="selectTab" aria-role="tab" aria-selected="{{tab === 'mine'}}">我的投稿</button>
+        <button wx:if="{{canPost || mine.length || tab === 'mine'}}" class="feed-tab {{tab === 'mine' ? 'feed-tab-active' : ''}}" data-tab="mine" bindtap="selectTab" aria-role="tab" aria-selected="{{tab === 'mine'}}">我的投稿</button>
       </view>
       <button wx:if="{{canPost}}" class="primary publish-button icon-action" bindtap="openComposer" aria-label="写留言" disabled="{{composerOpen || submitting || !!votingId}}">
         <image class="action-icon" src="/assets/board-publish.png" mode="aspectFit" aria-hidden="{{true}}" />
@@ -130,12 +132,16 @@
           <button wx:if="{{note.canExpand}}" class="text-action expand-post" data-id="{{note.id}}" bindtap="togglePostContent" aria-expanded="{{!!expandedPosts[note.id]}}" aria-label="{{(expandedPosts[note.id] ? '收起《' : '查看全文《') + note.titleLabel + '》'}}">{{expandedPosts[note.id] ? '收起' : '全文'}}</button>
           <view class="thread-actions">
             <template is="reactions" data="{{note: note, votingId: votingId, submitting: submitting, singlePage: singlePage}}" />
-            <button wx:if="{{canPost}}" class="text-action icon-action" data-id="{{note.id}}" bindtap="selectReply" aria-label="{{'回复《' + note.titleLabel + '》'}}" disabled="{{submitting || !!votingId}}">
+            <button class="text-action icon-action reply-toggle {{note.repliesOpen ? 'reply-toggle-open' : ''}}" data-id="{{note.id}}" bindtap="toggleReplies" aria-label="{{(note.repliesOpen ? '收起回复，' : '查看回复，') + note.replyCount + ' 条'}}" aria-expanded="{{note.repliesOpen}}">
               <image class="action-icon" src="/assets/board-reply.png" mode="aspectFit" aria-hidden="{{true}}" />
-              <text>回复</text>
+              <text>{{note.replyCount}}</text>
             </button>
           </view>
-          <view wx:if="{{note.replies.length || note.nextReplyCursor || note.replyError}}" class="thread-replies" aria-label="回复">
+          <view wx:if="{{note.repliesOpen}}" class="thread-replies" aria-label="回复">
+            <view wx:if="{{canPost || !note.replies.length}}" class="thread-reply-heading">
+              <text wx:if="{{!note.replies.length}}" class="thread-reply-empty" aria-role="status">暂无回复</text>
+              <button wx:if="{{canPost}}" class="text-action reply-compose" data-id="{{note.id}}" bindtap="selectReply" aria-label="{{'回复《' + note.titleLabel + '》'}}" disabled="{{submitting || !!votingId}}">写回复</button>
+            </view>
             <view wx:for="{{note.replies}}" wx:for-item="reply" wx:key="id" class="thread-reply">
               <template is="author" data="{{note: reply}}" />
               <text class="posted-copy" user-select="{{true}}">{{reply.content}}</text>
@@ -151,11 +157,15 @@
         </view>
       </block>
       <block wx:elif="{{tab === 'mine'}}">
+        <view wx:if="{{deleteError}}" class="form-error" aria-role="alert">{{deleteError}}</view>
         <view wx:if="{{!mine.length}}" class="feed-empty" aria-role="status">暂无投稿</view>
         <view wx:for="{{mine}}" wx:key="id" class="posted-note">
           <view class="posted-heading post-review-heading">
             <text class="note-status note-status-{{item.status}}">{{item.statusLabel}}{{item.parentId ? ' · 回复' : ''}}</text>
-            <text class="posted-date">{{item.dateLabel}}</text>
+            <view class="post-review-actions">
+              <text class="posted-date">{{item.dateLabel}}</text>
+              <button wx:if="{{!item.parentId}}" class="text-action delete-post" bindtap="deletePost" data-id="{{item.id}}" aria-label="{{'删除《' + item.titleLabel + '》'}}" disabled="{{!!deletingId || submitting || !!votingId}}" loading="{{deletingId === item.id}}">删除</button>
+            </view>
           </view>
           <view wx:if="{{!item.parentId}}" class="posted-title" aria-role="heading">{{item.titleLabel}}</view>
           <text class="posted-copy" user-select="{{true}}">{{item.content}}</text>

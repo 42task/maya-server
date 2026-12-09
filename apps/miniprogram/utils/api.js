@@ -28,6 +28,8 @@ module.exports = {
     request.get(designFeedbackPath + "/" + encodeURIComponent(id) + "/replies" + boardCursor(cursor), boardReadAccess(anonymous)),
   submitDesignFeedback: (content, submissionId, parentId, title) =>
     request.post(designFeedbackPath, { content, submissionId, ...(parentId ? { parentId } : { title }) }, boardAccess),
+  deleteDesignFeedback: id =>
+    request.request(designFeedbackPath + "/" + encodeURIComponent(id), Object.assign({ method: "DELETE" }, boardAccess)),
   reactToDesignFeedback: (id, reaction) =>
     request.post(designFeedbackPath + "/" + encodeURIComponent(id) + "/reaction", { reaction }, boardAccess),
   logout: () => request.post("/auth/logout", {}, { recoverSession: false }),

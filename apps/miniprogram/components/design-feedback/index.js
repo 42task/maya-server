@@ -1,6 +1,7 @@
 const api = require("../../utils/api");
 const config = require("../../utils/config");
 const invites = require("../../utils/invites");
+const profile = require("../../utils/profile");
 const session = require("../../utils/session");
 const designGroupQrUrl = config.DESIGN_GROUP_QR_URL || "";
 const maxTitleLength = 60;
@@ -27,8 +28,10 @@ function decorate(item) {
     ? new Date(timestamp + 8 * 60 * 60 * 1000).toISOString().slice(5, 16).replace("T", " ")
     : "";
   const avatarLabel = Array.from((item.nickname || "").trim())[0] || "玩";
+  const avatar = profile.avatarSrc(item.avatarUrl);
   return {
-    ...item, dateLabel, avatarLabel, statusLabel: statusLabels[item.status] || "",
+    ...item, dateLabel, avatarLabel, avatarSrc: avatar === profile.FALLBACK_AVATAR ? "" : avatar,
+    statusLabel: statusLabels[item.status] || "",
     titleLabel: item.title || Array.from((item.content || "").split("\n")[0].trim()).slice(0, maxTitleLength).join("")
   };
 }
@@ -41,8 +44,10 @@ function decorateThread(item) {
   const lines = content.split("\n");
   const excerpt = Array.from(lines.slice(0, 4).join("\n"));
   const canExpand = lines.length > 4 || excerpt.length > 100;
+  const replies = (item.replies || []).map(decorate).sort(newestFirst);
+  const replyCount = Math.max(replies.length, Number.isSafeInteger(item.replyCount) ? item.replyCount : 0);
   return {
-    ...decorate(item), replies: (item.replies || []).map(decorate).sort(newestFirst),
+    ...decorate(item), replies, replyCount, repliesOpen: false,
     nextReplyCursor: item.nextReplyCursor || null, replyLoading: false, replyError: "",
     canExpand, previewContent: canExpand ? excerpt.slice(0, 100).join("").trimEnd() + "…" : content
   };
@@ -94,7 +99,7 @@ Component({
     detached() {
       this._attached = false;
       this._active = false;
-      this._load = this._write = this._vote = null;
+      this._load = this._write = this._vote = this._delete = null;
       this._featuredRead = null;
       this._designGroupOpening = null;
       this._searchLogin = null;
@@ -137,6 +142,8 @@ Component({
     canSubmit: false,
     submitting: false,
     votingId: "",
+    deletingId: "",
+    deleteError: "",
     error: "",
     voteError: "",
     searchOpen: false,
@@ -156,14 +163,14 @@ Component({
 
     deactivate() {
       this._active = false;
-      this._load = this._write = this._vote = null;
+      this._load = this._write = this._vote = this._delete = null;
       this._featuredRead = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
       this.closeDesignGroup();
       this.setData({
         state: "loading", canPost: false, items: [], mine: [], submitting: false,
-        composerOpen: false, votingId: "", notice: "", error: "", voteError: "", searching: false,
+        composerOpen: false, votingId: "", deletingId: "", deleteError: "", notice: "", error: "", voteError: "", searching: false,
         nextCursor: null, loadingMore: false, moreError: "", expandedPosts: {}, announcementFocusId: ""
       });
     },
@@ -199,7 +206,7 @@ Component({
       this.setData({
         items: [], mine: [], canPost: false, tab: this.data.tab === "official" ? "official" : "public", replyTarget: null, composerOpen: false,
         expandedPosts: {},
-        ...draftState(""), notice: "", error: "", voteError: "", nextCursor: null, loadingMore: false, moreError: "",
+        ...draftState(""), notice: "", error: "", voteError: "", deleteError: "", nextCursor: null, loadingMore: false, moreError: "",
         searchQuery: guestLogin && !isPhoneQuery(searchQuery) ? searchQuery : "",
         searchDraft: guestLogin && !isPhoneQuery(searchDraft) ? searchDraft : "", searchError: "", searching: false,
         searchOpen: guestLogin && this.data.searchOpen
@@ -257,7 +264,7 @@ Component({
     },
 
     async loadFeedPage(cursor) {
-      if (!this._active || this.data.submitting || this.data.votingId || this._searchLogin) return;
+      if (!this._active || this.data.submitting || this.data.votingId || this.data.deletingId || this._searchLogin) return;
       const operation = this.viewer();
       this.setUser(operation.userId);
       if (cursor && cursor !== this.data.nextCursor) return;
@@ -317,10 +324,27 @@ Component({
       this.setData({ items: this.data.items.map(note => note.id === id ? change(note) : note) });
     },
 
+    toggleReplies(event) {
+      const id = event.currentTarget.dataset.id;
+      if (!this._active || this.data.tab !== "public" || !this.data.items.some(item => item.id === id)) return;
+      this.updateThread(id, item => ({ ...item, repliesOpen: !item.repliesOpen }));
+    },
+
+    onAvatarError(event) {
+      const { id, source } = event.currentTarget.dataset;
+      if (!this._active || !source) return;
+      const matchesAvatar = item => item.id === id && item.avatarSrc === source;
+      const thread = this.data.items.find(item => matchesAvatar(item) || item.replies.some(matchesAvatar));
+      if (!thread) return;
+      const clearAvatar = item => matchesAvatar(item) ? { ...item, avatarSrc: "" } : item;
+      this.updateThread(thread.id, item => ({ ...clearAvatar(item), replies: item.replies.map(clearAvatar) }));
+    },
+
     async loadMoreReplies(event) {
       const id = event.currentTarget.dataset.id;
       const note = this.data.items.find(item => item.id === id);
-      if (!this._active || !note?.nextReplyCursor || note.replyLoading || this.data.searching || this._searchLogin) return;
+      if (!this._active || !note?.repliesOpen || !note.nextReplyCursor || note.replyLoading ||
+          this.data.searching || this.data.deletingId || this._searchLogin) return;
       if (!this._replyLoads) this._replyLoads = new Map();
       const operation = this.viewer();
       this._replyLoads.set(id, operation);
@@ -331,9 +355,10 @@ Component({
           anonymous, cursor: note.nextReplyCursor
         }), current);
         if (!current()) return;
-        this.updateThread(id, item => ({
-          ...item, replies: mergePages(item.replies, result.items.map(decorate)), nextReplyCursor: result.nextCursor || null
-        }));
+        this.updateThread(id, item => {
+          const replies = mergePages(item.replies, result.items.map(decorate));
+          return { ...item, replies, replyCount: Math.max(item.replyCount, replies.length), nextReplyCursor: result.nextCursor || null };
+        });
       } catch {
         if (current()) this.updateThread(id, item => ({ ...item, replyError: "暂时无法加载更多回复，请重试。" }));
       } finally {
@@ -350,7 +375,7 @@ Component({
     },
 
     toggleSearch() {
-      if (!this._active || this.data.submitting || this.data.votingId) return;
+      if (!this._active || this.data.submitting || this.data.votingId || this.data.deletingId) return;
       if (this.data.searchOpen) {
         this.setData({ searchOpen: false });
         return this.clearSearch();
@@ -359,7 +384,7 @@ Component({
     },
 
     async search() {
-      if (!this._active || this.data.submitting || this.data.votingId || this._searchLogin) return;
+      if (!this._active || this.data.submitting || this.data.votingId || this.data.deletingId || this._searchLogin) return;
       const input = this.data.searchDraft.trim();
       if (!input) return this.clearSearch();
       this.setData({ tab: "public", composerOpen: false, searchOpen: true });
@@ -411,7 +436,7 @@ Component({
     },
 
     clearSearch() {
-      if (!this._active || this.data.submitting || this.data.votingId) return;
+      if (!this._active || this.data.submitting || this.data.votingId || this.data.deletingId) return;
       if (this._searchLogin) this._searchLogin.cancelled = true;
       const hadQuery = this.data.searchQuery;
       this.setData({ searchDraft: "", searchQuery: "", searchError: "" });
@@ -467,7 +492,7 @@ Component({
 
     selectTab(event) {
       const { tab, id } = event.currentTarget.dataset;
-      if (!this._active || this.data.submitting || (tab === this.data.tab && !(tab === "public" && this.data.searchOpen))) return;
+      if (!this._active || this.data.submitting || this.data.deletingId || (tab === this.data.tab && !(tab === "public" && this.data.searchOpen))) return;
       if (tab !== "public" && tab !== "official" && !(tab === "mine" && (this.data.canPost || this.data.mine.length))) return;
       const announcementFocusId = tab === "official" && typeof id === "string" && /^[a-z0-9_-]+$/i.test(id) ? id : "";
       this.setData({ tab, composerOpen: false, searchOpen: false, announcementFocusId });
@@ -482,7 +507,7 @@ Component({
     },
 
     openComposer() {
-      if (!this._active || !this.data.canPost || this.data.submitting || this.data.votingId) return;
+      if (!this._active || !this.data.canPost || this.data.submitting || this.data.votingId || this.data.deletingId) return;
       this.changeTarget(null);
       this.setData({ composerOpen: true, searchOpen: false, tab: this.data.tab === "official" ? "public" : this.data.tab }, () => this.revealComposer());
     },
@@ -494,7 +519,7 @@ Component({
     },
 
     selectReply(event) {
-      if (!this._active || !this.data.canPost || this.data.submitting || this.data.votingId) return;
+      if (!this._active || !this.data.canPost || this.data.submitting || this.data.votingId || this.data.deletingId) return;
       const note = this.data.items.find(item => item.id === event.currentTarget.dataset.id);
       if (!note) return;
       this.changeTarget({ id: note.id, nickname: note.nickname, title: note.titleLabel });
@@ -541,7 +566,7 @@ Component({
 
     async submit() {
       if (!this._active || !this.data.canPost || !this.data.composerOpen || !this.data.canSubmit ||
-          this.data.submitting || this.data.votingId || this._searchLogin) return;
+          this.data.submitting || this.data.votingId || this.data.deletingId || this._searchLogin) return;
       const operation = this.viewer();
       if (!operation.userId || operation.userId !== this._userId || this.isExpired(operation)) return this.loadBoard();
       const parentId = this.data.replyTarget?.id || "";
@@ -594,9 +619,77 @@ Component({
       }
     },
 
+    async deletePost(event) {
+      const id = event.currentTarget.dataset.id;
+      const isOwnPost = () => this.data.mine.some(item => item.id === id && !item.parentId);
+      if (!this._active || this.data.tab !== "mine" || this._delete || this.data.submitting ||
+          this.data.votingId || this._searchLogin || !isOwnPost()) return;
+
+      const operation = this.viewer();
+      if (!operation.userId || operation.userId !== this._userId || this.isExpired(operation)) return this.loadBoard();
+      this._delete = operation;
+      let deleted = false;
+      try {
+        const confirmed = await new Promise(resolve => wx.showModal({
+          title: "删除帖子？",
+          content: "删除后，帖子和下面的回复都会从留言板移除。",
+          confirmText: "删除",
+          confirmColor: "#8c3527",
+          success: result => resolve(result.confirm === true),
+          fail: () => resolve(false)
+        }));
+        if (!confirmed || !this.matches(operation, this._delete) || this.data.tab !== "mine" ||
+            this.data.submitting || this.data.votingId || !isOwnPost()) return;
+        this._load = null;
+        this.setData({ deletingId: id, deleteError: "", notice: "", searching: false, loadingMore: false });
+
+        const result = await api.deleteDesignFeedback(id);
+        if (!this.matches(operation, this._delete)) return;
+        if (result?.ok !== true) throw new Error("未确认删除结果");
+        this._replyLoads?.delete(id);
+        if (this.data.replyTarget?.id === id) {
+          this.changeTarget(null);
+          this.setData({ composerOpen: false });
+        }
+        this.setData({
+          items: this.data.items.filter(item => item.id !== id),
+          mine: this.data.mine.filter(item => item.id !== id && item.parentId !== id),
+          notice: "帖子已删除。"
+        });
+        deleted = true;
+      } catch (error) {
+        if (!this.matches(operation, this._delete)) return;
+        if (error.status === 401) {
+          this.expireViewer(operation);
+          this.setData({ notice: "登录已失效，请重新登录后再删除。" });
+          return;
+        }
+        this.setData({ deleteError: error.status === 429
+          ? "操作太频繁，请稍后再试。" : "未能确认删除结果，请刷新后重试。" });
+      } finally {
+        if (this._active && this._delete === operation) {
+          const current = this.matches(operation, this._delete);
+          this._delete = null;
+          this.setData({ deletingId: "" });
+          if (!current) await this.loadBoard();
+          else if (deleted) await this.refreshMineAfterDelete();
+        }
+      }
+    },
+
+    async refreshMineAfterDelete() {
+      const operation = this.viewer();
+      this._load = operation;
+      const current = () => this.matches(operation, this._load);
+      try {
+        const result = await this.readBoard(operation, anonymous => api.designFeedback({ anonymous }), current);
+        if (current() && !this.isExpired(operation)) this.setData({ mine: result.mine.map(decorate).sort(newestFirst) });
+      } catch (_) { /* The confirmed deletion is already reflected in this view. */ }
+    },
+
     async react(event) {
       const { id, choice } = event.currentTarget.dataset;
-      if (!this._active || this.data.singlePage || this.data.submitting || this.data.votingId || this._searchLogin ||
+      if (!this._active || this.data.singlePage || this.data.submitting || this.data.votingId || this.data.deletingId || this._searchLogin ||
           (choice !== "like" && choice !== "dislike")) return;
       const note = this.data.items.flatMap(item => [item, ...item.replies]).find(item => item.id === id);
       if (!note) return;
