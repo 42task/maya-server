@@ -181,7 +181,7 @@ test("separate reply draft preserves submission key on retry and stays private d
     submitDesignFeedback: async (...args) => {
       submissions.push(args);
       if (submissions.length === 1) throw new Error("timeout");
-      return { item: pendingReply };
+      return { item: { ...pendingReply, canDelete: true } };
     }
   } });
   await view.activate();
@@ -204,6 +204,7 @@ test("separate reply draft preserves submission key on retry and stays private d
   assert.deepEqual(submissions[0], submissions[1]);
   assert.equal(view.data.tab, "mine");
   assert.equal(view.data.mine[0].statusLabel, "待人工复核");
+  assert.equal(view.deletableFeedback(pendingReply.id)?.id, pendingReply.id, "the owner can delete a newly submitted reply without refreshing");
   assert.equal(view.data.items[0].replies.length, 0);
 });
 
@@ -878,7 +879,7 @@ test("board pagination encodes cursors for feeds, searches and replies without p
   ]);
 });
 
-test("only confirmed deletion of a top-level post in 我的投稿 calls the API", async () => {
+test("post deletion requires confirmation in 我的投稿 and reply deletion requires a capability flag", async () => {
   const ownPost = { ...note, parentId: null, status: "review" };
   const otherPost = { ...note, id: "other-post" };
   const modals = [], deletes = [];
@@ -891,8 +892,8 @@ test("only confirmed deletion of a top-level post in 我的投稿 calls the API"
   });
   const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
   const [publicMarkup, mineMarkup] = markup.split("<block wx:elif=\"{{tab === 'mine'}}\">");
-  assert.doesNotMatch(publicMarkup, /bindtap="deletePost"/);
-  assert.match(mineMarkup, /wx:if="{{!item.parentId}}"[^>]*bindtap="deletePost"/);
+  assert.match(publicMarkup, /wx:if="{{!singlePage && reply.canDelete === true}}"[^>]*bindtap="deletePost"[^>]*data-parent-id="{{note.id}}"/);
+  assert.match(mineMarkup, /wx:if="{{!item.parentId \|\| item.canDelete === true}}"[^>]*bindtap="deletePost"/);
 
   await view.activate();
   await view.deletePost(tap({ id: note.id }));
@@ -994,6 +995,129 @@ test("delete failure is retryable without removal and stale confirmations never 
   modals[1].success({ confirm: true });
   await stale;
   assert.deepEqual(requests, [note.id]);
+  assert.deepEqual(ids(view.data.mine), []);
+});
+
+test("authors can remove a private reply from 我的投稿 without changing the public reply count", async () => {
+  const privateReply = { ...pendingReply, canDelete: true };
+  const publicReply = { ...pendingReply, id: "public-reply", status: "approved" };
+  const thread = { ...note, replies: [publicReply], replyCount: 2, nextReplyCursor: "older-replies" };
+  const requests = [], modals = [];
+  const view = board({
+    api: {
+      designFeedback: async () => publicBoard([thread], requests.length ? [] : [privateReply], false, "older-threads"),
+      deleteDesignFeedback: async id => { requests.push(id); return { ok: true }; }
+    },
+    wx: { showModal: options => { modals.push(options); options.success({ confirm: true }); } }
+  });
+  await view.activate();
+  view.toggleReplies(tap({ id: note.id }));
+  view.selectTab(tap({ tab: "mine" }));
+  await view.deletePost(tap({ id: privateReply.id }));
+
+  assert.deepEqual(requests, [privateReply.id]);
+  assert.equal(modals.length, 1);
+  assert.equal(modals[0].title, "删除回复？");
+  assert.equal(modals[0].content, "删除后，这条回复会从留言板移除。");
+  assert.deepEqual(ids(view.data.mine), []);
+  assert.deepEqual(ids(view.data.items), [thread.id]);
+  assert.deepEqual(ids(view.data.items[0].replies), [publicReply.id]);
+  assert.equal(view.data.items[0].replyCount, 2);
+  assert.equal(view.data.items[0].repliesOpen, true);
+  assert.equal(view.data.items[0].nextReplyCursor, "older-replies");
+  assert.equal(view.data.nextCursor, "older-threads");
+  assert.equal(view.data.notice, "回复已删除。");
+  assert.equal(view.data.canPost, false);
+});
+
+test("deleting an owned expanded reply fences an old page and keeps the parent and continuation", async () => {
+  const ownReply = { ...pendingReply, status: "approved", canDelete: true };
+  const otherReply = { ...ownReply, id: "other-reply", canDelete: false };
+  const olderReply = { ...otherReply, id: "older-reply", createdAt: "2026-12-06T08:00:00.000Z" };
+  const thread = { ...note, replies: [ownReply, otherReply], replyCount: 3, nextReplyCursor: "older-replies" };
+  const requests = [], pageCalls = [], modals = [];
+  const stalePage = deferred();
+  const view = board({
+    api: {
+      designFeedback: async () => publicBoard([thread], []),
+      designFeedbackReplies: async (id, { cursor }) => {
+        pageCalls.push([id, cursor]);
+        if (pageCalls.length === 1) return stalePage.promise;
+        return { items: [olderReply], nextCursor: null };
+      },
+      deleteDesignFeedback: async id => { requests.push(id); return { ok: true }; }
+    },
+    wx: { showModal: options => { modals.push(options); options.success({ confirm: true }); } }
+  });
+  await view.activate();
+  await view.deletePost(tap({ id: ownReply.id, parentId: note.id }));
+  assert.equal(modals.length, 0, "a collapsed thread cannot launch the dialog");
+  view.toggleReplies(tap({ id: note.id }));
+  await view.deletePost(tap({ id: otherReply.id, parentId: note.id }));
+  assert.equal(modals.length, 0, "another author's reply cannot launch the dialog");
+  const inFlight = view.loadMoreReplies(tap({ id: note.id }));
+  await view.deletePost(tap({ id: ownReply.id, parentId: note.id }));
+  assert.deepEqual(requests, [ownReply.id], "an older reply can be deleted even when missing from 我的投稿");
+  assert.equal(view.data.items[0].replyLoading, false);
+
+  stalePage.resolve({ items: [ownReply, olderReply], nextCursor: null });
+  await inFlight;
+  assert.deepEqual(ids(view.data.items[0].replies), [otherReply.id]);
+  assert.equal(view.data.items[0].nextReplyCursor, "older-replies");
+  assert.equal(view.data.items[0].repliesOpen, true);
+  assert.equal(view.data.items[0].replyCount, 2);
+
+  await view.loadMoreReplies(tap({ id: note.id }));
+  assert.deepEqual(pageCalls, [[thread.id, "older-replies"], [thread.id, "older-replies"]]);
+  assert.deepEqual(ids(view.data.items[0].replies), [otherReply.id, olderReply.id]);
+  assert.equal(view.data.items[0].nextReplyCursor, null);
+  assert.equal(view.data.items[0].replyCount, 2);
+  assert.equal(view.data.notice, "回复已删除。");
+});
+
+test("expired sessions clear reply deletion capabilities from the public view", async () => {
+  const reply = { ...pendingReply, canDelete: true };
+  const view = board({ api: { designFeedback: async () => publicBoard([{ ...note, replies: [reply] }], [reply]) } });
+  await view.activate();
+  view.toggleReplies(tap({ id: note.id }));
+  assert.equal(view.data.items[0].replies[0].canDelete, true);
+  view.expireViewer(view.viewer());
+  assert.deepEqual(ids(view.data.mine), []);
+  assert.equal(view.data.items[0].replies[0].canDelete, false);
+});
+
+test("late authenticated pages cannot restore permissions after another reply request gets a 401", async () => {
+  const lateReplies = deferred(), lateFeed = deferred();
+  const expiredThread = { ...note, nextReplyCursor: "first-thread-cursor" };
+  const openThread = { ...note, id: "other-thread", nextReplyCursor: "other-thread-cursor" };
+  const lateReply = { ...pendingReply, canDelete: true, myReaction: "like" };
+  const latePost = { ...note, id: "older-post", replies: [lateReply], myReaction: "dislike" };
+  const view = board({ api: {
+    designFeedback: ({ cursor }) => cursor ? lateFeed.promise : Promise.resolve(publicBoard([expiredThread, openThread], [], true, "older-posts")),
+    designFeedbackReplies: (id, { anonymous }) => {
+      if (id === openThread.id) return lateReplies.promise;
+      if (!anonymous) return Promise.reject(unauthorized());
+      return Promise.resolve({ items: [], nextCursor: null });
+    }
+  } });
+  await view.activate();
+  view.toggleReplies(tap({ id: expiredThread.id }));
+  view.toggleReplies(tap({ id: openThread.id }));
+  const pendingReplies = view.loadMoreReplies(tap({ id: openThread.id }));
+  const pendingFeed = view.loadMore();
+  await view.loadMoreReplies(tap({ id: expiredThread.id }));
+  assert.equal(view.data.canPost, false);
+
+  lateReplies.resolve({ items: [lateReply], nextCursor: null });
+  lateFeed.resolve(publicBoard([latePost], [pendingReply], true, null));
+  await Promise.all([pendingReplies, pendingFeed]);
+  const replies = view.data.items.find(item => item.id === openThread.id).replies;
+  const post = view.data.items.find(item => item.id === latePost.id);
+  assert.equal(replies[0].canDelete, false);
+  assert.equal(replies[0].myReaction, null);
+  assert.equal(post.myReaction, null);
+  assert.equal(post.replies[0].canDelete, false);
+  assert.equal(post.replies[0].myReaction, null);
   assert.deepEqual(ids(view.data.mine), []);
 });
 

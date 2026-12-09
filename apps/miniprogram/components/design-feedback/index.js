@@ -53,6 +53,14 @@ function decorateThread(item) {
   };
 }
 
+function withoutViewerState(item) {
+  return { ...item, canDelete: false, myReaction: null };
+}
+
+function withoutThreadViewerState(item) {
+  return { ...withoutViewerState(item), replies: item.replies.map(withoutViewerState) };
+}
+
 function mergePages(current, incoming) {
   return [...new Map([...incoming, ...current].map(item => [item.id, item])).values()].sort(newestFirst);
 }
@@ -189,9 +197,7 @@ Component({
       this.closeDesignGroup();
       this.setData({
         canPost: false, mine: [], tab: this.data.tab === "official" ? "official" : "public", composerOpen: false,
-        items: this.data.items.map(item => ({
-          ...item, myReaction: null, replies: item.replies.map(reply => ({ ...reply, myReaction: null }))
-        }))
+        items: this.data.items.map(withoutThreadViewerState)
       });
     },
 
@@ -289,7 +295,8 @@ Component({
         const mine = authenticated ? result.mine.map(decorate).sort(newestFirst) : [];
         const items = mergePages(cursor ? this.data.items : [], result.items.map(decorateThread));
         this.setData({
-          state: "ready", items, mine, canPost, nextCursor: result.nextCursor || null,
+          state: "ready", items: authenticated ? items : items.map(withoutThreadViewerState),
+          mine, canPost, nextCursor: result.nextCursor || null,
           composerOpen: canPost && this.data.composerOpen,
           tab: this.data.tab === "mine" && !canPost && !mine.length ? "public" : this.data.tab, error: ""
         });
@@ -355,9 +362,13 @@ Component({
           anonymous, cursor: note.nextReplyCursor
         }), current);
         if (!current()) return;
+        const authenticated = Boolean(operation.userId && !this.isExpired(operation));
         this.updateThread(id, item => {
           const replies = mergePages(item.replies, result.items.map(decorate));
-          return { ...item, replies, replyCount: Math.max(item.replyCount, replies.length), nextReplyCursor: result.nextCursor || null };
+          return {
+            ...item, replies: authenticated ? replies : replies.map(withoutViewerState),
+            replyCount: Math.max(item.replyCount, replies.length), nextReplyCursor: result.nextCursor || null
+          };
         });
       } catch {
         if (current()) this.updateThread(id, item => ({ ...item, replyError: "暂时无法加载更多回复，请重试。" }));
@@ -619,11 +630,46 @@ Component({
       }
     },
 
+    deletableFeedback(id, parentId) {
+      if (this.data.tab === "mine") {
+        return this.data.mine.find(item => item.id === id && (!item.parentId || item.canDelete === true));
+      }
+      if (this.data.tab === "public" && parentId) {
+        const thread = this.data.items.find(item => item.id === parentId && item.repliesOpen);
+        const reply = thread?.replies.find(item => item.id === id && item.canDelete === true);
+        if (reply) return { ...reply, parentId, status: "approved" };
+      }
+    },
+
+    removeDeletedFeedback(target) {
+      const { id, parentId, status } = target;
+      const isReply = Boolean(parentId);
+      this._replyLoads?.delete(parentId || id);
+
+      if (!isReply && this.data.replyTarget?.id === id) {
+        this.changeTarget(null);
+        this.setData({ composerOpen: false });
+      }
+      const items = isReply ? this.data.items.map(item => {
+        if (item.id !== parentId) return item;
+        const replies = item.replies.filter(reply => reply.id !== id);
+        const wasPublic = status === "approved" || replies.length < item.replies.length;
+        const replyCount = Math.max(replies.length, item.replyCount - Number(wasPublic));
+        return { ...item, replies, replyCount, replyLoading: false };
+      }) : this.data.items.filter(item => item.id !== id);
+      this.setData({
+        items,
+        mine: this.data.mine.filter(item => item.id !== id && (isReply || item.parentId !== id)),
+        notice: isReply ? "回复已删除。" : "帖子已删除。"
+      });
+    },
+
     async deletePost(event) {
-      const id = event.currentTarget.dataset.id;
-      const isOwnPost = () => this.data.mine.some(item => item.id === id && !item.parentId);
-      if (!this._active || this.data.tab !== "mine" || this._delete || this.data.submitting ||
-          this.data.votingId || this._searchLogin || !isOwnPost()) return;
+      const { id, parentId } = event.currentTarget.dataset;
+      if (!this._active || this._delete || this.data.submitting || this.data.votingId || this._searchLogin) return;
+      const tab = this.data.tab;
+      const target = this.deletableFeedback(id, parentId);
+      if (!target) return;
 
       const operation = this.viewer();
       if (!operation.userId || operation.userId !== this._userId || this.isExpired(operation)) return this.loadBoard();
@@ -631,31 +677,24 @@ Component({
       let deleted = false;
       try {
         const confirmed = await new Promise(resolve => wx.showModal({
-          title: "删除帖子？",
-          content: "删除后，帖子和下面的回复都会从留言板移除。",
+          title: target.parentId ? "删除回复？" : "删除帖子？",
+          content: target.parentId ? "删除后，这条回复会从留言板移除。" : "删除后，帖子和下面的回复都会从留言板移除。",
           confirmText: "删除",
           confirmColor: "#8c3527",
           success: result => resolve(result.confirm === true),
           fail: () => resolve(false)
         }));
-        if (!confirmed || !this.matches(operation, this._delete) || this.data.tab !== "mine" ||
-            this.data.submitting || this.data.votingId || !isOwnPost()) return;
+        if (!confirmed || !this.matches(operation, this._delete) || this.data.tab !== tab ||
+            this.data.submitting || this.data.votingId) return;
+        const currentTarget = this.deletableFeedback(id, parentId);
+        if (!currentTarget) return;
         this._load = null;
         this.setData({ deletingId: id, deleteError: "", notice: "", searching: false, loadingMore: false });
 
         const result = await api.deleteDesignFeedback(id);
         if (!this.matches(operation, this._delete)) return;
         if (result?.ok !== true) throw new Error("未确认删除结果");
-        this._replyLoads?.delete(id);
-        if (this.data.replyTarget?.id === id) {
-          this.changeTarget(null);
-          this.setData({ composerOpen: false });
-        }
-        this.setData({
-          items: this.data.items.filter(item => item.id !== id),
-          mine: this.data.mine.filter(item => item.id !== id && item.parentId !== id),
-          notice: "帖子已删除。"
-        });
+        this.removeDeletedFeedback(currentTarget);
         deleted = true;
       } catch (error) {
         if (!this.matches(operation, this._delete)) return;
