@@ -79,7 +79,7 @@ const bindingStatus = rokidBound => ({ user: { id: "u1", nickname: "甲", phoneV
 test("home shows the comic or bound account card before the official announcements", () => {
   const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
   const summary = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
-  const comic = template.match(/<view wx:if="{{([^}]+)}}" class="binding-comic"/);
+  const comic = template.match(/<view wx:if="{{([^}]+)}}" class="binding-comic\b/);
   const actions = template.match(/<view wx:if="{{([^}]+)}}" class="home-actions">/);
   const announcements = template.match(/<official-announcements wx:if="{{([^}]+)}}" id="official-announcements"\s*\/>/);
   assert.equal(require("../pages/index/index.json").usingComponents["official-announcements"], "/components/official-announcements/index");

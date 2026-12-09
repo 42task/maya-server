@@ -165,10 +165,13 @@
 }
 
 .binding-comic {
-  padding: 14px;
+  --comic-inset: 14px;
+  padding: 14px var(--comic-inset);
   border-radius: 12px;
   background: var(--home-surface);
 }
+
+.binding-comic-scan { margin: 0 -8px; }
 
 .comic-header,
 .comic-navigation {
@@ -246,15 +249,14 @@
 .comic-scan .comic-copy { margin-bottom: 10px; }
 
 .qr-area {
-  margin: 0 0 12px;
+  margin: 0 calc(0px - var(--comic-inset)) 12px;
   text-align: center;
 }
 
 .qr-image {
   display: block;
-  width: 232px;
-  height: 232px;
-  max-width: 100%;
+  width: 100%;
+  max-width: calc(100vh - 144px);
   margin: 0 auto;
   background: #fff;
 }
@@ -411,5 +413,5 @@
   .page { padding-left: 16px; padding-right: 16px; }
   .intro { padding-left: 12px; padding-right: 12px; }
   .maya-programmer { width: 82px; height: 64px; }
-  .binding-comic { padding-left: 12px; padding-right: 12px; }
+  .binding-comic { --comic-inset: 12px; }
 }
