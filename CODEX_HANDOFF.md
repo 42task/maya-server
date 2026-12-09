@@ -1,8 +1,8 @@
 # 码鸭制造平台跨电脑接手
 
-本次接手分支为 `codex/handoff-20261208`，包含 API、小程序、Admin、数据库迁移、部署及精选创作资源。该分支以 2026-12-08 远程生产源提交 b821877 为基础，补入本周最高单局与资料自动更新等本地新工作。
+当前完整源码分支为 `codex/maya-full-source-20261209`，包含 API、小程序、Admin、战役云存档迁移、生产公开协议和部署配置。`codex/handoff-20261208` 保留 12 月 8 日的交接快照。
 
-完整跨仓库索引在 [眼镜工程 CODEX_HANDOFF.md](https://github.com/gdgeek/maya-aiui/blob/codex/handoff-20261208/CODEX_HANDOFF.md)。请按索引在共同父目录下克隆眼镜工程为 `xin-hao-ji-xiu`、本工程为 `leqi-platform`，并从本地私密配置迁移包恢复 `.env`。新电脑自行重新登录开发工具。
+完整跨仓库索引在 [眼镜工程 CODEX_HANDOFF.md](https://github.com/gdgeek/maya-aiui/blob/codex/maya-full-source-20261209/CODEX_HANDOFF.md)。请按索引在共同父目录下克隆眼镜工程为 `xin-hao-ji-xiu`、本工程为 `leqi-platform`，并从本地私密配置迁移包恢复 `.env`。新电脑自行重新登录开发工具。
 
 ## 阅读入口
 

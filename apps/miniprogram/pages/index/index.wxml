@@ -78,34 +78,44 @@
       <image class="comic-art" src="/assets/binding-open.jpg" mode="widthFix" aria-label="码鸭拿起 Rokid AI Glasses" />
       <view class="comic-caption">
         <view class="comic-title">在眼镜里打开游戏</view>
-        <view class="comic-copy">戴上 Rokid AI Glasses，进入「码鸭制造」首页。</view>
+        <view class="comic-copy">戴上 Rokid AI Glasses，在眼镜里打开「码鸭制造」。看到「单机开局」和「扫码绑定微信」就到了游戏首页。</view>
+        <view class="comic-copy">如果正在游戏中，双击触控板进入帮助页，再长按触控板回到开始页。</view>
       </view>
     </block>
     <block wx:elif="{{bindingComicPage === 1}}">
       <image class="comic-art" src="/assets/binding-scan.jpg" mode="widthFix" aria-label="码鸭用眼镜对准手机屏幕上的二维码示意图标" />
       <view class="comic-caption">
         <view class="comic-title">选中「扫码绑定微信」</view>
-        <view class="comic-copy">等这个选项亮起，单击镜腿。首次扫码时，请允许眼镜使用摄像头。</view>
+        <view class="comic-copy">首页的两个选项会轮流亮起。等「扫码绑定微信」亮起时，单击一次镜腿触控板。</view>
+        <view class="comic-copy">若眼镜提示「双击全屏开始扫码」，双击触控板进入全屏。出现相机权限提示时，选择允许，直到看到扫码框。</view>
       </view>
     </block>
     <view wx:else class="comic-caption comic-scan">
-      <view class="comic-title">用眼镜扫绑定码</view>
-      <view wx:if="{{qrPath}}" class="comic-copy">让眼镜里的扫码框对准下方二维码。</view>
+      <view class="comic-title">{{qrPath ? '用眼镜扫绑定码' : '在手机上获取绑定码'}}</view>
       <view wx:if="{{error}}" class="alert" role="alert">{{error}}</view>
       <view wx:if="{{notice}}" class="notice" role="status">{{notice}}</view>
       <block wx:if="{{!user}}">
-        <view class="comic-gate">先登录微信并验证手机号，就能生成绑定码。</view>
+        <view class="comic-gate">点「微信登录」，再点「授权手机号」并确认微信弹窗。验证通过后留在这一页，绑定码会自动生成。</view>
         <button class="primary panel-button" loading="{{busy}}" disabled="{{busy}}" bindtap="login">微信登录</button>
       </block>
       <block wx:elif="{{!user.phoneVerified}}">
-        <view class="comic-gate">授权验证手机号后，就能生成绑定码。</view>
+        <view class="comic-gate">点「授权手机号」，在微信弹窗里确认。验证通过后留在这一页，绑定码会自动生成。</view>
         <button class="primary panel-button" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}" loading="{{busy}}">授权手机号</button>
       </block>
       <block wx:else>
-        <view wx:if="{{qrPath}}" class="qr-area">
-          <image class="qr-image" src="{{qrPath}}" mode="widthFix" aria-label="眼镜身份绑定二维码" show-menu-by-longpress="{{false}}" />
-          <view class="countdown">{{qrSeconds}} 秒后失效</view>
-        </view>
+        <block wx:if="{{qrPath}}">
+          <view class="comic-copy">保持手机停在这一页，把屏幕举到眼镜前，让下方的二维码完整落入眼镜扫码框，稍微拿稳。</view>
+          <view class="qr-area">
+            <image class="qr-image" src="{{qrPath}}" mode="widthFix" aria-label="眼镜身份绑定二维码" show-menu-by-longpress="{{false}}" />
+            <view class="countdown">{{qrSeconds}} 秒后失效</view>
+          </view>
+          <view class="binding-tips">
+            <view><text class="binding-tip-title">确认成功</text> 眼镜会显示「眼镜绑定成功」并返回游戏首页。小程序首页显示「眼镜已绑定」即可开玩。</view>
+            <view><text class="binding-tip-title">二维码扫不到</text> 试着调亮手机屏幕，避开反光。若眼镜提示「扫码未完成」，单击退出，再选「扫码绑定微信」。</view>
+            <view><text class="binding-tip-title">绑定码已过期</text> 每个码有效期为 2 分钟。过期后留在本页等新码，刷新失败时点「重试获取绑定码」。</view>
+            <view><text class="binding-tip-title">提示已有绑定</text> 请用原微信账号在小程序首页点「解除眼镜绑定」，再用新账号重新扫码。</view>
+          </view>
+        </block>
         <button wx:elif="{{error}}" class="primary panel-button" disabled="{{busy}}" bindtap="retryBindingCode">重试获取绑定码</button>
         <view wx:else class="empty-qr" role="status">{{!bindingStatusKnown ? '正在确认眼镜绑定状态。' : (qrExpired ? '绑定码已过期，正在刷新。' : '正在生成绑定码。')}}</view>
       </block>
