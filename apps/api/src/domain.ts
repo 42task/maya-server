@@ -32,6 +32,11 @@ export interface WeeklyResult {
 }
 export const avatarPath = (digest: unknown, userId: string): string | null => typeof digest === 'string' && /^[a-f0-9]{64}$/.test(digest) && /^[1-9][0-9]{0,19}$/.test(userId) ? '/avatars/' + userId + '/' + digest + '.webp' : null;
 export interface Binding { userId: string; expiresAt: string }
+export function normalizePhone(value: string): string | null {
+  const clean = value.replace(/[\s()-]/g, '');
+  const normal = /^1\d{10}$/.test(clean) ? '+86' + clean : clean;
+  return /^\+[1-9]\d{6,14}$/.test(normal) ? normal : null;
+}
 export function publicUser(user: User) {
   const phone = user.phone;
   return { id: user.id, nickname: user.nickname, avatarUrl: user.avatarUrl ?? null, phoneVerified: !!phone,
@@ -102,6 +107,7 @@ export interface Tickets {
 export interface WeChat {
   login(code: string): Promise<{ openid: string }>;
   phone(code: string): Promise<string>;
+  checkText?(content: string, openid: string): Promise<'pass' | 'review' | 'risky'>;
 }
 export interface RokidVerifier {
   verify(accountId: string, accountCode: string): Promise<boolean>;

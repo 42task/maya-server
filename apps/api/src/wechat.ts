@@ -3,15 +3,23 @@ import { ApiError, type WeChat } from './domain.ts';
 const MAX_CODE_BYTES = 1024 * 1024;
 const PNG_MAGIC = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const INVALID_TOKEN_CODES = [40001, 40014, 42001];
+const WECHAT_TIMEOUT_MS = 8000;
+const MAINLAND_PHONE = /(?:\+?86[\s-]?)?1[3-9]\d(?:[\s-]?\d){8}/g;
+
+type TextModerationDecision = 'pass' | 'review' | 'risky';
+
+function textModerationUnavailable() {
+  return new ApiError(503, 'CONTENT_MODERATION_UNAVAILABLE', '留言审核暂时不可用，请稍后重试');
+}
 
 export class WeChatHttp implements WeChat {
   private appId: string; private appSecret: string;
   private cached: { token: string; until: number } | null = null;
-  private pending: Promise<string> | null = null;
+  private pending: { promise: Promise<string>; forced: boolean } | null = null;
   constructor(appId: string, appSecret: string) { this.appId = appId; this.appSecret = appSecret; }
-  private async json(url: string, body?: object): Promise<Record<string, any>> {
+  private async json(url: string, body?: object, signal = AbortSignal.timeout(WECHAT_TIMEOUT_MS)): Promise<Record<string, any>> {
     let response: Response;
-    try { response = await fetch(url, { signal: AbortSignal.timeout(8000), ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) }); }
+    try { response = await fetch(url, { signal, redirect: 'error', ...(body ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) } : {}) }); }
     catch { throw new ApiError(502, 'WECHAT_UNAVAILABLE', '微信服务暂时不可用，请稍后重试'); }
     if (!response.ok) throw new ApiError(502, 'WECHAT_UNAVAILABLE', '微信服务暂时不可用');
     try {
@@ -22,7 +30,7 @@ export class WeChatHttp implements WeChat {
   }
   private async binary(url: string, body: object): Promise<{ response: Response; bytes: Buffer }> {
     let response: Response;
-    try { response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(8000), redirect: 'error' }); }
+    try { response = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(WECHAT_TIMEOUT_MS), redirect: 'error' }); }
     catch { throw new ApiError(502, 'WECHAT_UNAVAILABLE', '微信服务暂时不可用，请稍后重试'); }
     const invalidImage = () => new ApiError(502, 'WECHAT_QR_UNAVAILABLE', '微信小程序码暂时不可用，请稍后重试');
     if (Number(response.headers.get('content-length')) > MAX_CODE_BYTES) {
@@ -56,19 +64,69 @@ export class WeChatHttp implements WeChat {
     if (r.errcode || typeof r.openid !== 'string' || !r.openid || r.openid.length > 128) throw new ApiError(401, 'WECHAT_LOGIN_FAILED', '微信登录失败，请重新登录');
     return { openid: r.openid };
   }
-  private async accessToken() {
+  private async accessToken(rejectedToken?: string): Promise<string> {
+    if (rejectedToken !== undefined) this.invalidateToken(rejectedToken);
     if (this.cached && this.cached.until > Date.now()) return this.cached.token;
-    if (this.pending) return this.pending;
-    this.pending = (async () => {
-      const r = await this.json('https://api.weixin.qq.com/cgi-bin/stable_token', { grant_type: 'client_credential', appid: this.appId, secret: this.appSecret, force_refresh: false });
+    const pending = this.pending;
+    if (pending) {
+      const token = await pending.promise;
+      if (pending.forced || token !== rejectedToken) return token;
+      return this.accessToken(rejectedToken);
+    }
+    const forced = rejectedToken !== undefined;
+    const promise = (async () => {
+      const r = await this.json('https://api.weixin.qq.com/cgi-bin/stable_token', { grant_type: 'client_credential', appid: this.appId, secret: this.appSecret, force_refresh: forced });
       if (r.errcode || typeof r.access_token !== 'string' || !r.access_token || !Number.isFinite(r.expires_in) || r.expires_in < 60) throw new ApiError(503, 'WECHAT_CONFIGURATION', '微信接口凭据配置不可用');
       this.cached = { token: r.access_token, until: Date.now() + (r.expires_in - 60) * 1000 };
       return this.cached.token;
     })();
-    try { return await this.pending; } finally { this.pending = null; }
+    this.pending = { promise, forced };
+    try { return await promise; } finally { this.pending = null; }
   }
   private invalidateToken(token: string) {
     if (this.cached?.token === token) this.cached = null;
+  }
+  private async requestTextModeration(content: string, openid: string, signal: AbortSignal): Promise<TextModerationDecision> {
+    const body = { content, openid, version: 2, scene: 2 };
+    const request = (token: string) => {
+      signal.throwIfAborted();
+      return this.json('https://api.weixin.qq.com/wxa/msg_sec_check?access_token=' + encodeURIComponent(token), body, signal);
+    };
+    let token = await this.accessToken();
+    let response = await request(token);
+    if (INVALID_TOKEN_CODES.includes(response.errcode)) {
+      signal.throwIfAborted();
+      token = await this.accessToken(token);
+      response = await request(token);
+      if (INVALID_TOKEN_CODES.includes(response.errcode)) this.invalidateToken(token);
+    }
+    const suggestion = typeof response.result?.suggest === 'string' ? response.result.suggest.trim().toLowerCase() : '';
+    if (response.errcode === 0 && (suggestion === 'pass' || suggestion === 'review' || suggestion === 'risky')) return suggestion;
+    throw textModerationUnavailable();
+  }
+  async checkText(content: string, openid: string): Promise<TextModerationDecision> {
+    if (typeof content !== 'string' || typeof openid !== 'string' || !openid || openid.length > 128 || /[\s\p{Cc}\p{Cf}]/u.test(openid)) {
+      throw textModerationUnavailable();
+    }
+    const normalized = content.normalize('NFKC').replace(/\r\n?/g, '\n').split('\n')
+      .map(line => line.trim()).join('\n').trim().replace(MAINLAND_PHONE, '[phone]');
+    if (!normalized) throw textModerationUnavailable();
+
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        controller.abort();
+        reject(textModerationUnavailable());
+      }, WECHAT_TIMEOUT_MS);
+    });
+    try {
+      return await Promise.race([this.requestTextModeration(normalized, openid, controller.signal), deadline]);
+    } catch {
+      throw textModerationUnavailable();
+    } finally {
+      clearTimeout(timer);
+    }
   }
   async adminLoginCode(scene: string, envVersion: 'release' | 'trial' | 'develop'): Promise<{ bytes: Buffer; contentType: 'image/png' | 'image/jpeg' }> {
     if (typeof scene !== 'string' || !/^[a-f0-9]{32}$/.test(scene) || !['release', 'trial', 'develop'].includes(envVersion)) throw new ApiError(422, 'INVALID_ADMIN_CODE', '管理员登录码参数不正确');
