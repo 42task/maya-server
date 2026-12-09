@@ -75,14 +75,14 @@
     </view>
 
     <block wx:if="{{bindingComicPage === 0}}">
-      <image class="comic-art" src="/assets/binding-open.webp" mode="widthFix" aria-label="码鸭拿起 Rokid AI Glasses" />
+      <image class="comic-art" src="/assets/binding-open.jpg" mode="widthFix" aria-label="码鸭拿起 Rokid AI Glasses" />
       <view class="comic-caption">
         <view class="comic-title">在眼镜里打开游戏</view>
         <view class="comic-copy">戴上 Rokid AI Glasses，进入「码鸭制造」首页。</view>
       </view>
     </block>
     <block wx:elif="{{bindingComicPage === 1}}">
-      <image class="comic-art" src="/assets/binding-scan.webp" mode="widthFix" aria-label="码鸭用眼镜对准手机屏幕上的二维码示意图标" />
+      <image class="comic-art" src="/assets/binding-scan.jpg" mode="widthFix" aria-label="码鸭用眼镜对准手机屏幕上的二维码示意图标" />
       <view class="comic-caption">
         <view class="comic-title">选中「扫码绑定微信」</view>
         <view class="comic-copy">等这个选项亮起，单击镜腿。首次扫码时，请允许眼镜使用摄像头。</view>

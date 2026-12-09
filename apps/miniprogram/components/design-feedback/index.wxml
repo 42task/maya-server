@@ -25,7 +25,7 @@
   <view class="community-header">
     <view class="board-hero">
       <view class="hero-avatar" aria-hidden="{{true}}">
-        <image class="hero-duck" src="/assets/maya-feedback.webp" mode="aspectFit" />
+        <image class="hero-duck" src="/assets/maya-feedback.png" mode="aspectFit" />
       </view>
       <view class="hero-copy">
         <view class="hero-title" aria-role="heading">码鸭设计社区</view>
@@ -57,8 +57,8 @@
     <official-announcements wx:if="{{tab === 'official'}}" id="community-announcements" compact="{{true}}" focus-id="{{announcementFocusId}}" />
     <view wx:if="{{tab === 'public' && !searchOpen && !searchQuery && !searching && !searchError && !composerOpen}}" class="community-news">
       <button class="news-banner" data-tab="official" bindtap="selectTab" aria-label="查看官方通告">
-        <image class="news-fallback-art" src="/assets/maya-feedback.webp" mode="aspectFit" aria-hidden="{{true}}" />
-        <image class="news-art" src="/assets/design-news-banner.webp" mode="aspectFill" aria-hidden="{{true}}" />
+        <image class="news-fallback-art" src="/assets/maya-feedback.png" mode="aspectFit" aria-hidden="{{true}}" />
+        <image class="news-art" src="/assets/design-news-banner.jpg" mode="aspectFill" aria-hidden="{{true}}" />
         <view class="news-banner-copy">
           <text class="news-banner-title">官方通告</text>
           <text class="news-banner-link">查看游戏更新 <text aria-hidden="{{true}}">›</text></text>

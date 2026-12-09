@@ -10,7 +10,7 @@
   <view wx:if="{{items.length}}" class="announcements-list">
     <view wx:for="{{items}}" wx:key="id" id="announcement-{{item.id}}" class="announcement {{item.id === focusId ? 'announcement-focused' : ''}}">
       <view wx:if="{{compact}}" class="announcement-byline">
-        <image class="announcement-avatar" src="/assets/maya-feedback.webp" mode="aspectFill" aria-hidden="{{true}}" />
+        <image class="announcement-avatar" src="/assets/maya-feedback.png" mode="aspectFill" aria-hidden="{{true}}" />
         <view>
           <view class="announcement-author">码鸭官方</view>
           <view wx:if="{{item.dateLabel}}" class="announcement-date">{{item.dateLabel}}</view>
