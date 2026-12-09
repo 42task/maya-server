@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { ApiError, normalizePhone } from './domain.ts';
+import { ApiError, AVATAR_ORIGIN, avatarPath, normalizePhone } from './domain.ts';
 import type { MysqlStore } from './store.ts';
 import { optionalCursor, TimeIdCursor } from './time-id-cursor.ts';
 
@@ -25,6 +25,8 @@ export interface FeedbackAttempt {
 
 const retryableSql = `(f.status='error' OR (f.status='pending' AND f.lease_expires_at<=UTC_TIMESTAMP(3)))`;
 const itemColumns = 'f.id,f.nickname,f.title,f.content,f.created_at,f.status,f.parent_id';
+const authorColumns = itemColumns + ',f.user_id,u.avatar_hash';
+const visibleColumns = itemColumns + ',f.user_id,f.avatar_hash';
 const reactionColumns = `(SELECT COUNT(*) FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.reaction='like') AS likes,
   (SELECT COUNT(*) FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.reaction='dislike') AS dislikes,
   (SELECT r.reaction FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.user_id=?) AS my_reaction`;
@@ -102,7 +104,8 @@ function reactionView(row: RowDataPacket) {
 
 function publicItem(row: RowDataPacket) {
   const { content, createdAt } = ownItem(row);
-  return { ...reactionView(row), nickname: row.nickname as string, content, createdAt };
+  const avatar = avatarPath(row.avatar_hash, String(row.user_id));
+  return { ...reactionView(row), nickname: row.nickname as string, avatarUrl: avatar ? AVATAR_ORIGIN + avatar : null, content, createdAt };
 }
 
 export class DesignFeedbackStore {
@@ -143,28 +146,33 @@ export class DesignFeedbackStore {
     }
     const [visible, mine, canPost] = await Promise.all([
       this.store.rows(`WITH heads AS (
-        SELECT ${itemColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' ${searchFilter} ${boundary.sql}
+        SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
+        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' AND f.deleted_at IS NULL ${searchFilter} ${boundary.sql}
         ORDER BY f.created_at DESC,f.id DESC LIMIT ${boardPageSize + 1}
       ), visible AS (
         SELECT * FROM heads
         UNION ALL
         SELECT preview.* FROM heads h JOIN LATERAL (
-          SELECT ${itemColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-          WHERE u.appid=? AND f.parent_id=h.id AND f.status='approved'
+          SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
+          WHERE u.appid=? AND f.parent_id=h.id AND f.status='approved' AND f.deleted_at IS NULL
           ORDER BY f.created_at DESC,f.id DESC LIMIT ${replyPageSize + 1}
         ) preview ON TRUE
       )
-      SELECT ${itemColumns},${reactionColumns} FROM visible f ORDER BY f.created_at DESC,f.id DESC`,
-      [appId, ...searchValues, ...boundary.values, appId, userId]),
+      SELECT ${visibleColumns},${reactionColumns},
+        CASE WHEN f.parent_id IS NULL THEN (
+          SELECT COUNT(*) FROM game_design_feedback r JOIN game_user a ON a.id=r.user_id
+          WHERE r.parent_id=f.id AND r.status='approved' AND r.deleted_at IS NULL AND a.appid=?
+        ) END AS reply_count
+      FROM visible f ORDER BY f.created_at DESC,f.id DESC`,
+      [appId, ...searchValues, ...boundary.values, appId, userId, appId]),
       userId === null ? [] : this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f
-        WHERE f.user_id=? ORDER BY f.created_at DESC,f.id DESC LIMIT 20`, [userId]),
+        WHERE f.user_id=? AND f.deleted_at IS NULL ORDER BY f.created_at DESC,f.id DESC LIMIT 20`, [userId]),
       userId === null ? false : this.isBound(this.store.pool, userId),
     ]);
     const heads = [], replies = new Map<string, ReturnType<typeof publicItem>[]>();
     for (const row of visible) {
       const item = publicItem(row);
-      if (row.parent_id === null) heads.push({ ...item, title: row.title as string | null });
+      if (row.parent_id === null) heads.push({ ...item, title: row.title as string | null, replyCount: Number(row.reply_count) });
       else {
         const thread = replies.get(row.parent_id) ?? [];
         thread.push(item);
@@ -185,12 +193,12 @@ export class DesignFeedbackStore {
     const boundary = this.cursors.condition(cursor, scope, positionColumns);
     const rows = await this.store.rows(`WITH parent AS (
       SELECT p.id FROM game_design_feedback p JOIN game_user a ON a.id=p.user_id
-      WHERE p.id=? AND a.appid=? AND p.parent_id IS NULL AND p.status='approved'
+      WHERE p.id=? AND a.appid=? AND p.parent_id IS NULL AND p.status='approved' AND p.deleted_at IS NULL
     )
-    SELECT ${itemColumns},${reactionColumns} FROM parent p
+    SELECT ${visibleColumns},${reactionColumns} FROM parent p
     LEFT JOIN LATERAL (
-      SELECT ${itemColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-      WHERE u.appid=? AND f.parent_id=p.id AND f.status='approved' ${boundary.sql}
+      SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
+      WHERE u.appid=? AND f.parent_id=p.id AND f.status='approved' AND f.deleted_at IS NULL ${boundary.sql}
       ORDER BY f.created_at DESC,f.id DESC LIMIT ${replyPageSize + 1}
     ) f ON TRUE
     ORDER BY f.created_at DESC,f.id DESC`, [parentId, appId, userId, appId, ...boundary.values]);
@@ -206,9 +214,10 @@ export class DesignFeedbackStore {
       // eligibility, deduplication and durable intake therefore commit together.
       const owner = await this.player(db, appId, userId, true);
       if (!await this.isBound(db, userId)) throw new ApiError(403, 'DESIGN_FEEDBACK_BINDING_REQUIRED', '绑定眼镜后即可参与游戏设计');
-      const [existing] = await this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f
+      const [existing] = await this.store.rows(`SELECT ${itemColumns},f.deleted_at FROM game_design_feedback f
         WHERE user_id=? AND submission_id=?`, [userId, submissionId], db);
       if (existing) {
+        if (existing.deleted_at !== null) throw notFound();
         if (title !== existing.title || content !== existing.content || parentId !== existing.parent_id) {
           throw new ApiError(409, 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT', '提交编号已用于另一条留言');
         }
@@ -216,7 +225,8 @@ export class DesignFeedbackStore {
       }
       if (parentId !== null) {
         const [parent] = await this.store.rows(`SELECT f.id FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-          WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.parent_id IS NULL`, [parentId, appId], db);
+          WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.parent_id IS NULL AND f.deleted_at IS NULL
+          FOR SHARE OF f`, [parentId, appId], db);
         if (!parent) throw new ApiError(404, 'DESIGN_FEEDBACK_PARENT_NOT_FOUND', '可回复的留言不存在');
       }
       const id = newId(), attemptId = newId();
@@ -234,9 +244,26 @@ export class DesignFeedbackStore {
       // An older attempt cannot publish after the lease is reclaimed.
       await db.execute(`UPDATE game_design_feedback SET status=?,attempt_id=NULL,lease_expires_at=NULL,
         published_at=IF(?='approved',UTC_TIMESTAMP(3),NULL)
-        WHERE id=? AND status='pending' AND attempt_id=? AND lease_expires_at>UTC_TIMESTAMP(3)`,
+        WHERE id=? AND deleted_at IS NULL AND status='pending' AND attempt_id=? AND lease_expires_at>UTC_TIMESTAMP(3)`,
       [status, status, attempt.item.id, attempt.attemptId]);
       return this.item(db, attempt.item.id);
+    });
+  }
+
+  async remove(appId: string, userId: string, id: string) {
+    return this.store.transaction(async db => {
+      await this.player(db, appId, userId);
+      const [post] = await this.store.rows(`SELECT deleted_at FROM game_design_feedback
+        WHERE id=? AND user_id=? AND parent_id IS NULL FOR UPDATE`, [id, userId], db);
+      if (!post) throw notFound();
+      if (post.deleted_at === null) {
+        // Reply insertion holds a shared lock on this parent until its transaction commits.
+        await db.execute(`UPDATE game_design_feedback f
+          SET f.deleted_at=UTC_TIMESTAMP(3),f.attempt_id=NULL,f.lease_expires_at=NULL
+          WHERE f.deleted_at IS NULL AND (f.id=? OR f.parent_id=?)
+            AND EXISTS (SELECT 1 FROM game_user u WHERE u.id=f.user_id AND u.appid=?)`, [id, id, appId]);
+      }
+      return { ok: true as const };
     });
   }
 
@@ -246,10 +273,10 @@ export class DesignFeedbackStore {
       // Serialize responses for the same post so returned counts include the
       // committed choices from parallel voters as well as this transaction.
       const [target] = await this.store.rows(`SELECT f.id FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-        WHERE f.id=? AND u.appid=? AND f.status='approved'
+        WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.deleted_at IS NULL
           AND (f.parent_id IS NULL OR EXISTS (
             SELECT 1 FROM game_design_feedback p JOIN game_user a ON a.id=p.user_id
-            WHERE p.id=f.parent_id AND a.appid=u.appid AND p.parent_id IS NULL AND p.status='approved'
+            WHERE p.id=f.parent_id AND a.appid=u.appid AND p.parent_id IS NULL AND p.status='approved' AND p.deleted_at IS NULL
           )) FOR UPDATE OF f`, [id, appId], db);
       if (!target) throw notFound();
       if (reaction === null) {
@@ -267,8 +294,9 @@ export class DesignFeedbackStore {
     const rows = await this.store.rows(`SELECT ${itemColumns},${retryableSql} AS retryable,
       p.title AS parent_title,p.content AS parent_content
       FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-      LEFT JOIN game_design_feedback p ON p.id=f.parent_id
-      WHERE u.appid=? AND f.status IN ('pending','review','error')
+      LEFT JOIN game_design_feedback p ON p.id=f.parent_id AND p.deleted_at IS NULL
+      WHERE u.appid=? AND f.deleted_at IS NULL AND f.status IN ('pending','review','error')
+        AND (f.parent_id IS NULL OR p.id IS NOT NULL)
       ORDER BY CASE WHEN f.status='review' THEN 0 WHEN ${retryableSql} THEN 1 ELSE 2 END,
         f.created_at ASC,f.id ASC LIMIT ?`, [appId, limit]);
     return rows.map(row => ({ ...ownItem(row), nickname: row.nickname as string, retryable: Boolean(Number(row.retryable)),
@@ -301,14 +329,14 @@ export class DesignFeedbackStore {
   }
 
   private async item(db: PoolConnection, id: string) {
-    const [row] = await this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f WHERE f.id=?`, [id], db);
+    const [row] = await this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f WHERE f.id=? AND f.deleted_at IS NULL`, [id], db);
     if (!row) throw notFound();
     return ownItem(row);
   }
 
   private async lockedForAdmin(db: PoolConnection, appId: string, id: string) {
     const [row] = await this.store.rows(`SELECT ${itemColumns},u.openid,${retryableSql} AS retryable
-      FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id WHERE f.id=? AND u.appid=? FOR UPDATE OF f`, [id, appId], db);
+      FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id WHERE f.id=? AND u.appid=? AND f.deleted_at IS NULL FOR UPDATE OF f`, [id, appId], db);
     if (!row) throw notFound();
     return row;
   }

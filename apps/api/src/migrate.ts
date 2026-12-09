@@ -103,6 +103,11 @@ export async function migrate(store: MysqlStore) {
     }
     await db.query(await readFile(new URL('../database/016-announcements.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('../database/017-campaign-progress.sql', import.meta.url), 'utf8'));
+    const [feedbackDeletion] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='deleted_at' LIMIT 1");
+    if (!feedbackDeletion.length) {
+      await db.query(await readFile(new URL('../database/018-design-feedback-deletion.sql', import.meta.url), 'utf8'));
+    }
   } catch (error) {
     failed = true;
     migrationError = error;

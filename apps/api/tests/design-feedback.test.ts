@@ -59,6 +59,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
       return { items: [], mine: [], canPost: userId !== null && bound, nextCursor: null };
     },
     async replies() { throw new Error('Moderation must not fetch replies'); },
+    async remove() { throw new Error('Moderation must not remove posts'); },
     async react(actualApp, userId, id, reaction) {
       assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(id, item.id); assert.equal(bound, false);
       return { id, likes: reaction === 'like' ? 1 : 0, dislikes: reaction === 'dislike' ? 1 : 0, myReaction: reaction };
@@ -166,7 +167,7 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   const responseShape = { items: [], mine: [], canPost: false, nextCursor: null };
   const unexpected = async () => { throw new Error('Search must only call the read method'); };
   const repository: DesignFeedbackRepository = {
-    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected, replies: unexpected,
+    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected, remove: unexpected, replies: unexpected,
     async list(app, userId, search, cursor) { calls.push({ app, userId, search, cursor }); return responseShape; },
   };
   const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, publicOrigin: origin,
@@ -256,7 +257,7 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
   const feedCalls: unknown[][] = [], replyCalls: unknown[][] = [];
   const unexpected = async () => { throw new Error('Pagination must not change stored data'); };
   const repository: DesignFeedbackRepository = {
-    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected,
+    start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected, remove: unexpected,
     async list(...args) {
       feedCalls.push(args);
       return { items: [], mine: [], canPost: false, nextCursor: 'opaque-board-token' };
@@ -308,4 +309,53 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
     [appId, null, headId, null], [appId, owner.id, headId, 'opaque-reply-token'],
     [appId, admin.id, headId, 'opaque-reply-token'],
   ]);
+});
+
+test('HTTP feedback deletion only forwards a mini account and a valid top-level target ID', async t => {
+  const store = new MemoryStore(), tickets = new MemoryTickets(), appId = 'wx-test-feedback-delete';
+  const owner = await store.login(appId, 'delete-owner');
+  const miniToken = secret(), deviceToken = secret();
+  const expiresAt = new Date(Date.now() + 60_000).toISOString();
+  await store.createSession({ hash: hash(miniToken), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt });
+  await store.createSession({ hash: hash(deviceToken), userId: owner.id, kind: 'device', agentDeviceId: null, expiresAt });
+  const unexpected = async () => { throw new Error('Deletion must only call remove'); };
+  const calls: unknown[][] = [];
+  const repository: DesignFeedbackRepository = {
+    start: unexpected, finish: unexpected, list: unexpected, replies: unexpected, react: unexpected,
+    queue: unexpected, decide: unexpected, retry: unexpected,
+    async remove(...args) {
+      calls.push(args);
+      return { ok: true };
+    },
+  };
+  const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, designFeedback: repository,
+    adminPassword: 'design-feedback-test-password', publicOrigin: 'https://feedback.test' });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+
+  const id = 'a'.repeat(32);
+  const base = 'http://127.0.0.1:' + address.port + '/api/v1/games';
+  const remove = (target: string, token?: string, gameId = GAME_ID) => fetch(
+    base + '/' + gameId + '/design-feedback/' + target,
+    { method: 'DELETE', headers: token ? { Authorization: 'Bearer ' + token } : {} },
+  );
+  for (const [response, status, code] of [
+    [await remove(id), 401, 'LOGIN_REQUIRED'],
+    [await remove(id, deviceToken), 401, 'LOGIN_REQUIRED'],
+    [await remove('invalid', miniToken), 404, 'DESIGN_FEEDBACK_NOT_FOUND'],
+    [await remove(id, miniToken, 'wrong-game'), 404, 'GAME_NOT_FOUND'],
+  ] as const) {
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).error.code, code);
+  }
+  assert.deepEqual(calls, []);
+  for (let i = 0; i < 2; i++) {
+    const response = await remove(id, miniToken);
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
+  }
+  assert.deepEqual(calls, [[appId, owner.id, id], [appId, owner.id, id]]);
 });
