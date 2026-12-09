@@ -1,6 +1,6 @@
 # 码鸭制造后端与 Admin
 
-跨电脑 Codex 接手见 [CODEX_HANDOFF.md](CODEX_HANDOFF.md)。本次完整开发快照使用 `codex/handoff-20261208` 分支。
+跨电脑开发从 `main` 接手。配套眼镜仓库的克隆与同步步骤见接手文档。[CODEX_HANDOFF.md](CODEX_HANDOFF.md)
 
 Node.js 24 / TypeScript / Express 5 API、原生 Admin、微信小程序、MySQL 8.4 和 Redis 8.4。服务域名 `https://g.4mr.cn`，微信 AppID `wx2675a606d3bd242c`。小程序源码在 [apps/miniprogram](apps/miniprogram/README.md)，直接导入微信开发者工具；AIUI 源码在独立工程维护。接口契约见 [CONTRACT.md](CONTRACT.md)。
 
