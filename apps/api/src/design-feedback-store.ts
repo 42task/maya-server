@@ -98,6 +98,10 @@ function ownItem(row: RowDataPacket): DesignFeedbackItem {
   };
 }
 
+export function withReplyDeletionPermission(item: DesignFeedbackItem) {
+  return item.parentId === null ? item : { ...item, canDelete: true as const };
+}
+
 function reactionView(row: RowDataPacket) {
   return { id: row.id as string, likes: Number(row.likes), dislikes: Number(row.dislikes), myReaction: row.my_reaction as FeedbackReaction };
 }
@@ -106,6 +110,10 @@ function publicItem(row: RowDataPacket) {
   const { content, createdAt } = ownItem(row);
   const avatar = avatarPath(row.avatar_hash, String(row.user_id));
   return { ...reactionView(row), nickname: row.nickname as string, avatarUrl: avatar ? AVATAR_ORIGIN + avatar : null, content, createdAt };
+}
+
+function publicReply(row: RowDataPacket, userId: string | null) {
+  return { ...publicItem(row), canDelete: userId !== null && String(row.user_id) === userId };
 }
 
 export class DesignFeedbackStore {
@@ -169,13 +177,13 @@ export class DesignFeedbackStore {
         WHERE f.user_id=? AND f.deleted_at IS NULL ORDER BY f.created_at DESC,f.id DESC LIMIT 20`, [userId]),
       userId === null ? false : this.isBound(this.store.pool, userId),
     ]);
-    const heads = [], replies = new Map<string, ReturnType<typeof publicItem>[]>();
+    const heads = [], replies = new Map<string, ReturnType<typeof publicReply>[]>();
     for (const row of visible) {
-      const item = publicItem(row);
-      if (row.parent_id === null) heads.push({ ...item, title: row.title as string | null, replyCount: Number(row.reply_count) });
-      else {
+      if (row.parent_id === null) {
+        heads.push({ ...publicItem(row), title: row.title as string | null, replyCount: Number(row.reply_count) });
+      } else {
         const thread = replies.get(row.parent_id) ?? [];
-        thread.push(item);
+        thread.push(publicReply(row, userId));
         replies.set(row.parent_id, thread);
       }
     }
@@ -184,7 +192,7 @@ export class DesignFeedbackStore {
       const preview = this.cursors.page(replies.get(item.id) ?? [], replyPageSize, [appId, 'replies', item.id], createdAt);
       return { ...item, replies: preview.items, nextReplyCursor: preview.nextCursor };
     });
-    return { items, mine: mine.map(ownItem), canPost, nextCursor: page.nextCursor };
+    return { items, mine: mine.map(row => withReplyDeletionPermission(ownItem(row))), canPost, nextCursor: page.nextCursor };
   }
 
   async replies(appId: string, userId: string | null, parentId: string, cursor: string | null = null) {
@@ -204,7 +212,7 @@ export class DesignFeedbackStore {
     ORDER BY f.created_at DESC,f.id DESC`, [parentId, appId, userId, appId, ...boundary.values]);
     if (rows.length === 0) throw notFound();
     // The visible parent still produces one null-extended row when no replies match.
-    return this.cursors.page(rows[0].id === null ? [] : rows.map(publicItem), replyPageSize, scope, createdAt);
+    return this.cursors.page(rows[0].id === null ? [] : rows.map(row => publicReply(row, userId)), replyPageSize, scope, createdAt);
   }
 
   async start(appId: string, userId: string, content: string, submissionId: string,
@@ -253,10 +261,15 @@ export class DesignFeedbackStore {
   async remove(appId: string, userId: string, id: string) {
     return this.store.transaction(async db => {
       await this.player(db, appId, userId);
-      const [post] = await this.store.rows(`SELECT deleted_at FROM game_design_feedback
-        WHERE id=? AND user_id=? AND parent_id IS NULL FOR UPDATE`, [id, userId], db);
-      if (!post) throw notFound();
-      if (post.deleted_at === null) {
+      const [target] = await this.store.rows(`SELECT deleted_at,parent_id FROM game_design_feedback
+        WHERE id=? AND user_id=? FOR UPDATE`, [id, userId], db);
+      if (!target) throw notFound();
+      if (target.deleted_at !== null) return { ok: true as const };
+      if (target.parent_id !== null) {
+        await db.execute(`UPDATE game_design_feedback
+          SET deleted_at=UTC_TIMESTAMP(3),attempt_id=NULL,lease_expires_at=NULL
+          WHERE id=?`, [id]);
+      } else {
         // Reply insertion holds a shared lock on this parent until its transaction commits.
         await db.execute(`UPDATE game_design_feedback f
           SET f.deleted_at=UTC_TIMESTAMP(3),f.attempt_id=NULL,f.lease_expires_at=NULL

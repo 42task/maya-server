@@ -91,9 +91,10 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   t.after(() => { server.close(); server.closeAllConnections(); });
   const base = `http://127.0.0.1:${address.port}/api/v1`;
   const path = `/games/${GAME_ID}/design-feedback`;
-  const submit = (bearer?: string) => fetch(base + path, { method: 'POST', headers: {
+  const submit = (bearer?: string, replying = false) => fetch(base + path, { method: 'POST', headers: {
     'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}),
-  }, body: JSON.stringify({ title: ' ' + item.title + ' ', content: item.content, submissionId: 'feedback-test-key-2', openid: 'attacker', status: 'approved', userId: 'wrong' }) });
+  }, body: JSON.stringify({ ...(replying ? { parentId: item.id } : { title: ' ' + item.title + ' ' }),
+    content: item.content, submissionId: 'feedback-test-key-2', openid: 'attacker', status: 'approved', userId: 'wrong' }) });
   assert.equal((await submit()).status, 401);
   assert.equal((await submit(token)).status, 403);
   assert.equal(calls, 0);
@@ -152,6 +153,10 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.equal(adminReplied.status, 200);
   assert.deepEqual(await adminReplied.json(), { item: { ...reply, status: 'approved' } });
   assert.equal(calls, 8);
+  result = 'review';
+  const miniReplied = await submit(token, true);
+  assert.equal(miniReplied.status, 200);
+  assert.deepEqual(await miniReplied.json(), { item: { ...reply, status: 'review', canDelete: true } });
 });
 
 test('HTTP feedback search requires mini login for complete phone numbers, keeps search bodies private and rate-limits', async t => {
@@ -252,8 +257,8 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
   await store.createSession({ hash: hash(adminToken), userId: admin.id, kind: 'admin', agentDeviceId: null, expiresAt });
   await store.createSession({ hash: hash(deviceToken), userId: owner.id, kind: 'device', agentDeviceId: null, expiresAt });
   const headId = 'a'.repeat(32), replyId = 'b'.repeat(32);
-  const ownerChoice = { id: replyId, nickname: '回复者', content: '一条回复', likes: 1, dislikes: 0,
-    createdAt: '2026-01-01T04:00:00.123Z', myReaction: 'like' as const };
+  const ownerChoice = { id: replyId, nickname: '回复者', avatarUrl: null, content: '一条回复', likes: 1, dislikes: 0,
+    createdAt: '2026-01-01T04:00:00.123Z', myReaction: 'like' as const, canDelete: true };
   const feedCalls: unknown[][] = [], replyCalls: unknown[][] = [];
   const unexpected = async () => { throw new Error('Pagination must not change stored data'); };
   const repository: DesignFeedbackRepository = {
@@ -265,7 +270,8 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
     async replies(...args) {
       replyCalls.push(args);
       const userId = args[1];
-      return { items: [{ ...ownerChoice, myReaction: userId === owner.id ? 'like' : null }], nextCursor: 'opaque-reply-token' };
+      const ownReply = userId === owner.id;
+      return { items: [{ ...ownerChoice, myReaction: ownReply ? 'like' : null, canDelete: ownReply }], nextCursor: 'opaque-reply-token' };
     },
   };
   const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, publicOrigin: origin,
@@ -295,7 +301,7 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
 
   const anonymous = await get(miniPath + replyPath);
   assert.equal(anonymous.status, 200);
-  assert.deepEqual(await anonymous.json(), { items: [{ ...ownerChoice, myReaction: null }], nextCursor: 'opaque-reply-token' });
+  assert.deepEqual(await anonymous.json(), { items: [{ ...ownerChoice, myReaction: null, canDelete: false }], nextCursor: 'opaque-reply-token' });
   const own = await get(miniPath + replyPath + '?cursor=opaque-reply-token', miniHeaders);
   assert.equal(own.status, 200);
   assert.deepEqual(await own.json(), { items: [ownerChoice], nextCursor: 'opaque-reply-token' });
@@ -311,7 +317,7 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
   ]);
 });
 
-test('HTTP feedback deletion only forwards a mini account and a valid top-level target ID', async t => {
+test('HTTP feedback deletion only forwards a mini account and a valid post or reply ID', async t => {
   const store = new MemoryStore(), tickets = new MemoryTickets(), appId = 'wx-test-feedback-delete';
   const owner = await store.login(appId, 'delete-owner');
   const miniToken = secret(), deviceToken = secret();
@@ -336,7 +342,7 @@ test('HTTP feedback deletion only forwards a mini account and a valid top-level 
   assert.ok(address && typeof address !== 'string');
   t.after(() => { server.close(); server.closeAllConnections(); });
 
-  const id = 'a'.repeat(32);
+  const id = 'a'.repeat(32), replyId = 'b'.repeat(32);
   const base = 'http://127.0.0.1:' + address.port + '/api/v1/games';
   const remove = (target: string, token?: string, gameId = GAME_ID) => fetch(
     base + '/' + gameId + '/design-feedback/' + target,
@@ -352,10 +358,10 @@ test('HTTP feedback deletion only forwards a mini account and a valid top-level 
     assert.equal((await response.json()).error.code, code);
   }
   assert.deepEqual(calls, []);
-  for (let i = 0; i < 2; i++) {
-    const response = await remove(id, miniToken);
+  for (const targetId of [id, replyId, replyId]) {
+    const response = await remove(targetId, miniToken);
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true });
   }
-  assert.deepEqual(calls, [[appId, owner.id, id], [appId, owner.id, id]]);
+  assert.deepEqual(calls, [[appId, owner.id, id], [appId, owner.id, replyId], [appId, owner.id, replyId]]);
 });

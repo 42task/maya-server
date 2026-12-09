@@ -7,7 +7,7 @@ import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { campaignUpdate } from './campaign.ts';
-import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
+import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
@@ -368,7 +368,8 @@ export function createApp(o: AppOptions) {
   route('post', '/games/:gameId/design-feedback', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req, ['mini']);
-    return submitFeedback(user.id, req.body);
+    const { item } = await submitFeedback(user.id, req.body);
+    return { item: withReplyDeletionPermission(item) };
   });
   route('post', '/games/:gameId/design-feedback/search', async req => {
     const userId = await feedbackViewer(req, 'search', 30);

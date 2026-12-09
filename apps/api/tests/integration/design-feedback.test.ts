@@ -144,14 +144,14 @@ test('MySQL replies are one-level, AppID-scoped and invisible until moderation a
   await assert.rejects(feedback.start(appId, responder.id, reply.item.content, replyKey), { code: 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT' });
   const publicThread = async () => (await feedback.list(appId, null)).items.find(item => item.id === head.item.id);
   assert.deepEqual((await publicThread())?.replies, []);
-  assert.deepEqual((await feedback.list(appId, responder.id)).mine.find(item => item.id === reply.item.id), reply.item);
+  assert.deepEqual((await feedback.list(appId, responder.id)).mine.find(item => item.id === reply.item.id), { ...reply.item, canDelete: true });
   const queueItem = (await feedback.queue(appId, 100)).find(item => item.id === reply.item.id);
   assert.equal(queueItem?.parentContent, head.item.content);
   assert.equal(queueItem?.parentTitle, head.item.title);
   await assert.rejects(feedback.react(appId, author.id, reply.item.id, 'like'), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
   await feedback.finish(reply.attempt, 'approved');
   await assert.rejects(feedback.start(appId, author.id, '不接受二级回复', feedbackId(), reply.item.id), { code: 'DESIGN_FEEDBACK_PARENT_NOT_FOUND' });
-  assert.deepEqual((await publicThread())?.replies, [{ id: reply.item.id, nickname: '回复玩家', avatarUrl: null, content: reply.item.content, createdAt: reply.item.createdAt, likes: 0, dislikes: 0, myReaction: null }]);
+  assert.deepEqual((await publicThread())?.replies, [{ id: reply.item.id, nickname: '回复玩家', avatarUrl: null, content: reply.item.content, createdAt: reply.item.createdAt, likes: 0, dislikes: 0, myReaction: null, canDelete: false }]);
   const anonymous = await feedback.list(appId, null);
   assert.equal(anonymous.items.some(item => item.id === reply.item.id), false);
   assert.deepEqual(anonymous.mine, []);
@@ -462,7 +462,10 @@ test('MySQL replies page through approved entries and protect thread and AppID v
   assert.ok(head?.nextReplyCursor);
   assert.equal(head.replyCount, 22);
   assert.equal(head.avatarUrl, avatarUrl);
-  assert.ok(head.replies.every(reply => reply.avatarUrl === avatarUrl));
+  assert.ok(head.replies.every(reply => reply.avatarUrl === avatarUrl && reply.canDelete === false));
+  const authorBoard = await feedback.list(pagingApp, author.id);
+  assert.ok(authorBoard.items.find(item => item.id === parentId)?.replies.every(reply => reply.canDelete === true));
+  assert.equal(authorBoard.mine.some(item => item.id === expected[21]), false);
   assert.deepEqual(head.replies.map(reply => reply.id), expected.slice(0, 10));
   assert.equal(board.items.find(item => item.id === otherParentId)?.nextReplyCursor, null);
   const initial = await feedback.replies(pagingApp, viewer.id, parentId);
@@ -479,6 +482,9 @@ test('MySQL replies page through approved entries and protect thread and AppID v
   const third = await feedback.replies(pagingApp, viewer.id, parentId, second.nextCursor);
   assert.deepEqual(third.items.map(reply => reply.id), expected.slice(20));
   assert.equal(third.nextCursor, null);
+  assert.ok(third.items.every(reply => reply.canDelete === false));
+  const authorThird = await feedback.replies(pagingApp, author.id, parentId, second.nextCursor);
+  assert.deepEqual(authorThird.items.map(reply => [reply.id, reply.canDelete]), expected.slice(20).map(id => [id, true]));
   assert.equal(new Set([...head.replies, ...second.items, ...third.items].map(reply => reply.id)).size, expected.length);
 
   const anonymous = await feedback.replies(pagingApp, null, parentId);
@@ -520,7 +526,7 @@ test('MySQL feedback authors can remove their own thread after unbinding, and al
     [appId, responder.id, postId, 'DESIGN_FEEDBACK_NOT_FOUND'],
     [otherApp, outsider.id, postId, 'DESIGN_FEEDBACK_NOT_FOUND'],
     [appId, outsider.id, postId, 'LOGIN_REQUIRED'],
-    [appId, responder.id, replyId, 'DESIGN_FEEDBACK_NOT_FOUND'],
+    [appId, author.id, replyId, 'DESIGN_FEEDBACK_NOT_FOUND'],
     [appId, author.id, feedbackId(), 'DESIGN_FEEDBACK_NOT_FOUND'],
   ]) {
     await assert.rejects(feedback.remove(app, user, id), { code });
@@ -573,4 +579,82 @@ test('MySQL feedback deletion prevents stale moderation and reuse of the origina
   const { items, mine } = await feedback.list(appId, author.id);
   assert.equal(items.some(row => row.id === item.id), false);
   assert.deepEqual(mine, []);
+});
+
+test('HTTP reply deletion preserves the parent and siblings and hides the target in all MySQL views', async t => {
+  const replyApp = 'wx' + randomBytes(8).toString('hex');
+  const author = await player('保留主帖', replyApp);
+  const responder = await player('删除回复', replyApp);
+  const outsider = await player('其他应用回复删除', otherApp);
+  const title = '回复删除搜索词';
+  const head = await feedback.start(replyApp, author.id, '主帖保留且可搜索', feedbackId(), null, title);
+  assert.ok(head.attempt);
+  await feedback.finish(head.attempt, 'approved');
+  const parentId = head.item.id;
+  const own = await feedback.start(replyApp, responder.id, '已公开的目标回复', feedbackId(), parentId);
+  const sibling = await feedback.start(replyApp, author.id, '应该保留的其他回复', feedbackId(), parentId);
+  const pendingKey = feedbackId();
+  const pending = await feedback.start(replyApp, responder.id, '正在审核的目标回复', pendingKey, parentId);
+  const review = await feedback.start(replyApp, responder.id, '进入人工队列的回复', feedbackId(), parentId);
+  assert.ok(own.attempt && sibling.attempt && pending.attempt && review.attempt);
+  await feedback.finish(own.attempt, 'approved');
+  await feedback.finish(sibling.attempt, 'approved');
+  await feedback.finish(review.attempt, 'review');
+
+  async function miniToken(userId: string) {
+    const raw = secret();
+    await store.createSession({ hash: hash(raw), userId, kind: 'mini', agentDeviceId: null, expiresAt: session().expiresAt });
+    return raw;
+  }
+
+  const [ownerToken, parentToken, outsiderToken] = await Promise.all([
+    miniToken(responder.id), miniToken(author.id), miniToken(outsider.id),
+  ]);
+  const app = createApp({ store, tickets: new MemoryTickets(), wechat: new TestWeChat(), appId: replyApp, designFeedback: feedback,
+    adminPassword: 'design-feedback-test-password', publicOrigin: 'https://feedback.test' });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = 'http://127.0.0.1:' + address.port + '/api/v1/games/' + GAME_ID + '/design-feedback';
+  const remove = async (id: string, token?: string) => {
+    const response = await fetch(base + '/' + id, { method: 'DELETE', headers: token ? { Authorization: 'Bearer ' + token } : {} });
+    return { status: response.status, body: await response.json() };
+  };
+
+  const blocked = [[undefined, 401, 'LOGIN_REQUIRED'], [parentToken, 404, 'DESIGN_FEEDBACK_NOT_FOUND'],
+    [outsiderToken, 401, 'LOGIN_REQUIRED']] as const;
+  for (const [token, status, code] of blocked) {
+    const result = await remove(own.item.id, token);
+    assert.equal(result.status, status);
+    assert.equal(result.body.error.code, code);
+  }
+
+  const success = { status: 200, body: { ok: true } };
+  assert.deepEqual(await remove(pending.item.id, ownerToken), success);
+  assert.deepEqual(await remove(review.item.id, ownerToken), success);
+  assert.ok((await feedback.queue(replyApp, 100)).every(item => item.id !== pending.item.id && item.id !== review.item.id));
+  await assert.rejects(feedback.finish(pending.attempt, 'approved'), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+  await assert.rejects(feedback.decide(replyApp, review.item.id, 'approve', adminSession), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+  await assert.rejects(feedback.start(replyApp, responder.id, pending.item.content, pendingKey, parentId), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+
+  await store.unbindDevice(responder.id, responder.mini);
+  const ownerBoard = await feedback.list(replyApp, responder.id);
+  assert.equal(ownerBoard.canPost, false);
+  assert.equal(ownerBoard.items.find(item => item.id === parentId)?.replyCount, 2);
+  assert.deepEqual(ownerBoard.mine.map(item => [item.id, 'canDelete' in item && item.canDelete]), [[own.item.id, true]]);
+  const ownReplies = await fetch(base + '/' + parentId + '/replies', { headers: { Authorization: 'Bearer ' + ownerToken } });
+  assert.equal(ownReplies.status, 200);
+  const { items } = await ownReplies.json();
+  assert.equal(items.find(item => item.id === own.item.id)?.canDelete, true);
+  assert.equal(items.find(item => item.id === sibling.item.id)?.canDelete, false);
+  assert.deepEqual(await Promise.all([remove(own.item.id, ownerToken), remove(own.item.id, ownerToken)]), [success, success]);
+
+  const search = await feedback.list(replyApp, null, { kind: 'text', value: title });
+  assert.deepEqual(search.items.map(item => [item.id, item.replyCount]), [[parentId, 1]]);
+  assert.deepEqual(search.items[0].replies.map(item => item.id), [sibling.item.id]);
+  assert.deepEqual((await feedback.replies(replyApp, null, parentId)).items.map(item => item.id), [sibling.item.id]);
+  assert.deepEqual((await feedback.list(replyApp, responder.id)).mine, []);
+  await assert.rejects(feedback.react(replyApp, author.id, own.item.id, 'like'), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
 });
