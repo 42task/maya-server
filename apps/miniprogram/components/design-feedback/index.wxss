@@ -120,6 +120,31 @@
 .composer-count { flex-shrink: 0; font-weight: 400; font-variant-numeric: tabular-nums; }
 .invalid-count, .form-error, .search-error, .note-status-rejected { color: #8c3527; }
 
+.category-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.category-choice {
+  box-sizing: border-box;
+  width: auto;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 22px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 42px;
+  white-space: nowrap;
+}
+.category-choice-selected { border-color: currentColor; }
+.browse-categories { margin-top: 0; padding: 8px 0; border-bottom: 1px solid var(--board-line); }
+.browse-categories .category-choice { padding: 0 7px; font-size: 12px; }
+.category-all { background: #e5eee1; color: #285742; }
+.category-discussion { background: #f1f5f9; color: #475569; }
+.category-gameplay { background: #dbeafe; color: #1d4ed8; }
+.category-idea { background: #ede9fe; color: #6d28d9; }
+.category-bug { background: #fee2e2; color: #b91c1c; }
+.category-improvement { background: #ffedd5; color: #9a3412; }
+.category-playtest { background: #dcfce7; color: #166534; }
+.category-help { background: #cffafe; color: #155e75; }
+
 .title-input {
   box-sizing: border-box;
   height: 42px;
@@ -264,6 +289,16 @@ button[disabled] { opacity: .48; }
 }
 
 .posted-heading { justify-content: flex-start; }
+.post-category {
+  flex: none;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 12px;
+  font-weight: 650;
+  line-height: 16px;
+  white-space: nowrap;
+}
 .post-review-heading { justify-content: space-between; }
 .post-review-actions { display: flex; align-items: center; gap: 6px; }
 .delete-post.text-action { color: #8c3527; }

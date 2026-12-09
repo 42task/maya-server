@@ -4,10 +4,11 @@ import { once } from 'node:events';
 import { after, before, test } from 'node:test';
 import mysql from 'mysql2/promise';
 import { createApp } from '../../src/app.ts';
-import { DesignFeedbackStore } from '../../src/design-feedback-store.ts';
+import { DesignFeedbackStore, type FeedbackCategory } from '../../src/design-feedback-store.ts';
 import { AVATAR_ORIGIN, GAME_ID, hash, secret, type Session, type WeChat } from '../../src/domain.ts';
 import { migrate } from '../../src/migrate.ts';
 import { MysqlStore } from '../../src/store.ts';
+import { TimeIdCursor } from '../../src/time-id-cursor.ts';
 import { MemoryTickets, TestWeChat } from '../support/memory.ts';
 
 const host = process.env.TEST_MYSQL_HOST || '127.0.0.1';
@@ -65,17 +66,20 @@ test('MySQL feedback gates bound players, deduplicates contact with moderation, 
   const submissionId = feedbackId();
   const title = '练习模式';
   const submissions = await Promise.all(Array.from({ length: 4 }, () =>
-    feedback.start(appId, alice.id, '希望增加练习模式', submissionId, null, title)));
+    feedback.start(appId, alice.id, '希望增加练习模式', submissionId, null, title, 'idea')));
   assert.equal(new Set(submissions.map(result => result.item.id)).size, 1);
   const processing = submissions.flatMap(result => result.attempt ? [result.attempt] : []);
   assert.equal(processing.length, 1);
   const [attempt] = processing;
   assert.equal(attempt.openid, alice.openid); assert.equal(attempt.nickname, '像素鸭');
   assert.equal(attempt.item.title, title);
+  assert.equal(attempt.item.category, 'idea');
   assert.deepEqual(await feedback.list(appId, alice.id), { items: [], mine: [attempt.item], canPost: true, nextCursor: null });
   assert.deepEqual(await feedback.list(appId, bob.id), { items: [], mine: [], canPost: true, nextCursor: null });
-  await assert.rejects(feedback.start(appId, alice.id, '同一个提交号改了文本', submissionId, null, title), { code: 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT' });
-  await assert.rejects(feedback.start(appId, alice.id, attempt.item.content, submissionId, null, '另一条标题'), { code: 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT' });
+  const conflict = { status: 409, code: 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT' };
+  await assert.rejects(feedback.start(appId, alice.id, '同一个提交号改了文本', submissionId, null, title, 'idea'), conflict);
+  await assert.rejects(feedback.start(appId, alice.id, attempt.item.content, submissionId, null, '另一条标题', 'idea'), conflict);
+  await assert.rejects(feedback.start(appId, alice.id, attempt.item.content, submissionId, null, title, 'help'), conflict);
 
   const row = await feedback.finish(attempt, 'review');
   assert.equal(row.status, 'review');
@@ -86,11 +90,71 @@ test('MySQL feedback gates bound players, deduplicates contact with moderation, 
   assert.equal((await feedback.decide(appId, row.id, 'approve', adminSession)).status, 'approved');
   const { items, mine } = await feedback.list(appId, bob.id);
   assert.deepEqual(mine, []);
-  assert.deepEqual(items.find(item => item.id === row.id), { id: row.id, title, content: row.content, createdAt: row.createdAt, nickname: '像素鸭', avatarUrl: null, likes: 0, dislikes: 0, myReaction: null, replyCount: 0, replies: [], nextReplyCursor: null });
+  assert.deepEqual(items.find(item => item.id === row.id), { id: row.id, title, category: 'idea', content: row.content, createdAt: row.createdAt, nickname: '像素鸭', avatarUrl: null, likes: 0, dislikes: 0, myReaction: null, replyCount: 0, replies: [], nextReplyCursor: null });
+  const search = await feedback.list(appId, null, { kind: 'text', value: title });
+  assert.deepEqual(search.items.map(item => [item.id, item.category]), [[row.id, 'idea']]);
   assert.deepEqual(await feedback.list(otherApp, other.id), { items: [], mine: [], canPost: true, nextCursor: null });
   await store.unbindDevice(alice.id, alice.mini);
   await assert.rejects(feedback.start(appId, alice.id, '解绑后的留言', feedbackId()), { code: 'DESIGN_FEEDBACK_BINDING_REQUIRED' });
   assert.equal((await feedback.list(appId, alice.id)).canPost, false);
+});
+
+test('MySQL category filters include all statuses in newest order and keep legacy discussion posts', async () => {
+  const categoryApp = 'wx' + feedbackId().slice(0, 16);
+  const author = await player('分类发帖玩家', categoryApp), outsider = await player('其他小程序分类玩家', otherApp);
+  const states = ['approved', 'review', 'rejected', 'error', 'pending'] as const;
+  const bugIds: string[] = [];
+  for (const [index, state] of states.entries()) {
+    const post = await feedback.start(categoryApp, author.id, '关卡结束没有提交成绩', feedbackId(), null, '成绩异常', 'bug');
+    assert.ok(post.attempt);
+    assert.equal(post.item.category, 'bug');
+    if (state !== 'pending') await feedback.finish(post.attempt, state);
+    await pool.execute('UPDATE game_design_feedback SET created_at=? WHERE id=?',
+      [`2025-05-04 09:00:0${index}.000`, post.item.id]);
+    bugIds.push(post.item.id);
+  }
+  const separate = await feedback.start(categoryApp, author.id, '可以增加技能演示', feedbackId(), null, '练习玩法', 'gameplay');
+  const removed = await feedback.start(categoryApp, author.id, '我已经找到问题原因', feedbackId(), null, '待删除问题帖', 'bug');
+  await feedback.remove(categoryApp, author.id, removed.item.id);
+  const crossApp = await feedback.start(otherApp, outsider.id, '其他小程序提交的问题', feedbackId(), null, '其他应用', 'bug');
+  const reply = await feedback.start(categoryApp, author.id, '我的成绩也没有更新', feedbackId(), bugIds[0]);
+  assert.equal(reply.item.category, null);
+
+  const legacyId = feedbackId();
+  await pool.execute(`INSERT INTO game_design_feedback (id,user_id,submission_id,nickname,title,content,category,status)
+    VALUES (?,?,?,?,?,?,NULL,'approved')`, [legacyId, author.id, feedbackId(), '分类发帖玩家', '旧留言', '归类为综合讨论']);
+  const defaultKey = feedbackId();
+  const discussion = await feedback.start(categoryApp, author.id, '普通留言不必指定分类', defaultKey, null, '默认分类');
+  assert.equal(discussion.item.category, 'discussion');
+  const replay = await feedback.start(categoryApp, author.id, discussion.item.content, defaultKey, null, '默认分类', 'discussion');
+  assert.equal(replay.item.id, discussion.item.id);
+  assert.equal(replay.attempt, null);
+
+  const categories = await store.rows('SELECT category FROM game_design_feedback WHERE id=?', [bugIds[0]]);
+  assert.deepEqual(categories.map(row => row.category), ['bug']);
+  const bugs = await feedback.queue(categoryApp, 50, 'bug');
+  assert.deepEqual(bugs.map(({ id, status, category }) => [id, status, category]),
+    bugIds.map((id, index) => [id, states[index], 'bug']).reverse());
+  assert.deepEqual((await feedback.queue(categoryApp, 2, 'bug')).map(row => row.id), bugIds.slice(-2).reverse());
+  assert.deepEqual((await feedback.queue(otherApp, 50, 'bug')).map(row => row.id), [crossApp.item.id]);
+  assert.deepEqual((await feedback.queue(categoryApp, 50, 'gameplay')).map(row => row.id), [separate.item.id]);
+  const discussions = await feedback.queue(categoryApp, 50, 'discussion');
+  assert.deepEqual(discussions.map(row => row.id).sort(), [legacyId, discussion.item.id].sort());
+  assert.ok(discussions.every(row => row.category === 'discussion'));
+  const moderation = await feedback.queue(categoryApp, 50);
+  assert.equal(moderation.find(row => row.id === reply.item.id)?.category, null);
+  assert.equal(moderation.some(row => row.id === bugIds[0]), false);
+  const board = await feedback.list(categoryApp, author.id);
+  assert.equal(board.items.find(item => item.id === legacyId)?.category, 'discussion');
+  assert.equal(board.mine.find(item => item.id === reply.item.id)?.category, null);
+
+  assert.ok(discussion.attempt);
+  await feedback.finish(discussion.attempt, 'approved');
+  const discussionFeed = await feedback.list(categoryApp, author.id, undefined, null, 'discussion');
+  assert.deepEqual(discussionFeed.items.map(item => item.id).sort(), [legacyId, discussion.item.id].sort());
+  const discussionSearch = await feedback.list(categoryApp, null, { kind: 'text', value: '分类发帖玩家' }, null, 'discussion');
+  assert.deepEqual(discussionSearch.items.map(item => item.id).sort(), [legacyId, discussion.item.id].sort());
+  assert.ok(discussionSearch.items.every(item => item.category === 'discussion'));
 });
 
 test('MySQL feedback retries reclaim stale pending atomically, fence late provider responses and audit admin actions', async () => {
@@ -354,14 +418,16 @@ interface PageFixture {
   userId: string;
   createdAt: string;
   title?: string;
+  category?: FeedbackCategory;
   parentId?: string;
   status?: 'approved' | 'review' | 'rejected';
 }
 
 async function insertPageFixtures(fixtures: PageFixture[]) {
-  await pool.query('INSERT INTO game_design_feedback (id,user_id,submission_id,nickname,title,content,parent_id,status,created_at,published_at) VALUES ?', [
-    fixtures.map(({ id, userId, createdAt, title = null, parentId = null, status = 'approved' }) =>
-      [id, userId, id, '分页测试作者', title, '分页测试正文', parentId, status, createdAt, status === 'approved' ? createdAt : null]),
+  await pool.query(`INSERT INTO game_design_feedback
+    (id,user_id,submission_id,nickname,title,category,content,parent_id,status,created_at,published_at) VALUES ?`, [
+    fixtures.map(({ id, userId, createdAt, title = null, category = null, parentId = null, status = 'approved' }) =>
+      [id, userId, id, '分页测试作者', title, category, '分页测试正文', parentId, status, createdAt, status === 'approved' ? createdAt : null]),
   ]);
 }
 
@@ -371,13 +437,16 @@ function pageFixtureIds(count: number) {
 }
 
 test('MySQL feed and filtered pages use a stable date and ID cursor and exclude hidden or foreign posts', async () => {
+  const cursorSecret = randomBytes(32);
+  const feedback = new DesignFeedbackStore(store, cursorSecret);
+  const legacyCursor = new TimeIdCursor(cursorSecret, 'maya/design-feedback/cursor/v1', () => new Error('Incompatible legacy cursor scope'));
   const pagingApp = 'wx' + randomBytes(8).toString('hex');
   const author = await player('分页作者', pagingApp);
   const extraAuthor = await player('其他分页作者', pagingApp);
   const outsider = await player('分页外应用作者', otherApp);
   const tiedAt = '2025-07-01 10:00:00.123', beforeTie = '2025-07-01 10:00:00.122', afterTie = '2025-07-01 10:00:00.124';
   const expected = pageFixtureIds(45);
-  const [unmatched, hidden, foreign, late] = pageFixtureIds(4);
+  const [unmatched, hidden, foreign, late, reply] = pageFixtureIds(5);
   const query = { kind: 'text', value: '分页%_关键' } as const;
   const phone = '+8613800138023';
   const phoneQuery = { kind: 'phone', value: phone } as const;
@@ -385,11 +454,12 @@ test('MySQL feed and filtered pages use a stable date and ID cursor and exclude 
   await store.updatePhone(author.id, phone);
   await store.updatePhone(outsider.id, phone);
   await insertPageFixtures([
-    ...expected.map((id, index) => ({ id, userId: author.id, createdAt: index < 43 ? tiedAt : beforeTie, title: matchedTitle })),
-    { id: unmatched, userId: extraAuthor.id, createdAt: afterTie, title: '其他标题' },
-    { id: hidden, userId: author.id, createdAt: afterTie, title: matchedTitle, status: 'review' },
-    { id: foreign, userId: outsider.id, createdAt: afterTie, title: matchedTitle },
+    ...expected.map((id, index): PageFixture => ({ id, userId: author.id, createdAt: index < 43 ? tiedAt : beforeTie, title: matchedTitle, category: 'bug' })),
+    { id: unmatched, userId: extraAuthor.id, createdAt: afterTie, title: '其他标题', category: 'bug' },
+    { id: hidden, userId: author.id, createdAt: afterTie, title: matchedTitle, category: 'bug', status: 'review' },
+    { id: foreign, userId: outsider.id, createdAt: afterTie, title: matchedTitle, category: 'bug' },
   ]);
+  await insertPageFixtures([{ id: reply, userId: extraAuthor.id, createdAt: afterTie, parentId: expected[0] }]);
 
   const first = await feedback.list(pagingApp, author.id);
   const firstSearch = await feedback.list(pagingApp, null, query);
@@ -404,9 +474,12 @@ test('MySQL feed and filtered pages use a stable date and ID cursor and exclude 
   assert.equal(first.mine.length, 20);
   assert.ok(first.mine.some(item => item.id === hidden && item.status === 'review'));
   assert.equal(first.items[0].nextReplyCursor, null);
+  const columns = { time: 'created_at', id: 'id' };
+  assert.doesNotThrow(() => legacyCursor.condition(first.nextCursor, [pagingApp, 'board'], columns));
+  assert.doesNotThrow(() => legacyCursor.condition(firstSearch.nextCursor, [pagingApp, 'search', query.kind, query.value], columns));
 
   // A newly approved post sorting above the anchor should not disturb later pages.
-  await insertPageFixtures([{ id: late, userId: extraAuthor.id, createdAt: afterTie, title: matchedTitle }]);
+  await insertPageFixtures([{ id: late, userId: extraAuthor.id, createdAt: afterTie, title: matchedTitle, category: 'idea' }]);
   const second = await feedback.list(pagingApp, author.id, undefined, first.nextCursor);
   const secondSearch = await feedback.list(pagingApp, null, query, firstSearch.nextCursor);
   const secondPhone = await feedback.list(pagingApp, author.id, phoneQuery, firstPhone.nextCursor);
@@ -422,12 +495,37 @@ test('MySQL feed and filtered pages use a stable date and ID cursor and exclude 
   assert.doesNotMatch(JSON.stringify(secondPhone), /13800138023|openid|userId/i);
   assert.equal(new Set([...first.items, ...second.items].map(item => item.id)).size, expected.length + 1);
 
+  const firstBug = await feedback.list(pagingApp, author.id, undefined, null, 'bug');
+  const firstBugSearch = await feedback.list(pagingApp, author.id, query, null, 'bug');
+  assert.deepEqual(firstBug.items.map(item => item.id), [unmatched, ...expected.slice(0, 39)]);
+  assert.deepEqual(firstBugSearch.items.map(item => item.id), expected.slice(0, 40));
+  assert.deepEqual(firstBugSearch.items[0].replies.map(item => item.id), [reply]);
+  assert.deepEqual(firstBugSearch.mine, first.mine);
+  assert.equal(firstBugSearch.canPost, first.canPost);
+  assert.ok(firstBug.nextCursor && firstBugSearch.nextCursor);
+  const nextBug = await feedback.list(pagingApp, author.id, undefined, firstBug.nextCursor, 'bug');
+  const nextBugSearch = await feedback.list(pagingApp, author.id, query, firstBugSearch.nextCursor, 'bug');
+  assert.deepEqual(nextBug.items.map(item => item.id), expected.slice(39));
+  assert.deepEqual(nextBugSearch.items.map(item => item.id), expected.slice(40));
+  assert.equal(nextBug.nextCursor, null);
+  assert.equal(nextBugSearch.nextCursor, null);
+  const ideaSearch = await feedback.list(pagingApp, null, query, null, 'idea');
+  assert.deepEqual(ideaSearch.items.map(item => item.id), [late]);
+  const bugPhoneSearch = await feedback.list(pagingApp, author.id, phoneQuery, null, 'bug');
+  assert.deepEqual(bugPhoneSearch.items.map(item => item.id), expected.slice(0, 40));
+
   for (const action of [
     () => feedback.list(pagingApp, null, { ...query, value: '其他' }, firstSearch.nextCursor),
     () => feedback.list(pagingApp, null, undefined, firstSearch.nextCursor),
     () => feedback.list(otherApp, null, query, firstSearch.nextCursor),
     () => feedback.list(pagingApp, author.id, phoneQuery, firstSearch.nextCursor),
     () => feedback.list(pagingApp, null, query, 'broken-cursor'),
+    () => feedback.list(pagingApp, null, undefined, first.nextCursor, 'bug'),
+    () => feedback.list(pagingApp, null, undefined, firstBug.nextCursor),
+    () => feedback.list(pagingApp, null, undefined, firstBug.nextCursor, 'idea'),
+    () => feedback.list(pagingApp, null, query, firstSearch.nextCursor, 'bug'),
+    () => feedback.list(pagingApp, null, query, firstBugSearch.nextCursor),
+    () => feedback.list(pagingApp, null, query, firstBugSearch.nextCursor, 'idea'),
   ]) await assert.rejects(action, { code: 'INVALID_DESIGN_FEEDBACK_CURSOR' });
 });
 

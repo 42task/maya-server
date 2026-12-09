@@ -201,9 +201,11 @@ test("separate reply draft preserves submission key on retry and stays private d
   assert.match(submissions[0][1], /^[a-zA-Z0-9_-]{16,80}$/);
   assert.equal(submissions[0][2], note.id);
   assert.equal(submissions[0][3], "", "replies contain no title even with a saved top-level title");
+  assert.equal(submissions[0][4], undefined);
   assert.deepEqual(submissions[0], submissions[1]);
   assert.equal(view.data.tab, "mine");
   assert.equal(view.data.mine[0].statusLabel, "待人工复核");
+  assert.equal(view.data.mine[0].categoryTag, undefined);
   assert.equal(view.deletableFeedback(pendingReply.id)?.id, pendingReply.id, "the owner can delete a newly submitted reply without refreshing");
   assert.equal(view.data.items[0].replies.length, 0);
 });
@@ -232,14 +234,59 @@ test("a top-level note requires a 1–60 Unicode-character title and submits tit
   assert.equal(view.data.canSubmit, true);
   await view.submit();
   assert.equal(submissions.length, 1);
-  const [content, submissionId, parentId, sentTitle] = submissions[0];
+  const [content, submissionId, parentId, sentTitle, category] = submissions[0];
   assert.equal(content, "增加练习关和语音提示");
   assert.match(submissionId, /^[a-zA-Z0-9_-]{16,80}$/);
   assert.equal(parentId, "");
   assert.equal(sentTitle, title);
+  assert.equal(category, "discussion");
   assert.equal(view.data.tab, "mine");
   assert.equal(view.data.mine[0].title, title);
+  assert.equal(view.data.mine[0].categoryTag.label, "综合讨论");
   assert.deepEqual(Array.from(view.data.items, item => item.id), [note.id]);
+});
+
+test("a selected category stays with its draft, participates in retries, and resets after posting", async () => {
+  const submissions = [];
+  const view = board({ api: {
+    submitDesignFeedback: async (content, submissionId, parentId, title, category) => {
+      submissions.push({ submissionId, category });
+      if (submissions.length < 3) throw new Error("timeout");
+      return { item: { id: "3", createdAt, content, status: "review", parentId, title, category } };
+    }
+  } });
+  await view.activate();
+  assert.deepEqual(Array.from(view.data.feedbackCategories, category => category.label),
+    ["综合讨论", "提交玩法", "游戏创意", "BUG 提交", "改进建议", "试玩反馈", "操作求助"]);
+  assert.equal(view.data.items[0].categoryTag.label, "综合讨论");
+  await view.selectBrowseCategory(tap({ category: "idea" }));
+  view.openComposer();
+  assert.equal(view.data.draftCategory, "discussion");
+  view.selectCategory(tap({ category: "gameplay" }));
+  view.inputTitle(input("月亮打卡"));
+  view.inputDraft(input("在影子重合时点击镜腿"));
+  view.closeComposer();
+  view.selectReply(tap({ id: note.id }));
+  view.selectCategory(tap({ category: "help" }));
+  assert.equal(view.data.draftCategory, null);
+  view.cancelReply();
+  view.openComposer();
+  assert.equal(view.data.draftCategory, "gameplay");
+
+  await view.submit();
+  view.selectCategory(tap({ category: "gameplay" }));
+  await view.submit();
+  assert.deepEqual(submissions[1], submissions[0]);
+  assert.equal(submissions[0].category, "gameplay");
+
+  view.selectCategory(tap({ category: "bug" }));
+  await view.submit();
+  assert.notEqual(submissions[2].submissionId, submissions[1].submissionId);
+  assert.equal(submissions[2].category, "bug");
+  assert.equal(view.data.mine[0].categoryTag.label, "BUG 提交");
+  assert.equal(view.data.browseCategory, "idea");
+  view.openComposer();
+  assert.equal(view.data.draftCategory, "discussion");
 });
 
 test("the board template exposes search and top-level titles while replies stay body-only", () => {
@@ -248,6 +295,7 @@ test("the board template exposes search and top-level titles while replies stay 
   assert.match(markup, /wx:if="{{searchOpen}}" class="search-row"/);
   assert.match(markup, /bindinput="inputSearch" bindconfirm="search"/);
   assert.match(markup, /wx:if="{{replyTarget}}" class="reply-target"[^>]*>[\s\S]*?<\/view>\s*<block wx:else>[\s\S]*?<input\b[^>]*bindinput="inputTitle"/);
+  assert.match(markup, /<block wx:else>\s*<view class="field-heading">分类<\/view>[\s\S]*?bindtap="selectCategory"[\s\S]*?aria-pressed="{{draftCategory === category.id}}"/);
   assert.match(markup, /{{note.titleLabel}}/);
   assert.match(markup, /wx:if="{{!item.parentId}}"[^>]*>{{item.titleLabel}}/);
   assert.match(markup, /{{reply.content}}/);
@@ -257,7 +305,7 @@ test("the board template exposes search and top-level titles while replies stay 
 test("previous search errors and the no-results message only appear on the public tab", () => {
   const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
   const publicSections = Array.from(markup.matchAll(/<block wx:if="{{tab === 'public'}}">([\s\S]*?)<\/block>/g), match => match[1]).join("\n");
-  for (const label of [/>\s*{{searchError}}\s*</g, /符合条件的留言/g]) {
+  for (const label of [/>\s*{{searchError}}\s*</g, /符合条件的留言/g, /bindtap="selectBrowseCategory"/g, /这个分类暂无留言/g]) {
     assert.equal(Array.from(markup.matchAll(label)).length, 1, String(label));
     assert.equal(Array.from(publicSections.matchAll(label)).length, 1, String(label));
   }
@@ -273,7 +321,7 @@ test("guest title or nickname search is explicit and anonymous and clear restore
     },
     searchDesignFeedback: async (query, { anonymous }) => {
       searchCalls.push([query, anonymous]);
-      return publicBoard([note]);
+      return publicBoard([{ ...note, category: "improvement", replies: [pendingReply] }]);
     }
   } });
   await view.activate();
@@ -287,6 +335,8 @@ test("guest title or nickname search is explicit and anonymous and clear restore
   await view.search();
   assert.deepEqual(searchCalls, [["音效建议", true]]);
   assert.deepEqual(Array.from(view.data.items, item => item.id), [note.id]);
+  assert.equal(view.data.items[0].categoryTag.label, "改进建议");
+  assert.equal(view.data.items[0].replies[0].categoryTag, undefined);
   view.inputSearch(input("码鸭玩家"));
   await view.search();
   assert.deepEqual(searchCalls[1], ["码鸭玩家", true]);
@@ -295,6 +345,84 @@ test("guest title or nickname search is explicit and anonymous and clear restore
   assert.equal(view.data.searchQuery, "");
   assert.deepEqual(Array.from(view.data.items, item => item.id), [newer.id, note.id]);
   assert.equal(view.data.searchOpen, false);
+});
+
+test("browse categories reset the feed cursor and discard old pages, and 全部 clears the selection", async () => {
+  const oldPage = deferred();
+  const reads = [], searches = [];
+  const bug = { ...note, id: "bug", category: "bug" };
+  const olderBug = { ...bug, id: "older-bug", createdAt: "2026-12-07T08:00:00.000Z" };
+  const view = board({ userId: null, api: {
+    designFeedback: async ({ anonymous, category, cursor }) => {
+      reads.push([anonymous, category, cursor]);
+      if (cursor === "all-page") return oldPage.promise;
+      if (category === "bug") return cursor
+        ? publicBoard([olderBug])
+        : publicBoard([bug], [], false, "bug-page");
+      return publicBoard([note], [], false, "all-page");
+    },
+    searchDesignFeedback: async (query, { category, cursor }) => {
+      searches.push([query, category, cursor]);
+      return cursor ? publicBoard([olderBug]) : publicBoard([bug], [], false, "bug-search-page");
+    }
+  } });
+
+  await view.activate();
+  assert.equal(view.data.browseCategory, "all");
+  assert.equal(view.data.browseCategories[0].label, "全部");
+  const obsolete = view.loadMore();
+  await view.selectBrowseCategory(tap({ category: "bug" }));
+  oldPage.resolve(publicBoard([{ ...note, id: "stale" }], [], false, "stale-page"));
+  await obsolete;
+  assert.deepEqual(ids(view.data.items), [bug.id]);
+  assert.equal(view.data.nextCursor, "bug-page");
+
+  await view.loadMore();
+  assert.deepEqual(ids(view.data.items), [bug.id, olderBug.id]);
+  view.inputSearch(input("音效"));
+  await view.search();
+  await view.loadMore();
+  assert.deepEqual(searches, [["音效", "bug", undefined], ["音效", "bug", "bug-search-page"]]);
+  assert.deepEqual(ids(view.data.items), [bug.id, olderBug.id]);
+
+  await view.clearSearch();
+  assert.equal(view.data.browseCategory, "bug");
+  await view.selectBrowseCategory(tap({ category: "all" }));
+  assert.deepEqual(ids(view.data.items), [note.id]);
+  assert.deepEqual(reads, [
+    [true, undefined, undefined],
+    [true, undefined, "all-page"],
+    [true, "bug", undefined],
+    [true, "bug", "bug-page"],
+    [true, "bug", undefined],
+    [true, undefined, undefined]
+  ]);
+});
+
+test("switching the filter while a keyword search is pending keeps only the current category", async () => {
+  const obsoleteSearch = deferred();
+  const searches = [];
+  const idea = { ...note, id: "idea", category: "idea" };
+  const view = board({ userId: null, api: {
+    searchDesignFeedback: (query, { category, cursor }) => {
+      searches.push([query, category, cursor]);
+      return category === "bug" ? obsoleteSearch.promise : Promise.resolve(publicBoard([idea]));
+    }
+  } });
+  await view.activate();
+  view.inputSearch(input("音效"));
+  await view.search();
+
+  const pending = view.selectBrowseCategory(tap({ category: "bug" }));
+  await view.selectBrowseCategory(tap({ category: "idea" }));
+  obsoleteSearch.resolve(publicBoard([{ ...note, id: "bug", category: "bug" }], [], false, "obsolete-page"));
+  await pending;
+
+  assert.deepEqual(searches, [["音效", undefined, undefined], ["音效", "bug", undefined], ["音效", "idea", undefined]]);
+  assert.deepEqual(ids(view.data.items), [idea.id]);
+  assert.equal(view.data.nextCursor, null);
+  assert.equal(view.data.searchQuery, "音效");
+  assert.equal(view.data.browseCategory, "idea");
 });
 
 test("the official tab and its announcement previews are available to an anonymous reader", async () => {
@@ -395,17 +523,18 @@ test("text search falls back anonymously on expired auth and clears private resu
   const searchCalls = [];
   const view = board({ api: {
     designFeedback: async () => publicBoard([note], [pendingReply], true),
-    searchDesignFeedback: async (query, { anonymous }) => {
-      searchCalls.push([query, anonymous]);
+    searchDesignFeedback: async (query, { anonymous, category }) => {
+      searchCalls.push([query, anonymous, category]);
       if (!anonymous) throw Object.assign(new Error("expired"), { status: 401 });
       return publicBoard([note]);
     }
   } });
   await view.activate();
   assert.equal(view.data.mine.length, 1);
+  await view.selectBrowseCategory(tap({ category: "help" }));
   view.inputSearch(input("音效"));
   await view.search();
-  assert.deepEqual(searchCalls, [["音效", false], ["音效", true]]);
+  assert.deepEqual(searchCalls, [["音效", false, "help"], ["音效", true, "help"]]);
   assert.deepEqual(view.loginCalls, []);
   assert.equal(view.data.mine.length, 0);
   assert.equal(view.data.canPost, false);
@@ -463,7 +592,7 @@ test("a phone search never falls back to anonymous on expired auth", async () =>
   assert.equal(view.loginCalls.length, loginAttempts, "refresh must not start login");
 });
 
-test("design API sends search only in JSON and limits titles to top-level submissions", async () => {
+test("design API sends search only in JSON and limits titles and categories to top-level submissions", async () => {
   const calls = [];
   const api = load("utils/api.js", {
     "./config": { GAME_ID: "leqi-manufacturing" },
@@ -474,12 +603,12 @@ test("design API sends search only in JSON and limits titles to top-level submis
   const endpoint = "/games/leqi-manufacturing/design-feedback";
   await api.searchDesignFeedback("13800000000");
   await api.searchDesignFeedback("音效", { anonymous: true });
-  await api.submitDesignFeedback("请加一个音效", "root-submission", "", "音效建议");
-  await api.submitDesignFeedback("希望可以练习", "reply-submission", "1", "回复不提交标题");
+  await api.submitDesignFeedback("请加一个音效", "root-submission", "", "音效建议", "improvement");
+  await api.submitDesignFeedback("希望可以练习", "reply-submission", "1", "回复不提交标题", "gameplay");
   assert.deepEqual(calls, [
     { path: endpoint + "/search", data: { query: "13800000000" }, auth: "optional", recoverSession: false },
     { path: endpoint + "/search", data: { query: "音效" }, auth: "none", recoverSession: undefined },
-    { path: endpoint, data: { content: "请加一个音效", submissionId: "root-submission", title: "音效建议" }, auth: "optional", recoverSession: false },
+    { path: endpoint, data: { content: "请加一个音效", submissionId: "root-submission", title: "音效建议", category: "improvement" }, auth: "optional", recoverSession: false },
     { path: endpoint, data: { content: "希望可以练习", submissionId: "reply-submission", parentId: "1" }, auth: "optional", recoverSession: false }
   ]);
 });
@@ -854,7 +983,7 @@ test("a new keyword search discards late results from previous search and reply 
   }
 });
 
-test("board pagination encodes cursors for feeds, searches and replies without putting search terms in URLs", async () => {
+test("board pagination encodes feed categories and cursors and keeps search filters in JSON", async () => {
   const calls = [];
   const api = load("utils/api.js", {
     "./config": { GAME_ID: "leqi-manufacturing" },
@@ -868,13 +997,15 @@ test("board pagination encodes cursors for feeds, searches and replies without p
   const query = "13800000000";
   const encoded = "?cursor=" + encodeURIComponent(cursor);
   await api.designFeedback();
-  await api.designFeedback({ anonymous: true, cursor });
-  await api.searchDesignFeedback(query, { cursor });
+  await api.designFeedback({ anonymous: true, cursor, category: "bug" });
+  await api.designFeedback({ category: "idea" });
+  await api.searchDesignFeedback(query, { cursor, category: "gameplay" });
   await api.designFeedbackReplies("note/1", { cursor });
   assert.deepEqual(calls, [
     ["GET", endpoint, "optional", false],
-    ["GET", endpoint + encoded, "none", undefined],
-    ["POST", endpoint + "/search", { query, cursor }, "optional", false],
+    ["GET", endpoint + encoded + "&category=bug", "none", undefined],
+    ["GET", endpoint + "?category=idea", "optional", false],
+    ["POST", endpoint + "/search", { query, cursor, category: "gameplay" }, "optional", false],
     ["GET", endpoint + "/note%2F1/replies" + encoded, "optional", false]
   ]);
 });

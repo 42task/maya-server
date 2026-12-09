@@ -493,12 +493,15 @@ const parentNote = {
 test('the Admin board renders plain text threads and own statuses without offering an unbound account authoring', async () => {
   const legacyNote = { ...parentNote, id: 'c'.repeat(32), title: null, content: '旧帖第一句。\n还有正文', replies: [] };
   const ownReply = { ...feedbackRow(2, 'review'), title: null, parentId: parentNote.id, content: '我的回复' };
-  const h = await openFeedbackBoard({ items: [parentNote, legacyNote], mine: [feedbackRow(1, 'review'), ownReply], canPost: false });
+  const h = await openFeedbackBoard({ items: [{ ...parentNote, category: 'idea' }, legacyNote], mine: [feedbackRow(1, 'review'), ownReply], canPost: false });
   assert.match(h.app.textContent, /已绑定眼镜的小程序账号/);
   assert.match(h.app.textContent, /<b>作者<\/b>.*<img>已上墙原文.*<script>已上墙回复/u);
   assert.match(h.app.textContent, /我的投稿第一行待人工复核/);
   assert.deepEqual(h.app.all().filter(element => element.tag === 'h3').map(element => element.textContent), [
     '第一行', '<b>原留言标题</b>', '旧帖第一句。',
+  ]);
+  assert.deepEqual(h.app.all().filter(element => element.dataset.category).map(element => element.textContent), [
+    '综合讨论', '游戏创意', '综合讨论',
   ]);
   assert.equal(h.app.all().some(element => ['img', 'b', 'script'].includes(element.tag)), false);
   assert.equal(h.app.all().some(element => element.tag === 'button' && ['写留言', '回复'].includes(element.textContent)), false);
@@ -513,6 +516,7 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
   let field = dialog.all().find(element => element.tag === 'textarea');
   const titleField = dialog.all().find(element => element.tag === 'input');
   assert.ok(titleField);
+  assert.equal(dialog.all().find(element => element.tag === 'select').value, 'discussion');
   const event = { preventDefault() {} };
   field.value = '字';
   titleField.value = '初始标题';
@@ -532,7 +536,7 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
   assert.equal(first.url, feedbackPath);
   assert.equal(first.options.method, 'POST');
   assert.equal(first.options.credentials, 'same-origin');
-  assert.deepEqual(body, { title, content: '🐤设计建议', submissionId: body.submissionId });
+  assert.deepEqual(body, { title, category: 'discussion', content: '🐤设计建议', submissionId: body.submissionId });
   assert.match(body.submissionId, /^[0-9a-f-]{36}$/);
   await h.respond(first, { error: { message: '结果未确认' } }, 503);
   await uncertain;
@@ -561,7 +565,7 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
   dialog = h.document.querySelectorAll('dialog')[0];
   form = dialog.children[0];
   field = dialog.all().find(element => element.tag === 'textarea');
-  assert.equal(dialog.all().some(element => element.tag === 'input'), false);
+  assert.equal(dialog.all().some(element => ['input', 'select'].includes(element.tag)), false);
   assert.match(dialog.textContent, /原留言 #a+ · <b>原留言标题<\/b> · <img>已上墙原文/);
   field.value = '<b>回复内容';
   const reply = form.events.submit(event);
@@ -569,11 +573,46 @@ test('bound Admin writes notes and replies with own cookie and reuses uncertain 
   assert.equal(replyBody.parentId, parentNote.id);
   assert.equal(replyBody.content, '<b>回复内容');
   assert.equal(Object.hasOwn(replyBody, 'title'), false);
+  assert.equal(Object.hasOwn(replyBody, 'category'), false);
   assert.notEqual(replyBody.submissionId, body.submissionId);
   await h.respond(h.requests[7], { item: { ...feedbackRow(2, 'approved'), title: null, parentId: parentNote.id } });
   await h.respond(h.requests[8], boardData);
   await reply;
   assert.match(h.document.querySelector('#notice').textContent, /已通过审核并上墙/);
+});
+
+test('the Admin composer preserves the selected category on retry and assigns a new ID after a category-only edit', async () => {
+  const h = await openFeedbackBoard({ items: [], mine: [], canPost: true });
+  click(h.app, '写留言');
+  const dialog = h.document.querySelectorAll('dialog')[0];
+  const form = dialog.children[0];
+  const category = dialog.all().find(element => element.tag === 'select');
+  assert.deepEqual(category.children.map(option => option.value), ['discussion', 'gameplay', 'idea', 'bug', 'improvement', 'playtest', 'help']);
+  dialog.all().find(element => element.tag === 'input').value = '新关卡';
+  dialog.all().find(element => element.tag === 'textarea').value = '尝试让月亮打卡';
+  category.value = 'idea';
+  const event = { preventDefault() {} };
+  const first = form.events.submit(event);
+  const initial = JSON.parse(h.requests.at(-1).options.body);
+  assert.equal(initial.category, 'idea');
+  assert.equal(category.disabled, true);
+  await h.respond(h.requests.at(-1), { error: { message: '结果未确认' } }, 503);
+  await first;
+  assert.equal(category.disabled, false);
+  assert.equal(category.value, 'idea');
+
+  category.value = 'gameplay';
+  const edited = form.events.submit(event);
+  const updated = JSON.parse(h.requests.at(-1).options.body);
+  assert.notEqual(updated.submissionId, initial.submissionId);
+  assert.deepEqual(updated, { ...initial, category: 'gameplay', submissionId: updated.submissionId });
+  await h.respond(h.requests.at(-1), { error: { message: '结果未确认' } }, 503);
+  await edited;
+
+  const retry = form.events.submit(event);
+  assert.deepEqual(JSON.parse(h.requests.at(-1).options.body), updated);
+  await h.respond(h.requests.at(-1), { error: { message: '结果未确认' } }, 503);
+  await retry;
 });
 
 function searchFeedback(h, value) {
@@ -764,6 +803,34 @@ test('the feedback queue renders text literally and uses the server retry flag',
   click(rows[0], '通过');
   const dialog = h.document.querySelectorAll('dialog')[0];
   assert.ok(dialog.textContent.includes(title + '\n\n' + content));
+});
+
+test('the moderation queue filters category views on the server and keeps stale results out', async () => {
+  const h = await openFeedbackQueue([feedbackRow(1, 'review'), { ...feedbackRow(2, 'review'), parentId: '1' }]);
+  const select = () => h.document.querySelector('#feedback-category-filter');
+  const change = category => {
+    const field = select();
+    field.value = category;
+    field.events.change();
+    return h.requests.at(-1);
+  };
+  assert.equal(select().value, '');
+  assert.equal(select().children[0].textContent, '待审核');
+  assert.deepEqual(h.app.all().filter(element => element.dataset.category).map(element => element.textContent), ['综合讨论']);
+
+  const older = change('bug');
+  const latest = change('gameplay');
+  assert.equal(older.url, feedbackPath + '?category=bug&limit=100');
+  assert.equal(latest.url, feedbackPath + '?category=gameplay&limit=100');
+  await h.respond(latest, { items: [{ ...feedbackRow(3, 'approved'), category: 'gameplay' }] });
+  await h.respond(older, { items: [{ ...feedbackRow(4, 'review'), category: 'bug' }] });
+  assert.equal(select().value, 'gameplay');
+  assert.deepEqual(h.app.all().filter(element => element.dataset.category).map(element => element.textContent), ['提交玩法']);
+  assert.match(h.app.textContent, /已通过提交玩法/);
+
+  const unfiltered = change('');
+  assert.equal(unfiltered.url, feedbackPath);
+  await h.respond(unfiltered, { items: [] });
 });
 
 test('reply rows and decisions show a bounded literal excerpt of the original note', async () => {

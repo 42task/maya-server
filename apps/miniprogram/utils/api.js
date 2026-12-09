@@ -4,7 +4,12 @@ const gamePath = "/games/" + encodeURIComponent(config.GAME_ID);
 const designFeedbackPath = gamePath + "/design-feedback";
 const boardAccess = { auth: "optional", recoverSession: false };
 const boardReadAccess = anonymous => anonymous ? { auth: "none" } : boardAccess;
-const boardCursor = cursor => cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+function boardQuery(cursor, category) {
+  const params = [];
+  if (cursor) params.push("cursor=" + encodeURIComponent(cursor));
+  if (category) params.push("category=" + encodeURIComponent(category));
+  return params.length ? "?" + params.join("&") : "";
+}
 
 module.exports = {
   me: options => request.get("/me", options),
@@ -28,15 +33,15 @@ module.exports = {
   likeShare: (code, options) => request.post("/shares/" + encodeURIComponent(code) + "/likes", {}, options),
   leaderboard: (period = "all", metric = "score", options) => request.get("/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" + encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric), Object.assign({ auth: "optional" }, options)),
   personalBest: (period = "all") => request.get(gamePath + "/runs?period=" + encodeURIComponent(period) + "&limit=1", { auth: "optional", recoverSession: false }),
-  announcements: cursor => request.get(gamePath + "/announcements" + boardCursor(cursor), { auth: "none" }),
-  designFeedback: ({ anonymous = false, cursor } = {}) =>
-    request.get(designFeedbackPath + boardCursor(cursor), boardReadAccess(anonymous)),
-  searchDesignFeedback: (query, { anonymous = false, cursor } = {}) =>
-    request.post(designFeedbackPath + "/search", cursor ? { query, cursor } : { query }, boardReadAccess(anonymous)),
+  announcements: cursor => request.get(gamePath + "/announcements" + boardQuery(cursor), { auth: "none" }),
+  designFeedback: ({ anonymous = false, cursor, category } = {}) =>
+    request.get(designFeedbackPath + boardQuery(cursor, category), boardReadAccess(anonymous)),
+  searchDesignFeedback: (query, { anonymous = false, cursor, category } = {}) =>
+    request.post(designFeedbackPath + "/search", { query, ...(cursor ? { cursor } : {}), ...(category ? { category } : {}) }, boardReadAccess(anonymous)),
   designFeedbackReplies: (id, { anonymous = false, cursor } = {}) =>
-    request.get(designFeedbackPath + "/" + encodeURIComponent(id) + "/replies" + boardCursor(cursor), boardReadAccess(anonymous)),
-  submitDesignFeedback: (content, submissionId, parentId, title) =>
-    request.post(designFeedbackPath, { content, submissionId, ...(parentId ? { parentId } : { title }) }, boardAccess),
+    request.get(designFeedbackPath + "/" + encodeURIComponent(id) + "/replies" + boardQuery(cursor), boardReadAccess(anonymous)),
+  submitDesignFeedback: (content, submissionId, parentId, title, category) =>
+    request.post(designFeedbackPath, { content, submissionId, ...(parentId ? { parentId } : { title, category }) }, boardAccess),
   deleteDesignFeedback: id =>
     request.request(designFeedbackPath + "/" + encodeURIComponent(id), Object.assign({ method: "DELETE" }, boardAccess)),
   reactToDesignFeedback: (id, reaction) =>

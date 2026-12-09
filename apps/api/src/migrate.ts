@@ -110,6 +110,11 @@ export async function migrate(store: MysqlStore) {
     }
     const deviceSecurity = await readFile(new URL('../database/019-device-security.sql', import.meta.url), 'utf8');
     for (const statement of deviceSecurity.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement);
+    const [feedbackCategory] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='category' LIMIT 1");
+    if (!feedbackCategory.length) {
+      await db.query(await readFile(new URL('../database/020-design-feedback-category.sql', import.meta.url), 'utf8'));
+    }
   } catch (error) {
     failed = true;
     migrationError = error;

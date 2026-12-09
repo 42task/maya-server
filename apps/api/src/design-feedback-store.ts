@@ -7,10 +7,14 @@ import { optionalCursor, TimeIdCursor } from './time-id-cursor.ts';
 type FeedbackStatus = 'pending' | 'approved' | 'review' | 'rejected' | 'error';
 type ReviewResult = Exclude<FeedbackStatus, 'pending'>;
 type FeedbackReaction = 'like' | 'dislike' | null;
+const feedbackCategories = ['discussion', 'gameplay', 'idea', 'bug', 'improvement', 'playtest', 'help'] as const;
+export type FeedbackCategory = typeof feedbackCategories[number];
+const defaultFeedbackCategory = 'discussion';
 export type FeedbackSearch = { kind: 'text' | 'phone'; value: string };
 export interface DesignFeedbackItem {
   id: string;
   title: string | null;
+  category: FeedbackCategory | null;
   content: string;
   createdAt: string;
   status: FeedbackStatus;
@@ -24,7 +28,8 @@ export interface FeedbackAttempt {
 }
 
 const retryableSql = `(f.status='error' OR (f.status='pending' AND f.lease_expires_at<=UTC_TIMESTAMP(3)))`;
-const itemColumns = 'f.id,f.nickname,f.title,f.content,f.created_at,f.status,f.parent_id';
+const categoryFilterSql = `AND (f.category=? OR (f.category IS NULL AND ?='discussion'))`;
+const itemColumns = 'f.id,f.nickname,f.title,f.category,f.content,f.created_at,f.status,f.parent_id';
 const authorColumns = itemColumns + ',f.user_id,u.avatar_hash';
 const visibleColumns = itemColumns + ',f.user_id,f.avatar_hash';
 const reactionColumns = `(SELECT COUNT(*) FROM game_design_feedback_reaction r WHERE r.feedback_id=f.id AND r.reaction='like') AS likes,
@@ -37,12 +42,20 @@ const createdAt = (item: { createdAt: string }) => item.createdAt;
 const newId = () => randomBytes(16).toString('hex');
 const notFound = () => new ApiError(404, 'DESIGN_FEEDBACK_NOT_FOUND', '留言不存在');
 const invalidCursor = () => new ApiError(422, 'INVALID_DESIGN_FEEDBACK_CURSOR', '分页位置已失效，请刷新后重试');
+const invalidCategory = () => new ApiError(422, 'INVALID_DESIGN_FEEDBACK_CATEGORY', '请选择有效的帖子分类');
 const stateConflict = () => new ApiError(409, 'DESIGN_FEEDBACK_STATE_CONFLICT', '留言的审核状态已变化，请刷新后重试');
 
 function feedbackLine(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const line = value.trim();
   return line && [...line].length <= 60 && !/[\p{Cc}\p{Cs}]/u.test(line) ? line : null;
+}
+
+export function optionalFeedbackCategory(value: unknown): FeedbackCategory | undefined {
+  if (value === undefined) return undefined;
+  const category = feedbackCategories.find(category => category === value);
+  if (category === undefined) throw invalidCategory();
+  return category;
 }
 
 export function feedbackBody(body: Record<string, unknown>) {
@@ -61,11 +74,13 @@ export function feedbackBody(body: Record<string, unknown>) {
   }
   if (parentId !== null) {
     if (body.title != null) throw new ApiError(422, 'INVALID_DESIGN_FEEDBACK_TITLE', '回复只需填写正文');
-    return { content, submissionId, parentId, title: null };
+    if (body.category != null) throw invalidCategory();
+    return { content, submissionId, parentId, title: null, category: null };
   }
   const title = feedbackLine(body.title);
   if (title === null) throw new ApiError(422, 'INVALID_DESIGN_FEEDBACK_TITLE', '标题须为 1–60 个有效字符');
-  return { content, submissionId, parentId, title };
+  const category = optionalFeedbackCategory(body.category) ?? defaultFeedbackCategory;
+  return { content, submissionId, parentId, title, category };
 }
 
 export function feedbackSearch(body: Record<string, unknown>): FeedbackSearch {
@@ -94,8 +109,13 @@ export function feedbackReaction(body: Record<string, unknown>): FeedbackReactio
 function ownItem(row: RowDataPacket): DesignFeedbackItem {
   return {
     id: row.id, title: row.title, content: row.content, status: row.status, parentId: row.parent_id,
+    category: row.parent_id === null ? topLevelCategory(row) : null,
     createdAt: new Date(typeof row.created_at === 'string' ? row.created_at.replace(' ', 'T') + 'Z' : row.created_at).toISOString(),
   };
+}
+
+function topLevelCategory(row: RowDataPacket): FeedbackCategory {
+  return row.category ?? defaultFeedbackCategory;
 }
 
 export function withReplyDeletionPermission(item: DesignFeedbackItem) {
@@ -137,10 +157,13 @@ export class DesignFeedbackStore {
     return Boolean(Number(row.bound));
   }
 
-  async list(appId: string, userId: string | null, search?: FeedbackSearch, cursor: string | null = null) {
+  async list(appId: string, userId: string | null, search?: FeedbackSearch, cursor: string | null = null, category?: FeedbackCategory) {
     if (userId !== null) await this.player(this.store.pool, appId, userId);
     const scope = search ? [appId, 'search', search.kind, search.value] : [appId, 'board'];
+    if (category !== undefined) scope.push('category', category);
     const boundary = this.cursors.condition(cursor, scope, positionColumns);
+    const categoryFilter = category === undefined ? '' : categoryFilterSql;
+    const categoryValues = category === undefined ? [] : [category, category];
     let searchFilter = '';
     const searchValues: string[] = [];
     if (search?.kind === 'phone') {
@@ -155,7 +178,8 @@ export class DesignFeedbackStore {
     const [visible, mine, canPost] = await Promise.all([
       this.store.rows(`WITH heads AS (
         SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' AND f.deleted_at IS NULL ${searchFilter} ${boundary.sql}
+        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' AND f.deleted_at IS NULL
+          ${searchFilter} ${categoryFilter} ${boundary.sql}
         ORDER BY f.created_at DESC,f.id DESC LIMIT ${boardPageSize + 1}
       ), visible AS (
         SELECT * FROM heads
@@ -172,7 +196,7 @@ export class DesignFeedbackStore {
           WHERE r.parent_id=f.id AND r.status='approved' AND r.deleted_at IS NULL AND a.appid=?
         ) END AS reply_count
       FROM visible f ORDER BY f.created_at DESC,f.id DESC`,
-      [appId, ...searchValues, ...boundary.values, appId, userId, appId]),
+      [appId, ...searchValues, ...categoryValues, ...boundary.values, appId, userId, appId]),
       userId === null ? [] : this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f
         WHERE f.user_id=? AND f.deleted_at IS NULL ORDER BY f.created_at DESC,f.id DESC LIMIT 20`, [userId]),
       userId === null ? false : this.isBound(this.store.pool, userId),
@@ -180,7 +204,7 @@ export class DesignFeedbackStore {
     const heads = [], replies = new Map<string, ReturnType<typeof publicReply>[]>();
     for (const row of visible) {
       if (row.parent_id === null) {
-        heads.push({ ...publicItem(row), title: row.title as string | null, replyCount: Number(row.reply_count) });
+        heads.push({ ...publicItem(row), title: row.title as string | null, category: topLevelCategory(row), replyCount: Number(row.reply_count) });
       } else {
         const thread = replies.get(row.parent_id) ?? [];
         thread.push(publicReply(row, userId));
@@ -216,7 +240,8 @@ export class DesignFeedbackStore {
   }
 
   async start(appId: string, userId: string, content: string, submissionId: string,
-    parentId: string | null = null, title: string | null = null) {
+    parentId: string | null = null, title: string | null = null,
+    category: FeedbackCategory | null = parentId === null ? defaultFeedbackCategory : null) {
     return this.store.transaction(async db => {
       // Device and legacy binding changes use the same owner lock. Submission
       // eligibility, deduplication and durable intake therefore commit together.
@@ -226,10 +251,11 @@ export class DesignFeedbackStore {
         WHERE user_id=? AND submission_id=?`, [userId, submissionId], db);
       if (existing) {
         if (existing.deleted_at !== null) throw notFound();
-        if (title !== existing.title || content !== existing.content || parentId !== existing.parent_id) {
+        const item = ownItem(existing);
+        if (title !== item.title || content !== item.content || parentId !== item.parentId || category !== item.category) {
           throw new ApiError(409, 'DESIGN_FEEDBACK_SUBMISSION_CONFLICT', '提交编号已用于另一条留言');
         }
-        return { item: ownItem(existing), attempt: null };
+        return { item, attempt: null };
       }
       if (parentId !== null) {
         const [parent] = await this.store.rows(`SELECT f.id FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
@@ -239,9 +265,9 @@ export class DesignFeedbackStore {
       }
       const id = newId(), attemptId = newId();
       await db.execute(`INSERT INTO game_design_feedback
-        (id,user_id,submission_id,nickname,title,content,parent_id,attempt_id,lease_expires_at,created_at)
-        VALUES (?,?,?,?,?,?,?,?,UTC_TIMESTAMP(3)+INTERVAL 90 SECOND,UTC_TIMESTAMP(3))`,
-      [id, userId, submissionId, owner.nickname, title, content, parentId, attemptId]);
+        (id,user_id,submission_id,nickname,title,category,content,parent_id,attempt_id,lease_expires_at,created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(3)+INTERVAL 90 SECOND,UTC_TIMESTAMP(3))`,
+      [id, userId, submissionId, owner.nickname, title, category, content, parentId, attemptId]);
       const item = await this.item(db, id);
       return { item, attempt: { item, nickname: owner.nickname, openid: owner.openid, attemptId } as FeedbackAttempt };
     });
@@ -303,15 +329,20 @@ export class DesignFeedbackStore {
     });
   }
 
-  async queue(appId: string, limit: number) {
+  async queue(appId: string, limit: number, category?: FeedbackCategory) {
+    const filter = category === undefined
+      ? `AND f.status IN ('pending','review','error') AND (f.parent_id IS NULL OR p.id IS NOT NULL)`
+      : `AND f.parent_id IS NULL ${categoryFilterSql}`;
+    const order = category === undefined
+      ? `CASE WHEN f.status='review' THEN 0 WHEN ${retryableSql} THEN 1 ELSE 2 END, f.created_at ASC,f.id ASC`
+      : 'f.created_at DESC,f.id DESC';
+    const values = category === undefined ? [appId, limit] : [appId, category, category, limit];
     const rows = await this.store.rows(`SELECT ${itemColumns},${retryableSql} AS retryable,
       p.title AS parent_title,p.content AS parent_content
       FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
       LEFT JOIN game_design_feedback p ON p.id=f.parent_id AND p.deleted_at IS NULL
-      WHERE u.appid=? AND f.deleted_at IS NULL AND f.status IN ('pending','review','error')
-        AND (f.parent_id IS NULL OR p.id IS NOT NULL)
-      ORDER BY CASE WHEN f.status='review' THEN 0 WHEN ${retryableSql} THEN 1 ELSE 2 END,
-        f.created_at ASC,f.id ASC LIMIT ?`, [appId, limit]);
+      WHERE u.appid=? AND f.deleted_at IS NULL ${filter}
+      ORDER BY ${order} LIMIT ?`, values);
     return rows.map(row => ({ ...ownItem(row), nickname: row.nickname as string, retryable: Boolean(Number(row.retryable)),
       parentTitle: row.parent_title as string | null, parentContent: row.parent_content as string | null }));
   }

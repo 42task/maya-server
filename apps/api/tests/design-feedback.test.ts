@@ -10,7 +10,7 @@ test('feedback validates Unicode length, normalizes newlines and rejects malform
   const submissionId = 'feedback-test-key-1';
   const title = '练习模式';
   assert.deepEqual(feedbackBody({ title: '  练习模式 ', content: '  想加教程🦆\r\n谢谢！ ', submissionId }),
-    { title, content: '想加教程🦆\n谢谢！', submissionId, parentId: null });
+    { title, content: '想加教程🦆\n谢谢！', submissionId, parentId: null, category: 'discussion' });
   assert.equal(feedbackBody({ title: '🦆'.repeat(60), content: '🦆'.repeat(500), submissionId }).title?.length, 120);
   assert.equal(feedbackBody({ title, content: '🦆'.repeat(500), submissionId }).content.length, 1000);
   for (const value of [undefined, null, '', '   ', '🦆'.repeat(61), '两\0字', '孤立\uD800', ['不应接受数组']]) {
@@ -22,11 +22,28 @@ test('feedback validates Unicode length, normalizes newlines and rejects malform
   assert.throws(() => feedbackBody({ title, content: '想加教程', submissionId: 'forged key !' }), { code: 'INVALID_SUBMISSION_ID' });
   assert.throws(() => feedbackBody({ content: '想加教程', submissionId, parentId: '' }), { code: 'INVALID_DESIGN_FEEDBACK_PARENT' });
   const reply = { content: '想加教程', submissionId, parentId: 'a'.repeat(32) };
-  assert.deepEqual(feedbackBody(reply), { ...reply, title: null });
+  assert.deepEqual(feedbackBody(reply), { ...reply, title: null, category: null });
   assert.throws(() => feedbackBody({ ...reply, title }), { code: 'INVALID_DESIGN_FEEDBACK_TITLE' });
   assert.equal(feedbackReaction({ reaction: null }), null);
   assert.throws(() => feedbackReaction({}), { code: 'INVALID_DESIGN_FEEDBACK_REACTION' });
   assert.throws(() => feedbackReaction({ reaction: 'up' }), { code: 'INVALID_DESIGN_FEEDBACK_REACTION' });
+});
+
+test('feedback accepts an optional category for top-level posts and only a null category for replies', () => {
+  const post = { title: '练习模式', content: '想加教程', submissionId: 'feedback-category-1' };
+  const categories = ['discussion', 'gameplay', 'idea', 'bug', 'improvement', 'playtest', 'help'];
+  const invalid = { status: 422, code: 'INVALID_DESIGN_FEEDBACK_CATEGORY' };
+  for (const category of categories) {
+    assert.equal(feedbackBody({ ...post, category }).category, category);
+  }
+  for (const category of [null, '', 'bug ', 'BUG', '问题反馈', true, 1, {}, ['bug']]) {
+    assert.throws(() => feedbackBody({ ...post, category }), invalid);
+  }
+  const reply = { ...post, title: null, parentId: 'a'.repeat(32) };
+  assert.equal(feedbackBody({ ...reply, category: null }).category, null);
+  for (const category of [...categories, '', false, ['bug']]) {
+    assert.throws(() => feedbackBody({ ...reply, category }), invalid);
+  }
 });
 
 test('HTTP feedback uses verified author data and never treats an invalid or failed moderation response as approval', async t => {
@@ -34,19 +51,23 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const owner = await store.login(appId, 'verified-openid'), origin = 'https://feedback.test';
   const token = secret();
   await store.createSession({ hash: hash(token), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
-  const item = { id: 'a'.repeat(32), parentId: null, title: '练习模式', content: '眼镜上可以加练习模式', status: 'pending' as const, createdAt: new Date().toISOString() };
-  const reply = { ...item, id: 'c'.repeat(32), parentId: item.id, title: null };
+  const item = { id: 'a'.repeat(32), parentId: null, title: '练习模式', category: 'bug' as const, content: '眼镜上可以加练习模式', status: 'pending' as const, createdAt: new Date().toISOString() };
+  const reply = { ...item, id: 'c'.repeat(32), parentId: item.id, title: null, category: null };
   const attempt = { item, nickname: '真玩家', openid: 'verified-openid', attemptId: 'b'.repeat(32) };
   const replyAttempt = { ...attempt, item: reply };
+  const reviewItem = { ...reply, status: 'error' as const, nickname: attempt.nickname, retryable: true, parentContent: item.content, parentTitle: item.title };
+  const categorizedItem = { ...item, status: 'approved' as const, nickname: attempt.nickname, retryable: false, parentContent: null, parentTitle: null };
+  const queueCategories: unknown[] = [];
   const adminToken = secret(), adminHash = hash(adminToken);
   await store.createSession({ hash: adminHash, userId: null, kind: 'admin', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
   let bound = false;
   const repository: DesignFeedbackRepository = {
-    async start(actualApp, userId, content, submissionId, parentId, title) {
+    async start(actualApp, userId, content, submissionId, parentId, title, category) {
       const submitted = parentId === null ? attempt : replyAttempt;
       assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(content, item.content);
       assert.equal(submissionId, 'feedback-test-key-2'); assert.equal(parentId, submitted.item.parentId);
       assert.equal(title, submitted.item.title);
+      assert.equal(category, submitted.item.category);
       if (!bound) throw new ApiError(403, 'DESIGN_FEEDBACK_BINDING_REQUIRED', '请先绑定');
       return { item: submitted.item, attempt: submitted };
     },
@@ -64,9 +85,10 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
       assert.equal(actualApp, appId); assert.equal(userId, owner.id); assert.equal(id, item.id); assert.equal(bound, false);
       return { id, likes: reaction === 'like' ? 1 : 0, dislikes: reaction === 'dislike' ? 1 : 0, myReaction: reaction };
     },
-    async queue(actualApp, limit) {
+    async queue(actualApp, limit, category) {
       assert.equal(actualApp, appId); assert.equal(limit, 50);
-      return [{ ...reply, status: 'error', nickname: attempt.nickname, retryable: true, parentContent: item.content, parentTitle: item.title }];
+      queueCategories.push(category ?? undefined);
+      return category === 'bug' ? [categorizedItem] : [reviewItem];
     },
     async decide() { throw new Error('Unauthenticated admin request reached the store'); },
     async retry(actualApp, itemId, actor) {
@@ -93,7 +115,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const path = `/games/${GAME_ID}/design-feedback`;
   const submit = (bearer?: string, replying = false) => fetch(base + path, { method: 'POST', headers: {
     'Content-Type': 'application/json', ...(bearer ? { Authorization: 'Bearer ' + bearer } : {}),
-  }, body: JSON.stringify({ ...(replying ? { parentId: item.id } : { title: ' ' + item.title + ' ' }),
+  }, body: JSON.stringify({ ...(replying ? { parentId: item.id } : { title: ' ' + item.title + ' ', category: item.category }),
     content: item.content, submissionId: 'feedback-test-key-2', openid: 'attacker', status: 'approved', userId: 'wrong' }) });
   assert.equal((await submit()).status, 401);
   assert.equal((await submit(token)).status, 403);
@@ -123,7 +145,19 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   const cookie = 'leqi_admin=' + adminToken;
   const queue = await fetch(base + '/admin/design-feedback', { headers: { Cookie: cookie } });
   assert.equal(queue.status, 200);
-  assert.deepEqual(await queue.json(), { items: [{ ...reply, status: 'error', nickname: attempt.nickname, retryable: true, parentContent: item.content, parentTitle: item.title }] });
+  assert.deepEqual(await queue.json(), { items: [reviewItem] });
+  const categoryQueue = (query: string, authenticated = true) => fetch(base + '/admin/design-feedback?' + query,
+    authenticated ? { headers: { Cookie: cookie } } : {});
+  const filtered = await categoryQueue('category=bug');
+  assert.equal(filtered.status, 200);
+  assert.deepEqual(await filtered.json(), { items: [categorizedItem] });
+  for (const query of ['category=invalid', 'category=bug&category=help']) {
+    const invalid = await categoryQueue(query);
+    assert.equal(invalid.status, 422);
+    assert.equal((await invalid.json()).error.code, 'INVALID_DESIGN_FEEDBACK_CATEGORY');
+  }
+  assert.equal((await categoryQueue('category=bug', false)).status, 401);
+  assert.deepEqual(queueCategories, [undefined, 'bug']);
   const retry = (requestOrigin: string) => fetch(base + '/admin/design-feedback/' + item.id + '/retry', { method: 'POST',
     headers: { 'Content-Type': 'application/json', Cookie: cookie, Origin: requestOrigin }, body: '{}' });
   assert.equal((await retry('https://other.test')).status, 403);
@@ -136,7 +170,7 @@ test('HTTP feedback uses verified author data and never treats an invalid or fai
   assert.deepEqual(await (await adminBoard(cookie)).json(), { items: [], mine: [], canPost: false, nextCursor: null });
   const adminSubmit = (adminCookie: string, requestOrigin = origin, replying = false) => fetch(base + '/admin/design-feedback', { method: 'POST', headers: {
     'Content-Type': 'application/json', Cookie: adminCookie, Origin: requestOrigin,
-  }, body: JSON.stringify({ content: item.content, submissionId: 'feedback-test-key-2', ...(replying ? { parentId: item.id } : { title: item.title }) }) });
+  }, body: JSON.stringify({ content: item.content, submissionId: 'feedback-test-key-2', ...(replying ? { parentId: item.id } : { title: item.title, category: item.category }) }) });
   assert.equal((await adminSubmit(cookie)).status, 403);
   const miniAdmin = secret();
   await store.createSession({ hash: hash(miniAdmin), userId: owner.id, kind: 'admin', agentDeviceId: null, expiresAt: new Date(Date.now() + 60_000).toISOString() });
@@ -168,12 +202,16 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   await store.createSession({ hash: hash(miniToken), userId: owner.id, kind: 'mini', agentDeviceId: null, expiresAt });
   await store.createSession({ hash: hash(adminToken), userId: admin.id, kind: 'admin', agentDeviceId: null, expiresAt });
   await store.createSession({ hash: hash(deviceToken), userId: owner.id, kind: 'device', agentDeviceId: null, expiresAt });
-  const calls: { app: string; userId: string | null; search: Parameters<DesignFeedbackRepository['list']>[2]; cursor: string | null | undefined }[] = [];
+  type ListArgs = Parameters<DesignFeedbackRepository['list']>;
+  const calls: { app: string; userId: string | null; search: ListArgs[2]; cursor: ListArgs[3]; category?: ListArgs[4] }[] = [];
   const responseShape = { items: [], mine: [], canPost: false, nextCursor: null };
   const unexpected = async () => { throw new Error('Search must only call the read method'); };
   const repository: DesignFeedbackRepository = {
     start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected, remove: unexpected, replies: unexpected,
-    async list(app, userId, search, cursor) { calls.push({ app, userId, search, cursor }); return responseShape; },
+    async list(app, userId, search, cursor, category) {
+      calls.push({ app, userId, search, cursor, ...(category === undefined ? {} : { category }) });
+      return responseShape;
+    },
   };
   const app = createApp({ store, tickets, wechat: new TestWeChat(), appId, publicOrigin: origin,
     adminPassword: 'design-feedback-test-password', designFeedback: repository });
@@ -189,8 +227,8 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
     ['＋８６（１３８）００１３－８０２３', normalized], ['＋１（２０２）５５５－０１２３', international]];
   const bearer = { Authorization: 'Bearer ' + miniToken };
   const cookie = { Cookie: 'leqi_admin=' + adminToken };
-  const search = (path: string, query: unknown, headers?: Record<string, string>, cursor?: unknown) => fetch(base + path, {
-    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ query, cursor }),
+  const search = (path: string, query: unknown, headers?: Record<string, string>, cursor?: unknown, category?: unknown) => fetch(base + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify({ query, cursor, category }),
   });
   async function expectError(result: Response, status: number, code: string) {
     assert.equal(result.status, status);
@@ -233,6 +271,19 @@ test('HTTP feedback search requires mini login for complete phone numbers, keeps
   assert.deepEqual(calls.at(-1), { app: appId, userId: admin.id, cursor: 'admin-search-page-2',
     search: { kind: 'phone', value: international } });
 
+  assert.deepEqual(await (await search(playerPath, ' 教程 ', undefined, 'category-page-2', 'gameplay')).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: null, cursor: 'category-page-2',
+    search: { kind: 'text', value: '教程' }, category: 'gameplay' });
+  assert.deepEqual(await (await search(playerPath, normalized, bearer, null, 'help')).json(), responseShape);
+  assert.deepEqual(calls.at(-1), { app: appId, userId: owner.id, cursor: null,
+    search: { kind: 'phone', value: normalized }, category: 'help' });
+  const categoryCallCount = calls.length;
+  await expectError(await search(playerPath, normalized, undefined, null, 'help'), 401, 'DESIGN_FEEDBACK_SEARCH_LOGIN_REQUIRED');
+  for (const category of ['all', '', ['idea'], null, 1]) {
+    await expectError(await search(playerPath, '教程', undefined, null, category), 422, 'INVALID_DESIGN_FEEDBACK_CATEGORY');
+  }
+  assert.equal(calls.length, categoryCallCount);
+
   let limited = false;
   for (let i = 0; i < 120; i++) {
     const result = await search(playerPath, `1380013${String(i).padStart(4, '0')}`, bearer);
@@ -263,8 +314,8 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
   const unexpected = async () => { throw new Error('Pagination must not change stored data'); };
   const repository: DesignFeedbackRepository = {
     start: unexpected, finish: unexpected, react: unexpected, queue: unexpected, decide: unexpected, retry: unexpected, remove: unexpected,
-    async list(...args) {
-      feedCalls.push(args);
+    async list(app, userId, search, cursor, category) {
+      feedCalls.push([app, userId, search, cursor, category]);
       return { items: [], mine: [], canPost: false, nextCursor: 'opaque-board-token' };
     },
     async replies(...args) {
@@ -288,16 +339,25 @@ test('HTTP feed and reply pages forward the cursor and preserve mini and admin a
 
   assert.deepEqual(await (await get(miniPath)).json(), { items: [], mine: [], canPost: false, nextCursor: 'opaque-board-token' });
   assert.equal((await get(miniPath + '?cursor=opaque-board-token', miniHeaders)).status, 200);
+  assert.equal((await get(miniPath + '?cursor=opaque-category-token&category=bug', miniHeaders)).status, 200);
+  assert.equal((await get(miniPath + '?category=discussion')).status, 200);
   assert.equal((await get(adminPath + '/board?cursor=opaque-board-token', adminHeaders)).status, 200);
   assert.deepEqual(feedCalls, [
-    [appId, null, undefined, null], [appId, owner.id, undefined, 'opaque-board-token'],
-    [appId, admin.id, undefined, 'opaque-board-token'],
+    [appId, null, undefined, null, undefined], [appId, owner.id, undefined, 'opaque-board-token', undefined],
+    [appId, owner.id, undefined, 'opaque-category-token', 'bug'], [appId, null, undefined, null, 'discussion'],
+    [appId, admin.id, undefined, 'opaque-board-token', undefined],
   ]);
   for (const suffix of ['?cursor=', '?cursor=one&cursor=two']) {
     const invalid = await get(miniPath + suffix);
     assert.equal(invalid.status, 422);
     assert.equal((await invalid.json()).error.code, 'INVALID_DESIGN_FEEDBACK_CURSOR');
   }
+  for (const suffix of ['?category=', '?category=all', '?category=bug&category=help']) {
+    const invalid = await get(miniPath + suffix);
+    assert.equal(invalid.status, 422);
+    assert.equal((await invalid.json()).error.code, 'INVALID_DESIGN_FEEDBACK_CATEGORY');
+  }
+  assert.equal(feedCalls.length, 5);
 
   const anonymous = await get(miniPath + replyPath);
   assert.equal(anonymous.status, 200);

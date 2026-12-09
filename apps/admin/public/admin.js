@@ -4,6 +4,16 @@ const API_BASE = '/api/v1';
 const AVATAR_COS_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
 const GAME_ID = 'leqi-manufacturing';
 const DESIGN_FEEDBACK_PATH = '/admin/design-feedback';
+const DEFAULT_FEEDBACK_CATEGORY = 'discussion';
+const feedbackCategories = {
+  discussion: '综合讨论',
+  gameplay: '提交玩法',
+  idea: '游戏创意',
+  bug: 'BUG 提交',
+  improvement: '改进建议',
+  playtest: '试玩反馈',
+  help: '操作求助',
+};
 const ANNOUNCEMENTS_PATH = '/admin/announcements';
 const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
@@ -46,6 +56,7 @@ let currentPage = 'overview';
 let leaderboardPeriod = 'all';
 let leaderboardMetric = 'score';
 let feedbackQuery = '';
+let feedbackCategoryFilter = '';
 const leaderboardMetrics = {
   score: { label: '冲分', column: '最佳成绩', empty: '暂无冲分成绩。',
     all: '按玩家历史最佳成绩排序，分数相同的玩家共享名次。',
@@ -256,6 +267,7 @@ async function startLogin(view, message = '') {
 function showLogin(message = '') {
   stopLogin(); signedIn = false; generation++;
   feedbackQuery = '';
+  feedbackCategoryFilter = '';
   canManageAnnouncements = false;
   pendingAnnouncement = null;
   clearTimeout(noticeTimer); notice.hidden = true;
@@ -365,6 +377,7 @@ async function loadPage(page = currentPage) {
   currentPage = page;
   if (page !== 'feedbackBoard') feedbackQuery = '';
   const requestedQuery = feedbackQuery;
+  const requestedCategory = feedbackCategoryFilter;
   const epoch = ++generation;
   const requestedPeriod = leaderboardPeriod;
   const requestedMetric = leaderboardMetric;
@@ -391,6 +404,19 @@ async function loadPage(page = currentPage) {
     }
     title.append(metrics, periods, node('p', 'footnote', '管理员和 root 不参与排名；相同分数或人数共享名次。'));
   }
+  if (page === 'designFeedback') {
+    const filter = node('label', 'feedback-category-filter', '按分类查看');
+    const select = feedbackCategorySelect(requestedCategory, '待审核');
+    select.id = 'feedback-category-filter';
+    select.addEventListener('change', () => {
+      if (epoch !== generation || !signedIn) return;
+      feedbackCategoryFilter = select.value;
+      loadPage(page);
+      document.querySelector('#feedback-category-filter')?.focus();
+    });
+    filter.append(select);
+    title.append(filter);
+  }
   const refresh = button('刷新', () => loadPage(page)); refresh.disabled = true;
   head.append(title, refresh);
   const result = node('div'); result.append(node('p', 'empty', '正在加载…')); result.setAttribute('aria-busy', 'true');
@@ -402,7 +428,7 @@ async function loadPage(page = currentPage) {
       users: '/admin/users?limit=100',
       runs: '/admin/runs?limit=100',
       leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100',
-      designFeedback: DESIGN_FEEDBACK_PATH,
+      designFeedback: DESIGN_FEEDBACK_PATH + (requestedCategory ? '?category=' + encodeURIComponent(requestedCategory) + '&limit=100' : ''),
       announcements: ANNOUNCEMENTS_PATH,
     };
     const data = page === 'feedbackBoard' ? await requestFeedbackBoard(requestedQuery) : await request(paths[page]);
@@ -499,6 +525,24 @@ function feedbackStatusBadge(status) {
   if (known) badge.dataset.status = status;
   return badge;
 }
+function feedbackCategoryBadge(category) {
+  const key = Object.hasOwn(feedbackCategories, category) ? category : DEFAULT_FEEDBACK_CATEGORY;
+  const badge = node('span', 'badge', feedbackCategories[key]);
+  badge.dataset.category = key;
+  return badge;
+}
+function feedbackCategorySelect(value, unfilteredLabel = '') {
+  const select = node('select', 'feedback-category-select');
+  const choices = Object.entries(feedbackCategories);
+  if (unfilteredLabel) choices.unshift(['', unfilteredLabel]);
+  for (const [key, label] of choices) {
+    const option = node('option', '', label);
+    option.value = key;
+    select.append(option);
+  }
+  select.value = value;
+  return select;
+}
 function renderDesignFeedback(data) {
   const rows = items(data).map(feedback => {
     const row = node('tr');
@@ -518,6 +562,8 @@ function renderDesignFeedback(data) {
     if (actions.children.length) actionCell.replaceChildren(actions);
     const content = cell('', 'feedback-content');
     const parentContext = feedbackParentContext(feedback);
+    const category = cell(parentContext ? '—' : '');
+    if (!parentContext) category.append(feedbackCategoryBadge(feedback.category));
     if (parentContext) {
       const context = node('div', 'feedback-parent');
       context.append(node('span', 'badge', '回复'), node('small', '', parentContext));
@@ -526,10 +572,10 @@ function renderDesignFeedback(data) {
       content.append(node('strong', 'feedback-title', feedback.title));
     }
     content.append(node('p', '', feedback.content));
-    row.append(cell(feedback.nickname || '未设置昵称', 'wrap'), content, cell(date(feedback.createdAt)), status, actionCell);
+    row.append(cell(feedback.nickname || '未设置昵称', 'wrap'), content, cell(date(feedback.createdAt)), status, category, actionCell);
     return row;
   });
-  return table(['昵称', '留言内容', '提交时间', '审核状态', '操作'], rows, '还没有留言。');
+  return table(['昵称', '留言内容', '提交时间', '审核状态', '分类', '操作'], rows, '还没有留言。');
 }
 function feedbackEntry(item, { privateEntry = false, reply = false } = {}) {
   const entry = node('div', 'feedback-board-entry');
@@ -541,6 +587,7 @@ function feedbackEntry(item, { privateEntry = false, reply = false } = {}) {
   } else {
     meta.append(node('strong', '', item.nickname || '未设置昵称'));
   }
+  if (!reply) meta.append(feedbackCategoryBadge(item.category));
   meta.append(node('small', '', date(item.createdAt)));
   if (!reply) entry.append(node('h3', 'feedback-title', feedbackTitle(item)));
   entry.append(meta, node('p', 'feedback-board-text', item.content));
@@ -666,12 +713,15 @@ function composeFeedback(parent) {
     description: ['内容通过审核后会显示在设计师留言板。', parentContext].filter(Boolean).join('\n\n'),
     submitText: '提交审核',
     submitClass: 'primary',
-    fields: parent ? [contentField] : [titleField, contentField],
+    fields: parent ? [contentField] : [titleField, {
+      label: '留言分类', input: feedbackCategorySelect(DEFAULT_FEEDBACK_CATEGORY),
+      error: category => Object.hasOwn(feedbackCategories, category) ? '' : '请选择留言分类。',
+    }, contentField],
     async action(...values) {
-      const [title, content] = parent ? [undefined, values[0]] : values;
-      if (!draft || draft.content !== content || draft.title !== title) {
+      const [title, category, content] = parent ? [undefined, undefined, values[0]] : values;
+      if (!draft || draft.content !== content || draft.title !== title || draft.category !== category) {
         const submissionId = crypto.randomUUID();
-        draft = parent ? { content, submissionId, parentId } : { title, content, submissionId };
+        draft = parent ? { content, submissionId, parentId } : { title, category, content, submissionId };
       }
       try {
         const response = await request(DESIGN_FEEDBACK_PATH, { method: 'POST', body: draft });
@@ -768,10 +818,10 @@ function mutationDialog({ title, description, submitText, fields = [], action, s
   form.append(heading, node('p', 'muted', description));
   const inputs = fields.map(field => {
     const label = node('label', 'field', field.label);
-    const input = node(field.singleLine ? 'input' : 'textarea');
+    const input = field.input || node(field.singleLine ? 'input' : 'textarea');
     input.required = true;
     if (field.maxLength) input.maxLength = field.maxLength;
-    input.placeholder = field.placeholder;
+    if (field.placeholder) input.placeholder = field.placeholder;
     label.append(input);
     form.append(label);
     return { input, validate: field.error };

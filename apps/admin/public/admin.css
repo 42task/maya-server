@@ -50,6 +50,16 @@
 .badge[data-status="pending"] { background: #edf1ef; color: #51665a; }
 .badge[data-status="review"] { background: #fff5df; color: #75521d; }
 .badge[data-status="error"], .badge[data-status="rejected"] { background: #fff1ef; color: #a22d29; }
+.badge[data-category="discussion"] { background: #f1f5f9; color: #475569; }
+.badge[data-category="gameplay"] { background: #dbeafe; color: #1d4ed8; }
+.badge[data-category="idea"] { background: #ede9fe; color: #6d28d9; }
+.badge[data-category="bug"] { background: #fee2e2; color: #b91c1c; }
+.badge[data-category="improvement"] { background: #ffedd5; color: #9a3412; }
+.badge[data-category="playtest"] { background: #dcfce7; color: #166534; }
+.badge[data-category="help"] { background: #cffafe; color: #155e75; }
+.feedback-category-filter { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 12px; font-size: 14px; }
+.feedback-category-select { border: 1px solid #bccdc1; border-radius: 8px; padding: 8px 12px; background: #fff; color: inherit; font: inherit; }
+.feedback-category-select:focus-visible { outline: 3px solid #68b98c; outline-offset: 3px; }
 
 .feedback-board, .announcement-list { display: grid; gap: 14px; }
 .feedback-search { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }

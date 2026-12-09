@@ -8,7 +8,7 @@ import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { campaignUpdate } from './campaign.ts';
 import { DEVICE_PAIRING_TTL, deviceBodyDigest, deviceHash, deviceKey, devicePairingToken, signatureRequired, verifyDeviceSignature, type DeviceSecurityOptions } from './device-security.ts';
-import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
+import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, optionalFeedbackCategory, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
@@ -426,9 +426,9 @@ export function createApp(o: AppOptions) {
   }
   async function submitFeedback(userId: string, body: Record<string, unknown>) {
     await o.tickets.limit('design-feedback-write:' + userId, 5, 60);
-    const { content, submissionId, parentId, title } = feedbackBody(body);
+    const { content, submissionId, parentId, title, category } = feedbackBody(body);
     const repository = feedbackStore();
-    const { item, attempt } = await repository.start(o.appId, userId, content, submissionId, parentId, title);
+    const { item, attempt } = await repository.start(o.appId, userId, content, submissionId, parentId, title, category);
     return { item: attempt ? await moderateFeedback(repository, attempt) : item };
   }
   async function feedbackViewer(req: Request, activity: 'read' | 'search', count: number) {
@@ -441,7 +441,7 @@ export function createApp(o: AppOptions) {
   }
   route('get', '/games/:gameId/design-feedback', async req => {
     const userId = await feedbackViewer(req, 'read', 60);
-    return feedbackStore().list(o.appId, userId, undefined, feedbackCursor(req.query.cursor));
+    return feedbackStore().list(o.appId, userId, undefined, feedbackCursor(req.query.cursor), optionalFeedbackCategory(req.query.category));
   });
   route('get', '/games/:gameId/design-feedback/:id/replies', async req => {
     const userId = await feedbackViewer(req, 'read', 60);
@@ -459,7 +459,7 @@ export function createApp(o: AppOptions) {
     if (search.kind === 'phone' && userId === null) {
       throw new ApiError(401, 'DESIGN_FEEDBACK_SEARCH_LOGIN_REQUIRED', '请先微信登录后搜索手机号');
     }
-    return feedbackStore().list(o.appId, userId, search, feedbackCursor(req.body.cursor));
+    return feedbackStore().list(o.appId, userId, search, feedbackCursor(req.body.cursor), optionalFeedbackCategory(req.body.category));
   });
   route('delete', '/games/:gameId/design-feedback/:id', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
@@ -580,7 +580,8 @@ export function createApp(o: AppOptions) {
   });
   route('get', '/admin/design-feedback', async req => {
     await admin(req);
-    return { items: await feedbackStore().queue(o.appId, limitParam(req.query.limit, 50, 100)) };
+    const category = optionalFeedbackCategory(req.query.category);
+    return { items: await feedbackStore().queue(o.appId, limitParam(req.query.limit, 50, 100), category) };
   });
   route('get', '/admin/design-feedback/board', async req => {
     const session = await admin(req);

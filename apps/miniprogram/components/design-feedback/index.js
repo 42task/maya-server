@@ -6,6 +6,17 @@ const session = require("../../utils/session");
 const designGroupQrUrl = config.DESIGN_GROUP_QR_URL || "";
 const maxTitleLength = 60;
 const maxSearchLength = 60;
+const defaultCategory = "discussion";
+const allCategories = "all";
+const feedbackCategories = [
+  { id: defaultCategory, label: "综合讨论" },
+  { id: "gameplay", label: "提交玩法" },
+  { id: "idea", label: "游戏创意" },
+  { id: "bug", label: "BUG 提交" },
+  { id: "improvement", label: "改进建议" },
+  { id: "playtest", label: "试玩反馈" },
+  { id: "help", label: "操作求助" }
+];
 
 const statusLabels = Object.freeze({
   pending: "审核中",
@@ -36,6 +47,15 @@ function decorate(item) {
   };
 }
 
+function decoratePost(item) {
+  const categoryTag = feedbackCategories.find(category => category.id === item.category) || feedbackCategories[0];
+  return { ...decorate(item), categoryTag };
+}
+
+function decorateSubmission(item) {
+  return item.parentId ? decorate(item) : decoratePost(item);
+}
+
 const newestFirst = (a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0) ||
   (a.id === b.id ? 0 : a.id < b.id ? 1 : -1);
 
@@ -47,7 +67,7 @@ function decorateThread(item) {
   const replies = (item.replies || []).map(decorate).sort(newestFirst);
   const replyCount = Math.max(replies.length, Number.isSafeInteger(item.replyCount) ? item.replyCount : 0);
   return {
-    ...decorate(item), replies, replyCount, repliesOpen: false,
+    ...decoratePost(item), replies, replyCount, repliesOpen: false,
     nextReplyCursor: item.nextReplyCursor || null, replyLoading: false, replyError: "",
     canExpand, previewContent: canExpand ? excerpt.slice(0, 100).join("").trimEnd() + "…" : content
   };
@@ -70,12 +90,12 @@ function newSubmissionId() {
   return Date.now().toString(36) + "-" + random() + "-" + random();
 }
 
-function draftState(draft, title = "", parentId = "") {
+function draftState(draft, title = "", parentId = "", category = defaultCategory) {
   const draftLength = Array.from(draft.trim()).length;
   const titleLength = Array.from(title.trim()).length;
   const titleRequired = !parentId;
   return {
-    draft, draftLength, draftTitle: title, titleLength,
+    draft, draftLength, draftTitle: title, titleLength, draftCategory: titleRequired ? category : null,
     canSubmit: draftLength >= 3 && draftLength <= 500 &&
       (!titleRequired || (titleLength >= 1 && titleLength <= maxTitleLength))
   };
@@ -143,6 +163,10 @@ Component({
     nextCursor: null,
     loadingMore: false,
     moreError: "",
+    feedbackCategories,
+    browseCategories: [{ id: allCategories, label: "全部" }, ...feedbackCategories],
+    browseCategory: allCategories,
+    draftCategory: defaultCategory,
     draftTitle: "",
     titleLength: 0,
     draft: "",
@@ -252,6 +276,15 @@ Component({
       return this.loadFeedPage(this.data.nextCursor);
     },
 
+    selectBrowseCategory(event) {
+      if (!this._active || this.data.tab !== "public" || this.data.composerOpen ||
+          this.data.submitting || this.data.votingId || this.data.deletingId || this._searchLogin) return;
+      const category = event.currentTarget.dataset.category;
+      if (category === this.data.browseCategory || !this.data.browseCategories.some(option => option.id === category)) return;
+      this.setData({ browseCategory: category, state: "loading", items: [], nextCursor: null, expandedPosts: {} });
+      return this.loadBoard();
+    },
+
     async readBoard(viewer, request, current, phoneSearch = false) {
       const anonymous = !viewer.userId || this.isExpired(viewer);
       if (phoneSearch && anonymous) {
@@ -275,12 +308,17 @@ Component({
       this.setUser(operation.userId);
       if (cursor && cursor !== this.data.nextCursor) return;
       if (!cursor) this._replyLoads?.clear();
-      const query = this.data.searchQuery;
+      const { searchQuery: query, browseCategory } = this.data;
       this._load = operation;
       const current = () => this.matches(operation, this._load);
-      const requestBoard = anonymous => query
-        ? api.searchDesignFeedback(query, cursor ? { anonymous, cursor } : { anonymous })
-        : api.designFeedback(cursor ? { anonymous, cursor } : { anonymous });
+      const requestBoard = anonymous => {
+        const options = {
+          anonymous,
+          ...(cursor ? { cursor } : {}),
+          ...(browseCategory === allCategories ? {} : { category: browseCategory })
+        };
+        return query ? api.searchDesignFeedback(query, options) : api.designFeedback(options);
+      };
       this.setData({
         searching: Boolean(query && !cursor), loadingMore: Boolean(cursor), moreError: "",
         ...(cursor ? {} : { searchError: "", nextCursor: null })
@@ -292,7 +330,7 @@ Component({
         const authenticated = Boolean(operation.userId && !this.isExpired(operation));
         const canPost = authenticated && result.canPost === true;
         if (!canPost) this.closeDesignGroup();
-        const mine = authenticated ? result.mine.map(decorate).sort(newestFirst) : [];
+        const mine = authenticated ? result.mine.map(decorateSubmission).sort(newestFirst) : [];
         const items = mergePages(cursor ? this.data.items : [], result.items.map(decorateThread));
         this.setData({
           state: "ready", items: authenticated ? items : items.map(withoutThreadViewerState),
@@ -555,7 +593,11 @@ Component({
     changeTarget(replyTarget) {
       const parentId = replyTarget?.id || "";
       const draft = this._drafts.get(parentId);
-      this.setData({ replyTarget, ...draftState(draft?.draft || "", draft?.title || "", parentId), error: "", notice: "" });
+      this.setData({
+        replyTarget,
+        ...draftState(draft?.draft || "", draft?.title || "", parentId, draft?.category),
+        error: "", notice: ""
+      });
     },
 
     inputTitle(event) {
@@ -567,12 +609,21 @@ Component({
       this.editDraft(event.detail.value, this.data.draftTitle);
     },
 
-    editDraft(draft, title) {
+    selectCategory(event) {
+      if (!this._active || !this.data.composerOpen || this.data.replyTarget ||
+          this.data.submitting || this.data.votingId || this.data.deletingId) return;
+      const id = event.currentTarget.dataset.category;
+      if (id === this.data.draftCategory || !feedbackCategories.some(category => category.id === id)) return;
+      this.editDraft(this.data.draft, this.data.draftTitle, id);
+    },
+
+    editDraft(draft, title, category = this.data.draftCategory) {
       const target = this.data.replyTarget?.id || "";
       const current = this._drafts.get(target);
-      const same = current?.draft.trim() === draft.trim() && current.title.trim() === title.trim();
-      this._drafts.set(target, { draft, title, submissionId: same ? current.submissionId : null });
-      this.setData({ ...draftState(draft, title, target), notice: "", error: "" });
+      const same = current?.draft.trim() === draft.trim() && current.title.trim() === title.trim() &&
+        current.category === category;
+      this._drafts.set(target, { draft, title, category, submissionId: same ? current.submissionId : null });
+      this.setData({ ...draftState(draft, title, target, category), notice: "", error: "" });
     },
 
     async submit() {
@@ -590,12 +641,14 @@ Component({
       let published = false;
       let accessChanged = false;
       try {
-        const { item } = await api.submitDesignFeedback(draft.draft.trim(), submissionId, parentId, parentId ? "" : draft.title.trim());
+        const { item } = await api.submitDesignFeedback(
+          draft.draft.trim(), submissionId, parentId, parentId ? "" : draft.title.trim(), parentId ? undefined : draft.category
+        );
         if (!this.matches(operation, this._write)) return;
         this._drafts.delete(parentId);
         this.changeTarget(null);
         this.setData({
-          mine: [decorate(item), ...this.data.mine.filter(row => row.id !== item.id)].sort(newestFirst).slice(0, 20),
+          mine: [decorateSubmission(item), ...this.data.mine.filter(row => row.id !== item.id)].sort(newestFirst).slice(0, 20),
           tab: "mine", composerOpen: false,
           notice: submissionMessages[item.status] || "已提交，可在「我的投稿」查看进度。"
         });
@@ -722,7 +775,7 @@ Component({
       const current = () => this.matches(operation, this._load);
       try {
         const result = await this.readBoard(operation, anonymous => api.designFeedback({ anonymous }), current);
-        if (current() && !this.isExpired(operation)) this.setData({ mine: result.mine.map(decorate).sort(newestFirst) });
+        if (current() && !this.isExpired(operation)) this.setData({ mine: result.mine.map(decorateSubmission).sort(newestFirst) });
       } catch (_) { /* The confirmed deletion is already reflected in this view. */ }
     },
 

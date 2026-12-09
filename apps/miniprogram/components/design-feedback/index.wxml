@@ -11,6 +11,10 @@
   </view>
 </template>
 
+<template name="category-tag">
+  <text wx:if="{{tag}}" class="post-category category-{{tag.id}}">{{tag.label}}</text>
+</template>
+
 <template name="author">
   <view class="posted-heading">
     <image wx:if="{{note.avatarSrc}}" class="posted-avatar posted-avatar-image" src="{{note.avatarSrc}}" mode="aspectFill" lazy-load="{{true}}" data-id="{{note.id}}" data-source="{{note.avatarSrc}}" binderror="onAvatarError" aria-hidden="{{true}}" />
@@ -19,6 +23,7 @@
       <text class="posted-author">{{note.nickname || '玩家'}}</text>
       <text wx:if="{{note.dateLabel}}" class="posted-date">{{note.dateLabel}}</text>
     </view>
+    <template is="category-tag" data="{{tag: note.categoryTag}}" />
   </view>
 </template>
 
@@ -74,6 +79,14 @@
       </block>
     </view>
     <block wx:if="{{tab === 'public'}}">
+      <view wx:if="{{!composerOpen}}" class="category-options browse-categories" aria-role="group" aria-label="筛选帖子分类">
+        <button wx:for="{{browseCategories}}" wx:for-item="category" wx:key="id"
+          class="category-choice category-{{category.id}} {{browseCategory === category.id ? 'category-choice-selected' : ''}}"
+          data-category="{{category.id}}" bindtap="selectBrowseCategory"
+          aria-pressed="{{browseCategory === category.id}}" disabled="{{submitting || !!votingId || !!deletingId}}">
+          {{category.label}}
+        </button>
+      </view>
       <view wx:if="{{searchQuery || searching || searchError}}" class="search-filter">
         <text wx:if="{{searchError}}" class="search-error" aria-role="alert">{{searchError}}</text>
         <text wx:elif="{{searching}}" aria-role="status">正在搜索…</text>
@@ -100,17 +113,26 @@
           <text wx:if="{{replyTarget.title}}" class="reply-target-title">{{replyTarget.title}}</text>
         </view>
         <block wx:else>
+          <view class="field-heading">分类</view>
+          <view class="category-options" aria-role="group" aria-label="选择帖子分类">
+            <button wx:for="{{feedbackCategories}}" wx:for-item="category" wx:key="id"
+              class="category-choice category-{{category.id}} {{draftCategory === category.id ? 'category-choice-selected' : ''}}"
+              data-category="{{category.id}}" bindtap="selectCategory"
+              aria-pressed="{{draftCategory === category.id}}" disabled="{{submitting || !!votingId || !!deletingId}}">
+              {{category.label}}
+            </button>
+          </view>
           <view class="field-heading">
             <text>标题</text>
             <text class="composer-count {{titleLength > 60 ? 'invalid-count' : ''}}">{{titleLength}} / 60</text>
           </view>
-          <input class="title-input" value="{{draftTitle}}" placeholder="一句话概括建议" placeholder-class="draft-placeholder" maxlength="120" aria-label="留言标题，1 到 60 字" disabled="{{submitting || !!votingId}}" bindinput="inputTitle" />
+          <input class="title-input" value="{{draftTitle}}" placeholder="用一句话概括这条留言" placeholder-class="draft-placeholder" maxlength="120" aria-label="留言标题，1 到 60 字" disabled="{{submitting || !!votingId}}" bindinput="inputTitle" />
         </block>
         <view class="field-heading">
           <text>正文</text>
           <text class="composer-count {{draftLength > 500 ? 'invalid-count' : ''}}">{{draftLength}} / 500</text>
         </view>
-        <textarea class="draft-input" value="{{draft}}" placeholder="{{replyTarget ? '说说你怎么看这条建议' : '说说你的玩法建议或闯关反馈'}}" placeholder-class="draft-placeholder" maxlength="1000" cursor-spacing="24" aria-label="正文，3 到 500 字" disabled="{{submitting || !!votingId}}" bindinput="inputDraft" />
+        <textarea class="draft-input" value="{{draft}}" placeholder="{{replyTarget ? '说说你怎么看这条建议' : '说说你想分享的内容'}}" placeholder-class="draft-placeholder" maxlength="1000" cursor-spacing="24" aria-label="正文，3 到 500 字" disabled="{{submitting || !!votingId}}" bindinput="inputDraft" />
         <view class="composer-footer">
           <text class="composer-hint">{{replyTarget ? '回复审核通过后公开' : '标题和正文审核通过后公开'}}</text>
           <button class="primary submit-note" disabled="{{!canSubmit || submitting || !!votingId}}" loading="{{submitting}}" bindtap="submit">{{replyTarget ? '提交回复' : '提交留言'}}</button>
@@ -125,7 +147,7 @@
       <view wx:if="{{voteError}}" class="form-error" aria-role="alert">{{voteError}}</view>
       <view wx:if="{{tab !== 'official' && deleteError}}" class="form-error" aria-role="alert">{{deleteError}}</view>
       <block wx:if="{{tab === 'public'}}">
-        <view wx:if="{{!items.length && !searching && !searchError}}" class="feed-empty" aria-role="status">{{searchQuery ? '没有符合条件的留言' : '暂无公开留言'}}</view>
+        <view wx:if="{{!items.length && !searching && !searchError}}" class="feed-empty" aria-role="status">{{searchQuery ? '没有符合条件的留言' : (browseCategory === 'all' ? '暂无公开留言' : '这个分类暂无留言')}}</view>
         <view wx:for="{{items}}" wx:for-item="note" wx:key="id" class="posted-note">
           <template is="author" data="{{note: note}}" />
           <view class="posted-title" aria-role="heading">{{note.titleLabel}}</view>
@@ -165,6 +187,7 @@
         <view wx:for="{{mine}}" wx:key="id" class="posted-note">
           <view class="posted-heading post-review-heading">
             <text class="note-status note-status-{{item.status}}">{{item.statusLabel}}{{item.parentId ? ' · 回复' : ''}}</text>
+            <template is="category-tag" data="{{tag: item.categoryTag}}" />
             <view class="post-review-actions">
               <text class="posted-date">{{item.dateLabel}}</text>
               <button wx:if="{{!item.parentId || item.canDelete === true}}" class="text-action delete-post" bindtap="deletePost" data-id="{{item.id}}" aria-label="{{item.parentId ? '删除回复' : ('删除《' + item.titleLabel + '》')}}" disabled="{{!!deletingId || submitting || !!votingId}}" loading="{{deletingId === item.id}}">删除</button>
