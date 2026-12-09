@@ -77,6 +77,15 @@ export async function migrate(store: MysqlStore) {
       if (!existing.length) await db.query(avatarStatements[index]);
     }
     await db.query(avatarStatements[avatarChecks.length]);
+    await db.query(await readFile(new URL('../database/011-device-binding.sql', import.meta.url), 'utf8'));
+    const [deviceSession] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_session' AND column_name='device_binding_id' LIMIT 1");
+    if (!deviceSession.length) {
+      await db.query(`ALTER TABLE game_session
+        ADD COLUMN device_binding_id char(32) CHARACTER SET ascii COLLATE ascii_bin NULL,
+        ADD KEY ix_session_device_binding (device_binding_id),
+        ADD CONSTRAINT fk_session_device_binding FOREIGN KEY (device_binding_id) REFERENCES game_device_binding(id) ON DELETE SET NULL`);
+    }
+    await db.query(await readFile(new URL('../database/012-campaign-progress.sql', import.meta.url), 'utf8'));
   } catch (error) {
     failed = true;
     migrationError = error;

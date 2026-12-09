@@ -6,6 +6,7 @@ import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
+import { campaignUpdate } from './campaign.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 
 export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository }
@@ -62,10 +63,10 @@ export function createApp(o: AppOptions) {
   app.use((req, res, next) => isAvatarUpload(req) ? next() : jsonBody(req, res, next));
   app.use((req, _res, next) => {
     if (isAvatarUpload(req)) return next();
-    if (['POST', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象'));
+    if (['POST', 'PATCH', 'PUT'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象'));
     next();
   });
-  const route = (method: 'get' | 'post' | 'patch' | 'delete', path: string, handler: (req: Request, res: Response) => Promise<unknown>) => app[method](PREFIX + path, async (req, res) => {
+  const route = (method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, handler: (req: Request, res: Response) => Promise<unknown>) => app[method](PREFIX + path, async (req, res) => {
     const result = await handler(req, res); if (!res.headersSent) res.json(result);
   });
   const bearer = async (req: Request, kinds: Session['kind'][]): Promise<Session> => {
@@ -235,7 +236,10 @@ export function createApp(o: AppOptions) {
   });
   route('get', '/me', async req => {
     const { user, session } = await account(req);
-    return { user: presentUser(user), rokidBound: session.kind === 'mini' ? await o.store.hasRokidBinding(user.id) : !!session.rokidBindingId };
+    const [rokidBound, deviceBound] = session.kind === 'mini'
+      ? await Promise.all([o.store.hasRokidBinding(user.id), o.store.hasDeviceBinding(user.id)])
+      : [!!session.rokidBindingId, !!session.deviceBindingId];
+    return { user: presentUser(user), rokidBound, deviceBound, bound: rokidBound || deviceBound };
   });
   route('patch', '/me', async req => {
     const { user } = await account(req, ['mini']);
@@ -275,12 +279,43 @@ export function createApp(o: AppOptions) {
     const user = await o.store.recoverRokid(accountHash, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
     return { ...token, user: presentUser(user), rokidBound: true };
   });
+  route('post', '/bindings/device/claim', async req => {
+    await ipLimit(req, 'device-claim', 30);
+    const ticket = stringField(req.body.ticket, '绑定二维码', 64);
+    if (!/^[a-f0-9]{64}$/.test(ticket)) throw new ApiError(422, 'INVALID_TICKET', '绑定二维码无效');
+    const agentDeviceId = stringField(req.body.agentDeviceId, '眼镜设备标识', 255);
+    if (/[\s\p{Cc}\p{Cf}]/u.test(req.body.agentDeviceId)) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
+    const binding = await o.tickets.take(hash(ticket));
+    if (!binding || Date.parse(binding.expiresAt) <= Date.now()) throw new ApiError(410, 'TICKET_EXPIRED', '二维码已使用或已过期，请在小程序刷新');
+    // The QR proves the WeChat owner's authorization. navigator.id only labels
+    // the device; it is never accepted as a login or recovery credential.
+    const token = newToken(180);
+    const user = await o.store.bindDevice(binding.userId, hash('agent-device:' + agentDeviceId), { hash: hash(token.accessToken), expiresAt: token.expiresAt });
+    return { ...token, user: presentUser(user), deviceBound: true };
+  });
   route('delete', '/bindings/rokid', async req => {
     const { user, session } = await account(req);
     await o.store.unbindRokid(user.id, session);
     return { ok: true };
   });
+  route('delete', '/bindings/device', async req => {
+    const { user, session } = await account(req);
+    await o.store.unbindDevice(user.id, session);
+    return { ok: true };
+  });
   route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });
+  route('get', '/games/:gameId/campaign', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user, session } = await account(req, ['device']);
+    await o.tickets.limit('campaign-read:' + user.id, 60, 60);
+    return o.store.campaign(user.id, session);
+  });
+  route('put', '/games/:gameId/campaign', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user, session } = await account(req, ['device']);
+    await o.tickets.limit('campaign-save:' + user.id, 120, 60);
+    return o.store.saveCampaign(user.id, session, campaignUpdate(req.body));
+  });
   route('get', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req);

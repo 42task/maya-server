@@ -64,6 +64,30 @@ function pollFixture(api, options = {}) {
 
 const bindingStatus = rokidBound => ({ user: { id: "u1", nickname: "甲", phoneVerified: true }, rokidBound });
 
+test("navigator device binding is recognized, unlinked through its own endpoint, and can be scanned again", async () => {
+  let bound = false, deviceUnlinks = 0;
+  const { p, tick, startBinding, modal } = pollFixture({
+    me: async () => ({ ...bindingStatus(false), deviceBound: bound, bound }),
+    unlinkDevice: async () => { deviceUnlinks++; bound = false; },
+    unlinkRokid: async () => assert.fail("a device binding does not need a Rokid account"),
+  });
+  await startBinding();
+  bound = true;
+  await tick(2000);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.bindingMode, "device");
+  assert.equal(p.data.notice, "眼镜绑定成功");
+  assert.equal(p.data.qrPath, "");
+  p.confirmUnlink();
+  await modal().success({ confirm: true });
+  assert.equal(deviceUnlinks, 1);
+  assert.equal(p.data.glassesBound, false);
+  assert.equal(p.data.bindingMode, null);
+  await startBinding();
+  assert.equal(p.data.qrPath, "/qr.png");
+  p.onHide();
+});
+
 test("binding refreshes automatically, allows explicit unlink, and can display a new QR", async () => {
   let bound = false, checks = 0, created = 0, unlinks = 0;
   const { p, tick, startBinding, removed, modal, hasInterval } = pollFixture({
@@ -77,17 +101,17 @@ test("binding refreshes automatically, allows explicit unlink, and can display a
   bound = true;
   await tick(2000);
   assert.equal(checks, 2);
-  assert.equal(p.data.rokidBound, true);
+  assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.notice, "眼镜绑定成功");
   assert.equal(p.data.qrPath, "");
   assert.deepEqual(removed, ["/qr.png"]);
   assert.equal(hasInterval(), false);
 
-  p.confirmUnlinkRokid();
+  p.confirmUnlink();
   assert.equal(unlinks, 0);
   await modal().success({ confirm: true });
   assert.equal(unlinks, 1);
-  assert.equal(p.data.rokidBound, false);
+  assert.equal(p.data.glassesBound, false);
   await startBinding();
   assert.equal(created, 2);
   assert.equal(p.data.qrPath, "/qr.png");
@@ -107,7 +131,7 @@ test("binding poll never overlaps and ignores a late confirmation after a page h
   resolve(bindingStatus(true));
   await new Promise(done => setImmediate(done));
   assert.equal(hasInterval(), false);
-  assert.equal(p.data.rokidBound, false);
+  assert.equal(p.data.glassesBound, false);
   assert.equal(p.data.qrPath, "");
 });
 
@@ -120,7 +144,7 @@ test("an already-claimed QR can become bound just after the on-screen code expir
   assert.deepEqual(removed, ["/qr.png"]);
   bound = true;
   await tick(2000);
-  assert.equal(p.data.rokidBound, true);
+  assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.qrExpired, false);
   assert.equal(hasInterval(), false);
 });
@@ -169,7 +193,7 @@ test("an account already linked to Rokid does not generate another QR", async ()
   });
   await p.refreshIdentity();
   await p.createBinding();
-  assert.equal(p.data.rokidBound, true);
+  assert.equal(p.data.glassesBound, true);
   assert.equal(qrRequests, 0);
 });
 
@@ -180,16 +204,16 @@ test("unlink awaits an explicit confirmation and keeps the bound state on failur
     unlinkRokid: async () => { if (++attempts === 1) throw new Error("暂时无法连接"); },
   }, undefined, { wx: { showShareMenu() {}, showModal(options) { modal = options; } } });
   p.syncIdentity();
-  p.setData({ rokidBound: true });
+  p.setData({ glassesBound: true, bindingMode: "rokid" });
 
-  p.confirmUnlinkRokid();
+  p.confirmUnlink();
   await modal.success({ confirm: false });
   assert.equal(attempts, 0);
-  p.confirmUnlinkRokid();
+  p.confirmUnlink();
   await modal.success({ confirm: true });
-  assert.equal(p.data.rokidBound, true);
+  assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.error, "暂时无法连接");
-  p.confirmUnlinkRokid();
+  p.confirmUnlink();
   await modal.success({ confirm: true });
-  assert.equal(p.data.rokidBound, false);
+  assert.equal(p.data.glassesBound, false);
 });
