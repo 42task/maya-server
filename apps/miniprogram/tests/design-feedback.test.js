@@ -716,6 +716,60 @@ test("the composer is opt-in and preserves a top-level draft when opening a repl
   assert.equal(view.data.draft, "保留这份草稿");
 });
 
+test("the visible search control and reply counts expose each thread without opening it by default", async () => {
+  const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
+  assert.match(markup, /bindtap="toggleSearch"[^>]*>[\s\S]*?<text>搜索<\/text>/);
+  assert.match(markup, /bindtap="toggleReplies"[^>]*aria-expanded="{{note.repliesOpen}}"[^>]*>[\s\S]*?<text>{{note.replyCount}}<\/text>/);
+  assert.match(markup, /wx:if="{{note.repliesOpen}}" class="thread-replies"[^>]*>[\s\S]*?bindtap="selectReply"[^>]*>写回复<\/button>[\s\S]*?{{reply.content}}/);
+  const olderThread = { ...note, id: "older", replies: [pendingReply] };
+  const thread = { ...note, replies: [pendingReply], replyCount: 14, nextReplyCursor: "next" };
+  let calls = 0;
+  const view = board({ userId: null, api: {
+    designFeedback: async () => publicBoard([thread, olderThread]),
+    designFeedbackReplies: async () => { calls += 1; return { items: [], nextCursor: null }; },
+  } });
+  await view.activate();
+  const current = id => view.data.items.find(item => item.id === id);
+  assert.equal(current(thread.id).replyCount, 14);
+  assert.equal(current(olderThread.id).replyCount, 1);
+  assert.ok(view.data.items.every(item => !item.repliesOpen));
+  await view.loadMoreReplies(tap({ id: thread.id }));
+  assert.equal(calls, 0);
+
+  view.toggleReplies(tap({ id: thread.id }));
+  assert.equal(current(thread.id).repliesOpen, true);
+  assert.equal(current(olderThread.id).repliesOpen, false);
+  assert.equal(calls, 0, "opening existing replies does not fetch another page");
+  view.toggleReplies(tap({ id: thread.id }));
+  assert.equal(current(thread.id).repliesOpen, false);
+});
+
+test("uses saved author avatars for posts and replies and falls back to initials on image failure", async () => {
+  const { AVATAR_COS_ORIGIN } = require("../utils/config");
+  const postAvatar = AVATAR_COS_ORIGIN + "/avatars/12/" + "a".repeat(64) + ".webp";
+  const replyAvatar = AVATAR_COS_ORIGIN + "/avatars/67/" + "b".repeat(64) + ".webp";
+  const badAvatar = { ...note, id: "untrusted", nickname: "其余作者", avatarUrl: "https://example.invalid/user.png" };
+  const reply = { ...pendingReply, nickname: "回复者", avatarUrl: replyAvatar };
+  const thread = { ...note, avatarUrl: postAvatar, replies: [reply] };
+  const view = board({ api: { designFeedback: async () => publicBoard([thread, badAvatar]) } });
+  await view.activate();
+  const current = id => view.data.items.find(item => item.id === id);
+  assert.equal(current(badAvatar.id).avatarSrc, "");
+  assert.equal(current(badAvatar.id).avatarLabel, "其");
+  assert.equal(current(thread.id).avatarSrc, postAvatar);
+  assert.equal(current(thread.id).replies[0].avatarSrc, replyAvatar);
+
+  view.onAvatarError(tap({ id: reply.id, source: "stale" }));
+  assert.equal(current(thread.id).replies[0].avatarSrc, replyAvatar);
+  view.onAvatarError(tap({ id: reply.id, source: replyAvatar }));
+  assert.equal(current(thread.id).replies[0].avatarSrc, "");
+  assert.equal(current(thread.id).replies[0].avatarLabel, "回");
+  assert.equal(current(thread.id).avatarSrc, postAvatar);
+  view.onAvatarError(tap({ id: thread.id, source: postAvatar }));
+  assert.equal(current(thread.id).avatarSrc, "");
+  assert.equal(current(thread.id).avatarLabel, "码");
+});
+
 test("loading more notes and replies forwards their own cursors and merges records newest first without duplicates", async () => {
   const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
   assert.match(markup, /wx:if="{{nextCursor}}"[^>]*bindtap="loadMore"/);
@@ -744,12 +798,15 @@ test("loading more notes and replies forwards their own cursors and merges recor
   assert.deepEqual(reads, [[false, null], [false, "feed-page-2"]]);
   assert.deepEqual(ids(view.data.items), [newerNote.id, thread.id, olderNote.id]);
 
+  view.toggleReplies(tap({ id: thread.id }));
   await view.loadMoreReplies(tap({ id: thread.id }));
   await view.loadMoreReplies(tap({ id: thread.id }));
   assert.deepEqual(replyReads, [[thread.id, false, "reply-page-2"]]);
   const loaded = view.data.items.find(item => item.id === thread.id);
   assert.deepEqual(ids(loaded.replies), [newerReply.id, initialReply.id, olderReply.id]);
   assert.equal(loaded.nextReplyCursor, null);
+  assert.equal(loaded.replyCount, 3);
+  assert.equal(loaded.repliesOpen, true);
 });
 
 test("a new keyword search discards late results from previous search and reply pages", async () => {
@@ -777,6 +834,7 @@ test("a new keyword search discards late results from previous search and reply 
     await view.activate();
     view.inputSearch(input("音效"));
     await view.search();
+    if (page === "replies") view.toggleReplies(tap({ id: note.id }));
     const pending = page === "search" ? view.loadMore() : view.loadMoreReplies(tap({ id: note.id }));
     view.inputSearch(input("关卡"));
     await view.search();
@@ -818,4 +876,165 @@ test("board pagination encodes cursors for feeds, searches and replies without p
     ["POST", endpoint + "/search", { query, cursor }, "optional", false],
     ["GET", endpoint + "/note%2F1/replies" + encoded, "optional", false]
   ]);
+});
+
+test("only confirmed deletion of a top-level post in 我的投稿 calls the API", async () => {
+  const ownPost = { ...note, parentId: null, status: "review" };
+  const otherPost = { ...note, id: "other-post" };
+  const modals = [], deletes = [];
+  const view = board({
+    api: {
+      designFeedback: async () => publicBoard([otherPost], [ownPost, pendingReply]),
+      deleteDesignFeedback: async id => { deletes.push(id); return { ok: true }; }
+    },
+    wx: { showModal: options => { modals.push(options); } }
+  });
+  const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
+  const [publicMarkup, mineMarkup] = markup.split("<block wx:elif=\"{{tab === 'mine'}}\">");
+  assert.doesNotMatch(publicMarkup, /bindtap="deletePost"/);
+  assert.match(mineMarkup, /wx:if="{{!item.parentId}}"[^>]*bindtap="deletePost"/);
+
+  await view.activate();
+  await view.deletePost(tap({ id: note.id }));
+  view.selectTab(tap({ tab: "mine" }));
+  await view.deletePost(tap({ id: otherPost.id }));
+  await view.deletePost(tap({ id: pendingReply.id }));
+  assert.equal(modals.length, 0);
+
+  const cancelled = view.deletePost(tap({ id: note.id }));
+  await view.deletePost(tap({ id: note.id }));
+  assert.equal(modals.length, 1);
+  assert.match(modals[0].content, /回复.*移除/);
+  modals[0].success({ confirm: false });
+  await cancelled;
+  assert.deepEqual(deletes, []);
+  assert.deepEqual(ids(view.data.mine), [pendingReply.id, note.id]);
+
+  for (const options of [{ userId: null }, { preview: true }]) {
+    const guest = board({ ...options, wx: { showModal: () => assert.fail("guest delete dialog") } });
+    await guest.activate();
+    guest.setData({ tab: "mine", mine: [ownPost] });
+    await guest.deletePost(tap({ id: note.id }));
+    assert.deepEqual(guest.loginCalls, []);
+  }
+});
+
+test("successful deletion refreshes my submissions without losing public pagination or an unrelated draft", async () => {
+  const ownPost = { ...note, parentId: null, status: "approved" };
+  const olderPost = { ...note, id: "older-post", createdAt: "2026-12-07T08:00:00.000Z" };
+  const olderSubmission = { ...ownPost, id: "retained-post", createdAt: olderPost.createdAt };
+  const deletedPost = deferred();
+  const requests = [], modals = [];
+  let finished = false;
+  const view = board({
+    api: {
+      designFeedback: async ({ cursor }) => cursor
+        ? publicBoard([olderPost], [ownPost, pendingReply], true, "page-3")
+        : finished ? publicBoard([], [olderSubmission], true) : publicBoard([note], [ownPost, pendingReply], true, "page-2"),
+      deleteDesignFeedback: id => {
+        requests.push(id);
+        return deletedPost.promise;
+      }
+    },
+    wx: { showModal: options => { modals.push(options); } }
+  });
+  await view.activate();
+  await view.loadMore();
+  view.openComposer();
+  view.inputTitle(input("有一份草稿"));
+  view.inputDraft(input("这份草稿还没有提交"));
+  view.closeComposer();
+  view.selectTab(tap({ tab: "mine" }));
+
+  const deleting = view.deletePost(tap({ id: note.id }));
+  modals[0].success({ confirm: true });
+  await Promise.resolve();
+  await view.deletePost(tap({ id: note.id }));
+  assert.deepEqual(requests, [note.id]);
+  assert.equal(view.data.deletingId, note.id);
+  finished = true;
+  deletedPost.resolve({ ok: true });
+  await deleting;
+
+  assert.deepEqual(ids(view.data.mine), [olderSubmission.id]);
+  assert.deepEqual(ids(view.data.items), [olderPost.id]);
+  assert.equal(view.data.nextCursor, "page-3");
+  assert.equal(view.data.deletingId, "");
+  assert.equal(view.data.notice, "帖子已删除。");
+  view.openComposer();
+  assert.equal(view.data.draftTitle, "有一份草稿");
+  assert.equal(view.data.draft, "这份草稿还没有提交");
+});
+
+test("delete failure is retryable without removal and stale confirmations never delete under another account", async () => {
+  const ownPost = { ...note, parentId: null, status: "error" };
+  const modals = [], requests = [];
+  let ownAccount = true;
+  const view = board({
+    api: {
+      designFeedback: async () => publicBoard([note], ownAccount ? [ownPost] : []),
+      deleteDesignFeedback: async id => { requests.push(id); throw new Error("timeout"); }
+    },
+    wx: { showModal: options => { modals.push(options); } }
+  });
+  await view.activate();
+  view.selectTab(tap({ tab: "mine" }));
+  const failure = view.deletePost(tap({ id: note.id }));
+  modals[0].success({ confirm: true });
+  await failure;
+  assert.deepEqual(requests, [note.id]);
+  assert.deepEqual(ids(view.data.items), [note.id]);
+  assert.deepEqual(ids(view.data.mine), [note.id]);
+  assert.match(view.data.deleteError, /重试/);
+  assert.equal(view.data.deletingId, "");
+
+  const stale = view.deletePost(tap({ id: note.id }));
+  ownAccount = false;
+  view.changeUser("player-2");
+  modals[1].success({ confirm: true });
+  await stale;
+  assert.deepEqual(requests, [note.id]);
+  assert.deepEqual(ids(view.data.mine), []);
+});
+
+test("delete uses an encoded bodyless DELETE with the board session and no replay", async () => {
+  const calls = [];
+  const api = load("utils/api.js", {
+    "./config": { GAME_ID: "leqi-manufacturing" },
+    "./request": { request: async (path, options) => calls.push([path, { ...options }]) }
+  });
+  await api.deleteDesignFeedback("note/1");
+  assert.deepEqual(calls, [[
+    "/games/leqi-manufacturing/design-feedback/note%2F1",
+    { method: "DELETE", auth: "optional", recoverSession: false }
+  ]]);
+});
+
+test("a late deletion result from a hidden board does not change a new account's view", async () => {
+  const ownPost = { ...note, parentId: null, status: "approved" };
+  const otherSubmission = { ...ownPost, id: "other-submission" };
+  const response = deferred(), requested = deferred();
+  let ownAccount = true;
+  const view = board({
+    api: {
+      designFeedback: async () => publicBoard([note], [ownAccount ? ownPost : otherSubmission]),
+      deleteDesignFeedback: () => { requested.resolve(); return response.promise; }
+    },
+    wx: { showModal: options => options.success({ confirm: true }) }
+  });
+  await view.activate();
+  view.selectTab(tap({ tab: "mine" }));
+  const deletion = view.deletePost(tap({ id: note.id }));
+  await requested.promise;
+  assert.equal(view.data.deletingId, note.id);
+
+  view.deactivate();
+  ownAccount = false;
+  view.changeUser("player-2");
+  await view.activate();
+  response.resolve({ ok: true });
+  await deletion;
+  assert.deepEqual(ids(view.data.items), [note.id]);
+  assert.deepEqual(ids(view.data.mine), [otherSubmission.id]);
+  assert.equal(view.data.notice, "");
 });
