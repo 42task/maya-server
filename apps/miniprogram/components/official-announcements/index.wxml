@@ -1,0 +1,29 @@
+<view class="announcements {{compact ? 'announcements-compact' : ''}}">
+  <view wx:if="{{!compact}}" class="announcements-heading" aria-role="heading">通告</view>
+  <view wx:if="{{error}}" class="announcements-feedback">
+    <text class="announcements-status" aria-role="alert">{{error}}</text>
+    <button class="announcements-button" bindtap="refresh">重试</button>
+  </view>
+  <view wx:elif="{{loading && !items.length}}" class="announcements-status" aria-role="status">正在加载通告…</view>
+  <view wx:elif="{{!items.length}}" class="announcements-status">暂无通告</view>
+
+  <view wx:if="{{items.length}}" class="announcements-list">
+    <view wx:for="{{items}}" wx:key="id" id="announcement-{{item.id}}" class="announcement {{item.id === focusId ? 'announcement-focused' : ''}}">
+      <view wx:if="{{compact}}" class="announcement-byline">
+        <image class="announcement-avatar" src="/assets/maya-feedback.webp" mode="aspectFill" aria-hidden="{{true}}" />
+        <view>
+          <view class="announcement-author">码鸭官方</view>
+          <view wx:if="{{item.dateLabel}}" class="announcement-date">{{item.dateLabel}}</view>
+        </view>
+      </view>
+      <view class="announcement-title" aria-role="heading">{{item.title}}</view>
+      <view wx:if="{{!compact && item.dateLabel}}" class="announcement-date">{{item.dateLabel}}</view>
+      <text class="announcement-content" user-select="{{true}}">{{item.content}}</text>
+    </view>
+  </view>
+
+  <view wx:if="{{nextCursor}}" class="announcements-more">
+    <view wx:if="{{moreError}}" class="announcements-status" aria-role="alert">{{moreError}}</view>
+    <button class="announcements-button {{loading || loadingMore ? 'announcements-button-disabled' : ''}}" bindtap="loadMore" loading="{{loadingMore}}" disabled="{{loading || loadingMore}}">加载更多通告</button>
+  </view>
+</view>

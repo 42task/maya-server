@@ -1,0 +1,94 @@
+.announcements {
+  margin-top: 24px;
+  color: #173f31;
+}
+
+.announcements-heading {
+  margin-bottom: 10px;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 27px;
+}
+
+.announcements-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.announcement {
+  padding: 13px 14px 14px;
+  border: 1px solid #d8ded1;
+  border-left: 3px solid #6f8a70;
+  border-radius: 10px;
+  background: #fffdf8;
+}
+
+.announcement-title {
+  font-size: 16px;
+  font-weight: 650;
+  line-height: 23px;
+  overflow-wrap: anywhere;
+}
+
+.announcement-date {
+  margin-top: 1px;
+  color: #4f6755;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}
+
+.announcement-content {
+  display: block;
+  margin-top: 8px;
+  font-size: 14px;
+  line-height: 22px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.announcements-compact { margin-top: 0; }
+.announcements-compact .announcements-list { gap: 0; }
+.announcements-compact .announcement {
+  padding: 16px 0;
+  border: 0;
+  border-bottom: 1px solid #e1e6df;
+  border-radius: 0;
+  background: transparent;
+}
+.announcements-compact .announcement-focused { border-bottom-color: #87a187; }
+.announcements-compact .announcements-status { padding: 12px 0; }
+.announcement-byline { display: flex; align-items: center; gap: 9px; margin-bottom: 10px; }
+.announcement-avatar { width: 34px; height: 34px; border-radius: 50%; background: #e8ede2; flex-shrink: 0; }
+.announcement-author { font-size: 14px; line-height: 20px; font-weight: 650; }
+
+.announcements-status {
+  color: #4f6755;
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.announcements-feedback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.announcements-more { margin-top: 8px; }
+
+.announcements-button {
+  min-height: 44px;
+  padding: 0 12px;
+  margin: 0;
+  border-radius: 8px;
+  background: #e8ede2;
+  color: #173f31;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 44px;
+}
+
+.announcements-button::after { border: 0; }
+.announcements-button-disabled { opacity: .48; }

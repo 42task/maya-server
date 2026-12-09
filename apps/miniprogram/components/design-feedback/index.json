@@ -1,0 +1,4 @@
+{
+  "component": true,
+  "usingComponents": { "official-announcements": "/components/official-announcements/index" }
+}

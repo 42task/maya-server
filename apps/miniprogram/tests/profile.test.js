@@ -12,12 +12,12 @@ const finishNickname = (p, value) => { p.nicknameInput(input(p, value)); return 
 
 function fixture(options = {}) {
   let identity = options.loggedOut ? null : { user: user(), accessToken: "unit-token" };
-  const calls = { patches: [], uploads: [], updates: [], removed: [], inspected: [], boards: 0 };
+  const calls = { patches: [], uploads: [], updates: [], removed: [], inspected: [], titles: [], boards: 0 };
   const p = page({
     "../../utils/api": {
       async me() { return options.me ? options.me() : { user: identity.user, rokidBound: false }; },
       async nickname(value) { calls.patches.push(value); return options.patch ? options.patch(value) : { user: { ...identity.user, nickname: value } }; },
-      async leaderboard(period, metric) { calls.boards++; return { period, metric, items: options.items || [], me: null }; },
+      async leaderboard(period, metric) { calls.boards++; return { period, metric, items: [], me: null }; },
     },
     "../../utils/session": {
       load: () => identity,
@@ -32,10 +32,38 @@ function fixture(options = {}) {
       removeTemp(path) { calls.removed.push(path); },
     }),
     "../../utils/binding-image": { remove() {} },
-  }, { wx: { showShareMenu() {}, canIUse: () => options.review === true } });
+  }, { wx: {
+    showShareMenu() {},
+    canIUse: () => options.review === true,
+    setNavigationBarTitle: ({ title }) => calls.titles.push(title),
+  } });
   p.syncIdentity();
   return { p, calls, identity: () => identity, changeUser(value) { identity = value ? { user: value, accessToken: "changed-unit-token" } : null; } };
 }
+
+test("the home title follows the saved nickname, resets when signed out, and stays generic in preview", async () => {
+  const pending = deferred();
+  const { p, calls, changeUser } = fixture({ loggedOut: true, patch: () => pending.promise });
+  assert.deepEqual(calls.titles, ["码鸭制造"]);
+  changeUser(user());
+  p.syncIdentity();
+  assert.equal(calls.titles.at(-1), "原昵称");
+  const saving = finishNickname(p, "新昵称");
+  await flush();
+  assert.equal(calls.titles.at(-1), "原昵称");
+  pending.resolve({ user: user("profile-player", "新昵称") });
+  await saving;
+  assert.equal(calls.titles.at(-1), "新昵称");
+  p.setData({ singlePage: true });
+  p.syncIdentity();
+  assert.equal(calls.titles.at(-1), "码鸭制造");
+  p.setData({ singlePage: false });
+  p.syncIdentity();
+  assert.equal(calls.titles.at(-1), "新昵称");
+  changeUser(null);
+  p.syncIdentity();
+  assert.equal(calls.titles.at(-1), "码鸭制造");
+});
 
 test("nickname blur automatically saves the native final value rather than a stale input cache, including 24 Unicode characters", async () => {
   const { p, calls, identity } = fixture();
@@ -45,7 +73,7 @@ test("nickname blur automatically saves the native final value rather than a sta
   assert.deepEqual(calls.patches, [nickname]); assert.equal(calls.uploads.length, 0);
   assert.equal(identity().user.nickname, nickname); assert.equal(p.data.nickname, nickname);
   assert.equal(p.data.nicknameDirty, false); assert.equal(p.data.profileNotice, "资料已更新");
-  assert.equal(calls.boards, 1);
+  assert.equal(calls.boards, 0, "saving a nickname on Home does not fetch the public board");
 });
 
 test("empty and overlong final nicknames never send a write", async () => {
@@ -230,13 +258,6 @@ test("cancel, hide and account changes replace the native input so a late old pa
     await p.nicknameReview(review(p, true));
     assert.equal(calls.patches.length, 1);
   }
-});
-
-test("public avatar URLs display on ranks and expired images fall back to the static duck", async () => {
-  const { p } = fixture({ items: [{ userId: "ranked-player", rank: 1, score: 100, avatarUrl: AVATAR }] });
-  await p.loadLeaderboard(); assert.equal(p.data.rankItems[0].avatarSrc, AVATAR);
-  p.avatarLoadError({ currentTarget: { dataset: { kind: "rank", user: "ranked-player", src: AVATAR } } });
-  assert.equal(p.data.rankItems[0].avatarSrc, profile.FALLBACK_AVATAR);
 });
 
 test("visitors and Moments preview cannot trigger profile choices or saves", async () => {

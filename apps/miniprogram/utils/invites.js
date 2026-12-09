@@ -42,7 +42,7 @@ function appMessage(inviteCode, period, metric) {
   return {
     title: valid(inviteCode) ? "码鸭制造｜来看看我的玩家卡片" :
       period === "week" ? "码鸭制造｜来挑战本周排行榜" : "码鸭制造｜来挑战我的最好成绩",
-    path: (valid(inviteCode) ? "/pages/share/index?" : "/pages/index/index?") + query(inviteCode, period, metric),
+    path: (valid(inviteCode) ? "/pages/share/index?" : "/pages/leaderboard/index?") + query(inviteCode, period, metric),
     imageUrl: IMAGE,
   };
 }
