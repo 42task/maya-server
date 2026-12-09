@@ -85,18 +85,14 @@ test("home only exposes sharing for the current confirmed bound account", () => 
   } });
   const template = fs.readFileSync(path.resolve(__dirname, "../pages/index/index.wxml"), "utf8");
   const card = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
-  const footer = template.indexOf('class="share-footer"');
-  const toolbar = template.match(/<view wx:if="{{([^}]+)}}" class="home-toolbar">([\s\S]*?)<\/view>/);
-  assert.ok(toolbar.index < card.index);
-  assert.ok(footer > card.index && footer < template.indexOf('preview-note'));
-  assert.match(toolbar[2], /class="home-share" open-type="share"/);
-  assert.match(toolbar[2], /src="\/assets\/share-up\.png"/);
+  const footer = template.match(/<view class="share-footer">\s*<view class="footer-actions">([\s\S]*?)<\/view>/);
+  assert.ok(footer.index > card.index && footer.index < template.indexOf('preview-note'));
+  assert.match(footer[1], /class="home-share" open-type="share"/);
+  assert.match(footer[1], /src="\/assets\/share-up\.png"/);
   assert.equal([...template.matchAll(/open-type="share"/g)].length, 1);
   const footerVisible = () => Boolean(runInNewContext(card[1], p.data));
-  const toolbarVisible = () => Boolean(runInNewContext(toolbar[1], p.data));
   const assertRestricted = () => {
     assert.equal(footerVisible(), false);
-    assert.equal(toolbarVisible(), false);
     assert.equal(p.onShareAppMessage(), undefined);
     assert.equal(p.onShareTimeline(), undefined);
     const before = actions.length;
@@ -113,7 +109,6 @@ test("home only exposes sharing for the current confirmed bound account", () => 
   assertRestricted();
   p.setBindingStatus(true, "device");
   assert.equal(footerVisible(), true);
-  assert.equal(toolbarVisible(), true);
   assert.deepEqual(actions.at(-1), ["show", "shareAppMessage,shareTimeline"]);
   assert.ok(p.onShareAppMessage().path);
   p.openMyShareCard();

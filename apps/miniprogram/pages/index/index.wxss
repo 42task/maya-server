@@ -12,124 +12,144 @@
   padding: 16px 20px 24px;
 }
 
-.home-toolbar {
-  display: flex;
-  justify-content: flex-end;
-  margin-bottom: 10px;
-}
-
-.home-share {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 14px 0 12px;
-  border-radius: 22px;
-  background: var(--home-ink);
-  color: var(--home-surface);
-  font-size: 15px;
-  font-weight: 650;
-  line-height: 20px;
-}
-
-.home-share-pressed { background: #2d5e49; }
-.home-share-icon { width: 22px; height: 22px; flex-shrink: 0; }
-
 .intro {
-  padding: 16px 16px 4px;
+  padding: 16px;
   border: 1px solid var(--home-line);
-  border-radius: 12px;
+  border-radius: 20px;
   background: var(--home-surface);
+  box-shadow: 0 3px 12px rgba(23, 63, 49, .06);
 }
 
 .card-identity,
 .card-score,
-.profile-stats { margin-top: 8px; }
-
-.profile-stat {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 4px 0;
-  color: var(--home-muted);
-  font-size: 13px;
-  line-height: 19px;
-}
-
-.profile-stat-label { flex-shrink: 0; }
-.profile-stat-value { color: var(--home-ink); font-weight: 600; text-align: right; overflow-wrap: anywhere; }
-
-.card-actions {
+.card-device {
   display: flex;
   align-items: center;
   gap: 12px;
 }
 
 .card-avatar {
-  width: 48px;
-  height: 48px;
+  display: block;
+  width: 50px;
+  height: 50px;
   flex-shrink: 0;
-  border-radius: 50%;
+  border-radius: 14px;
   background: var(--home-mint);
 }
 
 .card-nameplate { flex: 1; min-width: 0; }
 
 .card-name {
-  font-size: 18px;
+  font-size: 19px;
   font-weight: 700;
-  line-height: 24px;
-  overflow-wrap: anywhere;
+  line-height: 25px;
+  overflow-wrap: break-word;
 }
 
 .card-phone { margin-top: 2px; color: var(--home-muted); font-size: 13px; line-height: 20px; }
 
-.card-score {
-  justify-content: space-between;
-  min-height: 78px;
-  margin-top: 12px;
-  padding: 8px 12px;
-  border-radius: 8px;
-  background: var(--home-mint);
-}
-
-.card-actions {
-  flex-wrap: wrap;
-  justify-content: space-between;
-  row-gap: 0;
-  margin-top: 4px;
-}
-
-.card-actions .unlink-action { color: #8d3f27; }
-
-.best-summary { min-width: 0; }
-
-.best-label {
+.card-edit {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  min-height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--home-line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--home-ink);
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
 }
 
-.best-score {
-  font-size: 42px;
-  font-weight: 700;
-  line-height: 1.12;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: anywhere;
+.card-score {
+  justify-content: space-between;
+  min-height: 94px;
+  margin-top: 16px;
+  padding: 12px 10px 12px 16px;
+  border-radius: 14px;
+  background: #1b4536;
+  background: linear-gradient(104deg, #163b2e 38%, #2e614a 73%, #598260);
+  color: var(--home-surface);
 }
 
+.best-summary { flex: 1; min-width: 0; }
+
+.best-label {
+  color: #dfeddb;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 21px;
+}
+
+.best-score {
+  margin-top: 2px;
+  font-size: 48px;
+  font-weight: 700;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+}
+
+.card-score-wide .best-score { font-size: 24px; line-height: 1.2; }
+
 .best-detail {
-  margin-top: 4px;
-  color: var(--home-muted);
+  margin-top: 5px;
+  color: #dfeddb;
   font-size: 13px;
   line-height: 19px;
 }
 
 .maya-programmer {
-  width: 96px;
-  height: 74px;
+  display: block;
+  width: 118px;
+  height: 88px;
   flex-shrink: 0;
+}
+
+.profile-stats {
+  display: flex;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.profile-stat { min-width: 0; }
+.profile-stat-campaign { flex: 3; }
+
+.profile-stat-likes {
+  flex: 1;
+  padding-left: 14px;
+  border-left: 1px solid var(--home-line);
+}
+
+.profile-stat-label,
+.profile-stat-value { display: block; }
+
+.profile-stat-label {
+  color: var(--home-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.profile-stat-value {
+  margin-top: 3px;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: break-word;
+}
+
+.card-device {
+  justify-content: space-between;
+  margin-top: 4px;
+}
+
+.card-device .unlink-action {
+  color: #854d37;
+  font-size: 13px;
 }
 
 .home-actions {
@@ -140,14 +160,21 @@
 }
 
 .binding-status {
-  flex-shrink: 0;
-  padding: 4px 8px;
-  border-radius: 12px;
-  background: var(--home-mint);
-  color: var(--home-muted);
-  font-size: 12px;
+  color: #365c43;
+  font-size: 13px;
   font-weight: 600;
-  line-height: 18px;
+  line-height: 20px;
+}
+
+.binding-status::before {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-right: 7px;
+  border-radius: 50%;
+  background: #4e7b50;
+  vertical-align: 1px;
+  content: "";
 }
 
 .text-button {
@@ -396,14 +423,43 @@
 }
 
 .share-footer {
+  padding-top: 12px;
   border-top: 1px solid var(--home-line);
 }
 
 .footer-actions {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  column-gap: 16px;
+  gap: 6px;
+}
+
+.home-share,
+.footer-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  padding: 4px 6px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.home-share {
+  flex: 1 0 60px;
+  gap: 4px;
+  background: var(--home-ink);
+  color: var(--home-surface);
+}
+
+.home-share-pressed { background: #2d5e49; }
+.home-share-icon { width: 16px; height: 16px; flex-shrink: 0; }
+
+.footer-button {
+  flex: 1 0 86px;
+  background: var(--home-mint);
+  color: var(--home-ink);
 }
 
 .invite-count,
@@ -412,7 +468,7 @@
   line-height: 19px;
 }
 
-.invite-count { color: var(--home-muted); }
+.invite-count { margin-top: 8px; color: var(--home-muted); }
 .page .muted { color: var(--home-muted); }
 .invite-error { margin-top: 6px; color: #8d3f27; }
 
@@ -442,7 +498,10 @@
 
 @media (max-width: 359px) {
   .page { padding-left: 16px; padding-right: 16px; }
-  .intro { padding-left: 12px; padding-right: 12px; }
-  .maya-programmer { width: 82px; height: 64px; }
+  .intro { padding: 12px; }
+  .card-identity { gap: 8px; }
+  .card-avatar { width: 44px; height: 44px; }
+  .card-score { gap: 8px; padding-left: 12px; }
+  .maya-programmer { width: 86px; height: 66px; }
   .binding-comic { --comic-inset: 12px; }
 }

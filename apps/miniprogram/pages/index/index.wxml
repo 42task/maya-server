@@ -1,10 +1,10 @@
 <template name="player-stats">
   <view class="profile-stats">
-    <view class="profile-stat">
+    <view class="profile-stat profile-stat-campaign">
       <text class="profile-stat-label">战役进度</text>
       <text class="profile-stat-value">{{stats ? stats.campaignLabel : '—'}}</text>
     </view>
-    <view class="profile-stat">
+    <view class="profile-stat profile-stat-likes">
       <text class="profile-stat-label">获赞数</text>
       <text class="profile-stat-value">{{stats && stats.likeCount !== null ? stats.likeCount : '—'}}</text>
     </view>
@@ -12,13 +12,6 @@
 </template>
 
 <view class="page">
-  <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="home-toolbar">
-    <button class="home-share" open-type="share" hover-class="home-share-pressed" aria-label="{{receivedShareCode ? '转发朋友卡片' : '分享给好友'}}">
-      <image class="home-share-icon" src="/assets/share-up.png" mode="aspectFit" aria-hidden="{{true}}" />
-      <text>分享</text>
-    </button>
-  </view>
-
   <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="intro">
     <view class="card-identity">
       <image class="card-avatar" src="{{userAvatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="user" data-src="{{userAvatarSrc}}" aria-hidden="{{true}}" />
@@ -26,26 +19,32 @@
         <view class="card-name" aria-role="heading">{{user.nickname || '玩家'}}</view>
         <view wx:if="{{user.phoneMasked}}" class="card-phone">{{user.phoneMasked}}</view>
       </view>
-      <text class="binding-status">眼镜已绑定</text>
+      <button wx:if="{{!bindingPanelOpen}}" class="card-edit" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">编辑资料</button>
+      <button wx:else class="card-edit" bindtap="closeProfile" aria-expanded="{{true}}">收起资料</button>
     </view>
-    <view class="card-score">
+    <view class="card-score {{personalBest && personalBest.score >= 100000 ? 'card-score-wide' : ''}}">
       <view class="best-summary">
         <view class="best-label">本周最高单局成绩</view>
         <view class="best-score">{{personalStatus === 'loading' ? '…' : (personalBest ? personalBest.score : '—')}}</view>
         <view wx:if="{{!personalBest}}" class="best-detail">{{personalStatus === 'loading' ? '正在查询' : (personalStatus === 'error' ? personalError : (personalStatus === 'loaded' ? '暂无已结算成绩' : '下拉刷新查看我的分数'))}}</view>
       </view>
-      <image class="maya-programmer" src="/assets/maya-programmer.png" mode="aspectFit" aria-hidden="{{true}}" />
+      <image wx:if="{{personalBest && personalBest.score > 0}}" class="maya-programmer" src="/assets/maya-celebrate.png" mode="aspectFit" aria-hidden="{{true}}" />
+      <image wx:elif="{{personalStatus === 'loaded' && !personalBest}}" class="maya-programmer" src="/assets/maya-ready.png" mode="aspectFit" aria-hidden="{{true}}" />
+      <image wx:else class="maya-programmer" src="/assets/maya-programmer.png" mode="aspectFit" aria-hidden="{{true}}" />
     </view>
     <template is="player-stats" data="{{stats: profileStats}}" />
-    <view class="card-actions">
-      <button wx:if="{{!bindingPanelOpen}}" class="text-button account-link" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">编辑资料</button>
-      <button wx:else class="text-button account-link" bindtap="closeProfile" aria-expanded="{{true}}">收起资料</button>
+    <view class="card-device">
+      <text class="binding-status">眼镜已绑定</text>
       <button class="text-button unlink-action" bindtap="confirmUnlink" disabled="{{busy}}">解除眼镜绑定</button>
     </view>
     <view class="share-footer">
       <view class="footer-actions">
-        <button class="text-button" bindtap="showTimelineHint">分享到朋友圈</button>
-        <button class="text-button" bindtap="openMyShareCard">我的分享卡片</button>
+        <button class="home-share" open-type="share" hover-class="home-share-pressed" aria-label="{{receivedShareCode ? '转发朋友卡片' : '分享给好友'}}">
+          <image class="home-share-icon" src="/assets/share-up.png" mode="aspectFit" aria-hidden="{{true}}" />
+          <text>分享</text>
+        </button>
+        <button class="footer-button" bindtap="openMyShareCard">我的分享卡片</button>
+        <button class="footer-button" bindtap="showTimelineHint">分享到朋友圈</button>
       </view>
       <view wx:if="{{!inviteLoading && !inviteError && invitedCount > 0}}" class="invite-count">成功邀请 {{invitedCount}} 人</view>
       <view wx:if="{{inviteError}}" class="small invite-error">{{inviteError}}</view>
