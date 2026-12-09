@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
+import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignUpdate } from '../../src/campaign.ts';
 
 export class MemoryStore implements Store {
   avatarObjects = new Map<string, string>();
@@ -15,6 +16,7 @@ export class MemoryStore implements Store {
   rokidBindings = new Map<string, { id: string; accountHash: string }>();
   deviceBindings = new Map<string, { id: string; deviceHash: string }>();
   attempts = new Map<string, Run>();
+  campaigns = new Map<string, { progress: CampaignProgress; digest: string }>();
   adminAuthorities = new Map<string, AdminAuthority>();
   audit: { id: string; reason: string; actor: string }[] = [];
   failPing = false;
@@ -168,6 +170,34 @@ export class MemoryStore implements Store {
     }
     for (const [hash, session] of this.sessions) if (session.deviceBindingId === binding.id) this.sessions.delete(hash);
     this.deviceBindings.delete(userId);
+  }
+  private campaignActor(userId: string, actor: Session) {
+    const owner = this.accounts.get(userId), session = this.sessions.get(actor.hash);
+    if (!owner || actor.kind !== 'device' || actor.userId !== userId || !session || session.userId !== userId
+      || session.kind !== 'device' || Date.parse(session.expiresAt) <= Date.now()) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
+    if (!owner.phone) throw new ApiError(403, 'PHONE_REQUIRED', '请先授权微信手机号');
+    const device = session.deviceBindingId && this.deviceBindings.get(userId)?.id === session.deviceBindingId;
+    const rokid = session.rokidBindingId && this.rokidBindings.get(userId)?.id === session.rokidBindingId;
+    if (!device && !rokid) throw new ApiError(403, 'DEVICE_REQUIRED', '请先扫码绑定眼镜');
+  }
+  async campaign(userId: string, actor: Session): Promise<CampaignProgress> {
+    this.campaignActor(userId, actor);
+    return structuredClone(this.campaigns.get(userId)?.progress ?? emptyCampaign());
+  }
+  async saveCampaign(userId: string, actor: Session, value: CampaignUpdate): Promise<CampaignProgress> {
+    // No awaits between checking and replacing: this models the database CAS.
+    this.campaignActor(userId, actor);
+    const update = campaignUpdate(value), digest = campaignMutationHash(update), existing = this.campaigns.get(userId);
+    if (existing?.progress.mutationId === update.mutationId) {
+      if (existing.digest !== digest) throw campaignConflict();
+      return structuredClone(existing.progress);
+    }
+    const revision = existing?.progress.revision ?? 0;
+    if (update.revision !== revision || !Number.isSafeInteger(revision + 1)) throw campaignConflict();
+    const progress: CampaignProgress = { revision: revision + 1, state: structuredClone(update.state),
+      mutationId: update.mutationId, updatedAt: new Date().toISOString() };
+    this.campaigns.set(userId, { progress, digest });
+    return structuredClone(progress);
   }
   async createRun(userId: string, sessionHash: string) {
     const id = randomBytes(16).toString('hex');

@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { CampaignProgress, CampaignUpdate } from './campaign.ts';
 
 export const GAME_ID = 'leqi-manufacturing';
 export const AVATAR_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
@@ -87,6 +88,8 @@ export interface Store {
   hasDeviceBinding(userId: string): Promise<boolean>;
   bindDevice(userId: string, deviceHash: string, token: SessionToken): Promise<User>;
   unbindDevice(userId: string, actor: Session): Promise<void>;
+  campaign(userId: string, actor: Session): Promise<CampaignProgress>;
+  saveCampaign(userId: string, actor: Session, update: CampaignUpdate): Promise<CampaignProgress>;
   createRun(userId: string, sessionHash: string): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;

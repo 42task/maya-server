@@ -1,6 +1,7 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
 import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
+import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
 
 type Row = RowDataPacket & Record<string, any>;
 const iso = (value: string) => new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toISOString();
@@ -15,6 +16,9 @@ const rokidConflict = () => new ApiError(409, 'ROKID_ALREADY_BOUND', '这个微�
 const rokidNotBound = () => new ApiError(404, 'ROKID_NOT_BOUND', '当前账号尚未建立乐奇绑定');
 const deviceConflict = () => new ApiError(409, 'DEVICE_ALREADY_BOUND', '眼镜已有绑定，请先在原微信账号解除绑定');
 const deviceNotBound = () => new ApiError(404, 'DEVICE_NOT_BOUND', '当前账号尚未建立眼镜绑定');
+const campaignRow = (row: Row): CampaignProgress => ({ revision: Number(row.revision),
+  state: (typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot) as CampaignState,
+  mutationId: row.last_mutation_id, updatedAt: iso(row.updated_at) });
 
 function scoreRanking(period: Period, window: { start: string; end: string }) {
   const params: any[] = period === 'week' ? [GAME_ID, sqlDate(window.start), sqlDate(window.end)] : [GAME_ID];
@@ -251,6 +255,45 @@ export class MysqlStore implements Store {
       }
       await db.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE device_binding_id=? AND revoked_at IS NULL', [binding.id]);
       await db.execute('DELETE FROM game_device_binding WHERE id=?', [binding.id]);
+    });
+  }
+  private async campaignActor(userId: string, actor: Session, db: PoolConnection) {
+    // Lock the owner before the credential, matching binding replacement and
+    // unlink. The same lock also serializes first inserts and later CAS saves.
+    const owner = (await this.rows('SELECT phone,phone_verified_at FROM game_user WHERE id=? FOR UPDATE', [userId], db))[0];
+    if (!owner || actor.kind !== 'device' || actor.userId !== userId) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
+    const session = (await this.rows(`SELECT device_binding_id,rokid_binding_id FROM game_session
+      WHERE token_hash=? AND user_id=? AND kind='device' AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3) FOR UPDATE`, [actor.hash, userId], db))[0];
+    if (!session) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
+    if (!owner.phone || !owner.phone_verified_at) throw new ApiError(403, 'PHONE_REQUIRED', '请先授权微信手机号');
+    const device = session.device_binding_id && (await this.rows('SELECT 1 FROM game_device_binding WHERE id=? AND user_id=?', [session.device_binding_id, userId], db)).length;
+    const rokid = session.rokid_binding_id && (await this.rows('SELECT 1 FROM game_rokid_binding WHERE id=? AND user_id=?', [session.rokid_binding_id, userId], db)).length;
+    if (!device && !rokid) throw new ApiError(403, 'DEVICE_REQUIRED', '请先扫码绑定眼镜');
+  }
+  async campaign(userId: string, actor: Session): Promise<CampaignProgress> {
+    return this.transaction(async db => {
+      await this.campaignActor(userId, actor, db);
+      const row = (await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=?', [userId, GAME_ID], db))[0];
+      return row ? campaignRow(row) : emptyCampaign();
+    });
+  }
+  async saveCampaign(userId: string, actor: Session, value: CampaignUpdate): Promise<CampaignProgress> {
+    const update = campaignUpdate(value), digest = campaignMutationHash(update);
+    return this.transaction(async db => {
+      await this.campaignActor(userId, actor, db);
+      const row = (await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=? FOR UPDATE', [userId, GAME_ID], db))[0];
+      if (row?.last_mutation_id === update.mutationId) {
+        if (row.last_mutation_hash !== digest) throw campaignConflict();
+        return campaignRow(row);
+      }
+      const revision = row ? Number(row.revision) : 0;
+      if (revision !== update.revision || !Number.isSafeInteger(revision + 1)) throw campaignConflict();
+      const snapshot = JSON.stringify(update.state);
+      if (row) await db.execute(`UPDATE game_campaign_progress SET revision=?,snapshot=?,last_mutation_id=?,last_mutation_hash=?,updated_at=UTC_TIMESTAMP(3)
+        WHERE user_id=? AND game_id=?`, [revision + 1, snapshot, update.mutationId, digest, userId, GAME_ID]);
+      else await db.execute(`INSERT INTO game_campaign_progress(user_id,game_id,revision,snapshot,last_mutation_id,last_mutation_hash,updated_at)
+        VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(3))`, [userId, GAME_ID, 1, snapshot, update.mutationId, digest]);
+      return campaignRow((await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=?', [userId, GAME_ID], db))[0]);
     });
   }
   async createRun(userId: string, sessionHash: string) {

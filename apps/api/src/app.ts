@@ -6,6 +6,7 @@ import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
+import { campaignUpdate } from './campaign.ts';
 import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
@@ -66,10 +67,10 @@ export function createApp(o: AppOptions) {
   app.use((req, res, next) => isAvatarUpload(req) ? next() : jsonBody(req, res, next));
   app.use((req, _res, next) => {
     if (isAvatarUpload(req)) return next();
-    if (['POST', 'PATCH'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象'));
+    if (['POST', 'PATCH', 'PUT'].includes(req.method) && (!req.is('application/json') || !req.body || typeof req.body !== 'object' || Array.isArray(req.body))) return next(new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象'));
     next();
   });
-  const route = (method: 'get' | 'post' | 'patch' | 'delete', path: string, handler: (req: Request, res: Response) => Promise<unknown>) => app[method](PREFIX + path, async (req, res) => {
+  const route = (method: 'get' | 'post' | 'patch' | 'put' | 'delete', path: string, handler: (req: Request, res: Response) => Promise<unknown>) => app[method](PREFIX + path, async (req, res) => {
     const result = await handler(req, res); if (!res.headersSent) res.json(result);
   });
   const bearer = async (req: Request, kinds: Session['kind'][]): Promise<Session> => {
@@ -307,6 +308,18 @@ export function createApp(o: AppOptions) {
     return { ok: true };
   });
   route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });
+  route('get', '/games/:gameId/campaign', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user, session } = await account(req, ['device']);
+    await o.tickets.limit('campaign-read:' + user.id, 60, 60);
+    return o.store.campaign(user.id, session);
+  });
+  route('put', '/games/:gameId/campaign', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user, session } = await account(req, ['device']);
+    await o.tickets.limit('campaign-save:' + user.id, 120, 60);
+    return o.store.saveCampaign(user.id, session, campaignUpdate(req.body));
+  });
   const feedbackStore = () => {
     if (!o.designFeedback) throw new ApiError(503, 'DESIGN_FEEDBACK_UNAVAILABLE', '留言板暂不可用，请稍后再试');
     return o.designFeedback;
