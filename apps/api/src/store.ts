@@ -1,5 +1,6 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
+import { signatureRequired } from './device-security.ts';
 import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type PersonalStats, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
 
@@ -161,19 +162,35 @@ export class MysqlStore implements Store {
     }
   }
   async session(tokenHash: string): Promise<Session | null> {
-    const r = (await this.rows('SELECT * FROM game_session WHERE token_hash=? AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3)', [tokenHash]))[0];
+    const r = (await this.rows(`SELECT s.*,sig.binding_id AS signed_binding_id
+      FROM game_session s LEFT JOIN game_device_signature sig ON sig.binding_id=s.device_binding_id
+      WHERE s.token_hash=? AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(3)`, [tokenHash]))[0];
     return r ? { hash: r.token_hash, kind: r.kind, userId: r.user_id == null ? null : String(r.user_id), agentDeviceId: r.agent_device_id,
       expiresAt: iso(r.expires_at), ...(r.rokid_binding_id ? { rokidBindingId: r.rokid_binding_id } : {}),
-      ...(r.device_binding_id ? { deviceBindingId: r.device_binding_id } : {}) } : null;
+      ...(r.device_binding_id ? { deviceBindingId: r.device_binding_id } : {}),
+      ...(r.signed_binding_id ? { deviceSigning: true } : {}) } : null;
   }
-  async revoke(tokenHash: string) { await this.pool.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE token_hash=?', [tokenHash]); }
+  async revoke(tokenHash: string, signed?: boolean) {
+    if (signed === undefined) {
+      await this.pool.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE token_hash=?', [tokenHash]);
+      return;
+    }
+    await this.transaction(async db => {
+      const session = (await this.rows('SELECT user_id FROM game_session WHERE token_hash=?', [tokenHash], db))[0];
+      if (!session?.user_id) return;
+      const userId = String(session.user_id);
+      await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
+      await this.assertDeviceWrite(db, userId, tokenHash, signed);
+      await db.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE token_hash=?', [tokenHash]);
+    });
+  }
   async hasRokidBinding(userId: string) {
     return (await this.rows('SELECT 1 FROM game_rokid_binding WHERE user_id=?', [userId])).length > 0;
   }
   async hasDeviceBinding(userId: string) {
     return (await this.rows('SELECT 1 FROM game_device_binding WHERE user_id=?', [userId])).length > 0;
   }
-  private async verifiedRokidOwner(userId: string, db: PoolConnection) {
+  async verifiedRokidOwner(userId: string, db: PoolConnection) {
     const row = (await this.rows('SELECT * FROM game_user WHERE id=? FOR UPDATE', [userId], db))[0];
     if (!row?.phone || !row.phone_verified_at) throw new ApiError(403, 'PHONE_REQUIRED', '账号尚未授权手机号');
     return userRow(row);
@@ -232,30 +249,37 @@ export class MysqlStore implements Store {
     });
   }
   async bindDevice(userId: string, deviceHash: string, token: SessionToken) {
-    if (!/^[a-f0-9]{64}$/.test(deviceHash)) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
     return this.transaction(async db => {
       // The owner lock also serializes Rokid claim/recovery/unbind. Replacing a
       // binding therefore cannot leave a second active credential for this user.
       const owner = await this.verifiedRokidOwner(userId, db);
-      const occupied = (await this.rows('SELECT user_id FROM game_device_binding WHERE device_hash=?', [deviceHash], db))[0];
-      if (occupied && String(occupied.user_id) !== userId) throw deviceConflict();
-      await db.execute("UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND kind='device' AND revoked_at IS NULL", [userId]);
-      await db.execute('DELETE FROM game_rokid_binding WHERE user_id=?', [userId]);
-      await db.execute('DELETE FROM game_device_binding WHERE user_id=?', [userId]);
-      const id = randomBytes(16).toString('hex');
-      try {
-        // The unique hash arbitrates claims by different owners without taking
-        // the other owner's row lock (which would deadlock simultaneous swaps).
-        await db.execute('INSERT INTO game_device_binding(id,device_hash,user_id) VALUES (?,?,?)', [id, deviceHash, userId]);
-      } catch (error: any) {
-        if (error?.code === 'ER_DUP_ENTRY') throw deviceConflict();
-        throw error;
-      }
-      await this.createSession({ ...token, kind: 'device', userId, agentDeviceId: deviceHash, deviceBindingId: id }, db);
+      if ((await this.rows(`SELECT 1 FROM game_device_binding b JOIN game_device_signature s
+        ON s.binding_id=b.id WHERE b.user_id=?`, [userId], db)).length) throw signatureRequired();
+      await this.replaceDeviceBinding(db, userId, deviceHash, token);
       return owner;
     });
   }
-  async unbindDevice(userId: string, actor: Session) {
+  // Caller holds the verified owner's row lock until commit.
+  async replaceDeviceBinding(db: PoolConnection, userId: string, deviceHash: string, token: SessionToken) {
+    if (!/^[a-f0-9]{64}$/.test(deviceHash)) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
+    const occupied = (await this.rows('SELECT user_id FROM game_device_binding WHERE device_hash=?', [deviceHash], db))[0];
+    if (occupied && String(occupied.user_id) !== userId) throw deviceConflict();
+    await db.execute("UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE user_id=? AND kind='device' AND revoked_at IS NULL", [userId]);
+    await db.execute('DELETE FROM game_rokid_binding WHERE user_id=?', [userId]);
+    await db.execute('DELETE FROM game_device_binding WHERE user_id=?', [userId]);
+    const id = randomBytes(16).toString('hex');
+    try {
+      // The unique hash arbitrates claims by different owners without taking
+      // the other owner's row lock (which would deadlock simultaneous swaps).
+      await db.execute('INSERT INTO game_device_binding(id,device_hash,user_id) VALUES (?,?,?)', [id, deviceHash, userId]);
+    } catch (error: any) {
+      if (error?.code === 'ER_DUP_ENTRY') throw deviceConflict();
+      throw error;
+    }
+    await this.createSession({ ...token, kind: 'device', userId, agentDeviceId: deviceHash, deviceBindingId: id }, db);
+    return id;
+  }
+  async unbindDevice(userId: string, actor: Session, signed?: boolean) {
     if (actor.kind === 'device' && !actor.deviceBindingId) throw deviceNotBound();
     await this.transaction(async db => {
       await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
@@ -266,6 +290,7 @@ export class MysqlStore implements Store {
       if (!session || session.kind !== actor.kind || !(session.kind === 'mini' || (session.kind === 'device' && session.device_binding_id === binding.id))) {
         throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
       }
+      if (actor.kind === 'device' && signed !== undefined) await this.assertDeviceWrite(db, userId, actor.hash, signed);
       await db.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE device_binding_id=? AND revoked_at IS NULL', [binding.id]);
       await db.execute('DELETE FROM game_device_binding WHERE id=?', [binding.id]);
     });
@@ -290,10 +315,11 @@ export class MysqlStore implements Store {
       return row ? campaignRow(row) : emptyCampaign();
     });
   }
-  async saveCampaign(userId: string, actor: Session, value: CampaignUpdate): Promise<CampaignProgress> {
+  async saveCampaign(userId: string, actor: Session, value: CampaignUpdate, signed?: boolean): Promise<CampaignProgress> {
     const update = campaignUpdate(value), digest = campaignMutationHash(update);
     return this.transaction(async db => {
       await this.campaignActor(userId, actor, db);
+      if (signed !== undefined) await this.assertDeviceWrite(db, userId, actor.hash, signed);
       const row = (await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=? FOR UPDATE', [userId, GAME_ID], db))[0];
       if (row?.last_mutation_id === update.mutationId) {
         if (row.last_mutation_hash !== digest) throw campaignConflict();
@@ -309,14 +335,27 @@ export class MysqlStore implements Store {
       return campaignRow((await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=?', [userId, GAME_ID], db))[0]);
     });
   }
-  async createRun(userId: string, sessionHash: string) {
-    const id = randomBytes(16).toString('hex');
-    await this.pool.execute('INSERT INTO game_run(id,user_id,session_hash,game_id) VALUES (?,?,?,?)', [id, userId, sessionHash, GAME_ID]); return id;
+  private async assertDeviceWrite(db: PoolConnection, userId: string, sessionHash: string, signed: boolean) {
+    const active = (await this.rows(`SELECT sig.binding_id FROM game_session s LEFT JOIN game_device_signature sig ON sig.binding_id=s.device_binding_id
+      WHERE s.user_id=? AND s.token_hash=? AND s.kind='device' AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(3) FOR UPDATE`,
+      [userId, sessionHash], db))[0];
+    if (!active) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录或扫码绑定');
+    if (active.binding_id && !signed) throw signatureRequired();
   }
-  async finishRun(id: string, userId: string, sessionHash: string, value: Metrics) {
+  async createRun(userId: string, sessionHash: string, signed?: boolean) {
+    return this.transaction(async db => {
+      await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
+      if (signed !== undefined) await this.assertDeviceWrite(db, userId, sessionHash, signed);
+      const id = randomBytes(16).toString('hex');
+      await db.execute('INSERT INTO game_run(id,user_id,session_hash,game_id) VALUES (?,?,?,?)', [id, userId, sessionHash, GAME_ID]);
+      return id;
+    });
+  }
+  async finishRun(id: string, userId: string, sessionHash: string, value: Metrics, signed?: boolean) {
     return this.transaction(async db => {
       // The per-user lock serializes submissions and administrative recalculation.
       await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
+      if (signed !== undefined) await this.assertDeviceWrite(db, userId, sessionHash, signed);
       const row = (await this.rows('SELECT * FROM game_run WHERE id=? AND user_id=? AND session_hash=? FOR UPDATE', [id, userId, sessionHash], db))[0];
       if (!row) throw new ApiError(404, 'RUN_NOT_FOUND', '本次挑战不存在');
       const run = runRow(row);

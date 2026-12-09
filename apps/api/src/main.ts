@@ -1,6 +1,8 @@
 import 'dotenv/config';
 import { createApp, proxyHops } from './app.ts';
 import { MysqlStore } from './store.ts';
+import { DevicePairingStore } from './device-pairing-store.ts';
+import { deviceSecurityConfig } from './device-security.ts';
 import { RedisTickets } from './tickets.ts';
 import { WeChatHttp } from './wechat.ts';
 import { RokidHttp } from './rokid.ts';
@@ -24,6 +26,8 @@ await store.ping(); await tickets.connect();
 const wechat = new WeChatHttp(appId, appSecret);
 const admins = new AdminLoginStore(store.pool);
 const app = createApp({ store, tickets, wechat, rokid: developerSk ? new RokidHttp(developerSk) : undefined, appId, publicOrigin: process.env.PUBLIC_ORIGIN || '',
+  deviceSecurity: { ...deviceSecurityConfig(process.env, appSecret),
+    repository: new DevicePairingStore(store), reserveNonce: tickets.reserveDeviceNonce.bind(tickets) },
   avatarStorage: createCosAvatarStorageFromEnv(process.env), avatarUploads: new AvatarUploadStore(store),
   designFeedback: new DesignFeedbackStore(store, appSecret),
   announcements: new AnnouncementStore(store, admins, appSecret),

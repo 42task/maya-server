@@ -6,6 +6,7 @@ const profile = require("../../utils/profile");
 const homeTab = require("../../utils/home-tab");
 const bindingPollIntervalMs = 2000;
 const bindingPollGraceMs = 6000;
+const bindingRedemptionWindowMs = 120000;
 const lastBindingComicPage = 2;
 const defaultHomeTitle = "码鸭制造";
 
@@ -17,6 +18,21 @@ function profileStats(result) {
   let campaignLabel = progress === null ? "暂无云存档" : "—";
   if (validProgress) campaignLabel = `第 ${progress.loop} 周目 · 大关 ${progress.chapter + 1} · 推进 ${progress.offset} 小关`;
   return { campaignLabel, likeCount: Number.isSafeInteger(result.likeCount) && result.likeCount >= 0 ? result.likeCount : null };
+}
+
+function bindingCandidates(result, kind, time) {
+  if (!Array.isArray(result?.items)) throw new Error("暂时无法获取眼镜确认码");
+  const candidates = new Map();
+  for (const item of result.items) {
+    if (!item || item.kind !== kind || !/^[a-f0-9]{32}$/.test(item.requestId) ||
+        typeof item.confirmationCode !== "string" || !/^\d{6}$/.test(item.confirmationCode)) continue;
+    const expiresAt = Date.parse(item.expiresAt);
+    if (!(expiresAt > time)) continue;
+    const rawCode = item.confirmationCode;
+    if (candidates.has(rawCode)) candidates.set(rawCode, null);
+    else candidates.set(rawCode, { requestId: item.requestId, code: rawCode.slice(0, 3) + " " + rawCode.slice(3), expiresAt });
+  }
+  return Array.from(candidates.values()).filter(Boolean);
 }
 
 Page({
@@ -38,6 +54,11 @@ Page({
     qrPath: "",
     qrSeconds: 0,
     qrExpired: false,
+    legacyBindingCode: false,
+    bindingRequests: [],
+    bindingUpgradeOpen: false,
+    bindingRequestError: "",
+    bindingRequestNotice: "",
     personalBest: null,
     personalStatus: "idle",
     personalError: "",
@@ -173,7 +194,7 @@ Page({
       this.clearBinding(false);
       this.clearProfile();
       this.setData({ glassesBound: false, bindingMode: null, bindingStatusKnown: false, bindingPanelOpen: false, profileStats: null,
-        bindingComicVisible: false, bindingComicPage: continueComic ? this.data.bindingComicPage : 0,
+        bindingComicVisible: false, bindingComicPage: continueComic ? this.data.bindingComicPage : 0, legacyBindingCode: false,
         nicknameDirty: false, nickname: user ? user.nickname || "" : "",
         inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
       this.updateShareMenu();
@@ -223,7 +244,7 @@ Page({
     if (!bindingWatch) session.updateUser(result.user);
     if (this._active) {
       if (!bindingWatch) this.syncIdentity();
-      if (glassesBound && this._bindingWatch) {
+      if (glassesBound && this._bindingWatch?.kind === "bind") {
         this._identityRevision++;
         this.clearBinding(false);
         this.setData({ notice: "眼镜绑定成功" });
@@ -302,11 +323,13 @@ Page({
     if (!this.data.error) return this.createBinding();
   },
   setBindingStatus(glassesBound, bindingMode) {
+    if (bindingMode !== "device" && this._bindingWatch?.kind === "upgrade") this.clearBinding(false);
     const update = { glassesBound, bindingMode, bindingStatusKnown: true };
     this._lastUnboundUserId = glassesBound ? null : this.data.user?.id;
     if (glassesBound) {
       update.bindingComicVisible = false;
       update.bindingComicPage = 0;
+      update.legacyBindingCode = false;
     } else if (this.data.glassesBound) update.bindingPanelOpen = false;
     this.setData(update);
     this.updateShareMenu();
@@ -562,6 +585,8 @@ Page({
     this._timer = null;
     this._bindingWatch = null;
     this.clearBindingImage(expired);
+    if (!this._destroyed) this.setData({ bindingRequests: [], bindingUpgradeOpen: false,
+      bindingRequestError: "", bindingRequestNotice: "" });
   },
   clearBindingImage(expired) {
     const previous = this._image;
@@ -581,14 +606,18 @@ Page({
     if (session.load()?.user.id !== watch.userId) { this.syncIdentity(); return; }
     this.updateCountdown();
     const time = Date.now();
-    const readyToRenew = time >= watch.expiresAt + bindingPollGraceMs;
+    const readyToRenew = watch.kind === "bind" && time >= watch.expiresAt + bindingPollGraceMs;
     if (watch.inFlight || time < watch.nextCheckAt || (readyToRenew && this.data.busy)) return;
     watch.inFlight = true;
     watch.nextCheckAt = time + bindingPollIntervalMs;
     try {
-      // Give a scan that started just before expiry time to finish before issuing another code.
-      const stillUnbound = (await this.refreshIdentity(watch)) === false;
-      if (readyToRenew && stillUnbound && this._bindingWatch === watch && !this.data.busy) {
+      const [status] = await Promise.all([
+        watch.kind === "bind" ? this.refreshIdentity(watch) : undefined,
+        this.pollBindingRequests(watch),
+      ]);
+      // A candidate may still be receiving the approved binding after the QR is gone.
+      if (readyToRenew && status === false && this._bindingWatch === watch && !this.data.busy &&
+          !(watch.confirmedUntil > Date.now()) && !this.data.bindingRequests.length) {
         this.clearBinding(true);
         return this.createBinding();
       }
@@ -598,6 +627,64 @@ Page({
         if (this.canCreateBinding()) this.setData({ error: "暂时无法刷新绑定码，请重试" });
       }
     } finally { watch.inFlight = false; }
+  },
+  canCompareBinding(watch) {
+    return Boolean(watch && !watch.legacy && this._active && this._bindingWatch === watch &&
+      this.data.user?.id === watch.userId && session.load()?.user.id === watch.userId &&
+      (watch.kind === "upgrade" ? this.data.bindingUpgradeOpen && this.data.bindingMode === "device" : this.canRequestBindingCode()));
+  },
+  async pollBindingRequests(watch) {
+    if (!this.canCompareBinding(watch) || watch.confirming || watch.confirmedUntil > Date.now()) return;
+    const revision = watch.confirmRevision;
+    const current = () => this.canCompareBinding(watch) && watch.confirmRevision === revision;
+    try {
+      const result = await api.bindingRequests(watch.ticket);
+      if (!current()) return;
+      const items = bindingCandidates(result, watch.kind, Date.now());
+      const error = watch.confirmedUntil ? "确认已过期，请在眼镜上重新发起。" : "";
+      watch.confirmedUntil = 0;
+      this.setData({ bindingRequests: items, bindingRequestError: error, bindingRequestNotice: "" });
+    } catch {
+      if (current()) this.setData({ bindingRequestError: "确认码暂时无法刷新，请稍后重试。" });
+    }
+  },
+  toggleBindingUpgrade() {
+    if (!this._active || this.data.singlePage || this.data.busy || !this.data.bindingStatusKnown ||
+        this.data.bindingMode !== "device" || !this.data.glassesBound || !this.data.user?.phoneVerified ||
+        session.load()?.user.id !== this.data.user.id) return;
+    const close = this.data.bindingUpgradeOpen;
+    this.clearBinding(false);
+    if (close) return;
+    this._bindingWatch = { kind: "upgrade", userId: this.data.user.id, inFlight: false, nextCheckAt: 0,
+      confirmRevision: 0, confirmedUntil: 0 };
+    this.setData({ bindingUpgradeOpen: true });
+    this._timer = setInterval(() => this.pollBindingStatus(), 1000);
+    return this.pollBindingStatus();
+  },
+  confirmBindingRequest(event) {
+    const watch = this._bindingWatch;
+    if (!this.canCompareBinding(watch) || this.data.busy || watch.confirming || watch.confirmedUntil > Date.now()) return;
+    const requestId = event.currentTarget?.dataset?.requestId;
+    const candidate = this.data.bindingRequests.find(item => item.requestId === requestId);
+    if (!candidate || candidate.expiresAt <= Date.now()) return;
+    watch.confirming = true;
+    watch.confirmRevision++;
+    return this.action(async () => {
+      this.setData({ bindingRequestError: "", bindingRequestNotice: "" });
+      try {
+        const result = await api.confirmBindingRequest(candidate.requestId);
+        if (result?.status !== "confirmed") throw new Error("暂时无法确认，请重试");
+        if (!this.canCompareBinding(watch)) return;
+        watch.confirmedUntil = Date.now() + bindingRedemptionWindowMs;
+        this.setData({ bindingRequests: [], bindingRequestNotice: "已确认，请在眼镜上等待连接。" });
+        if (watch.kind === "upgrade") {
+          clearInterval(this._timer);
+          this._timer = null;
+        }
+      } catch (error) {
+        if (this.canCompareBinding(watch)) this.setData({ bindingRequestError: error.message || "暂时无法确认，请重试" });
+      } finally { watch.confirming = false; }
+    });
   },
   canRequestBindingCode() {
     return this._active && !this.data.singlePage && this.data.bindingComicVisible &&
@@ -616,19 +703,28 @@ Page({
       return this.data.bindingStatusKnown ? this.createBinding() : this.checkBindingStatus();
     }
   },
+  toggleLegacyBindingCode() {
+    if (this.data.busy || !this.canCreateBinding() || this._bindingWatch?.confirmedUntil > Date.now()) return;
+    this.clearBinding(false);
+    this.setData({ legacyBindingCode: !this.data.legacyBindingCode, error: "" });
+    return this.createBinding();
+  },
   async createBinding() {
     if (this.data.busy || this._bindingWatch || !this.canCreateBinding() || session.load()?.user.id !== this.data.user.id) return;
     const userId = this.data.user.id;
+    const legacy = this.data.legacyBindingCode;
     const revision = ++this._revision;
     const current = () => this.canCreateBinding() && revision === this._revision && session.load()?.user.id === userId;
     await this.action(async () => {
       this.clearBinding(this.data.qrExpired);
       let image;
+      let ticket;
       try {
-        const binding = await api.binding();
+        const binding = await api.binding(legacy);
         if (!current()) return;
         // Only the image path enters page data; never expose or persist pairing tickets.
         image = await bindingImage.create(binding);
+        ticket = binding.ticket;
       } catch (error) {
         if (current()) throw error;
         return;
@@ -638,7 +734,8 @@ Page({
         return;
       }
       this._image = image;
-      this._bindingWatch = { expiresAt: image.expiresAt, userId, inFlight: false, nextCheckAt: 0 };
+      this._bindingWatch = { kind: "bind", expiresAt: image.expiresAt, userId, ticket, legacy, inFlight: false,
+        nextCheckAt: 0, confirmRevision: 0, confirmedUntil: 0 };
       this.setData({ qrPath: image.path, qrExpired: false });
       this._timer = setInterval(() => this.pollBindingStatus(), 1000);
       this.pollBindingStatus();

@@ -108,6 +108,8 @@ export async function migrate(store: MysqlStore) {
     if (!feedbackDeletion.length) {
       await db.query(await readFile(new URL('../database/018-design-feedback-deletion.sql', import.meta.url), 'utf8'));
     }
+    const deviceSecurity = await readFile(new URL('../database/019-device-security.sql', import.meta.url), 'utf8');
+    for (const statement of deviceSecurity.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement);
   } catch (error) {
     failed = true;
     migrationError = error;

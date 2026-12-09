@@ -14,7 +14,7 @@ export interface InviteStats { inviteCode: string; invitedCount: number }
 export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean; avatarUrl?: string | null }
 export interface PersonalStats { likeCount: number; campaignProgress: Pick<CampaignState, 'loop' | 'chapter' | 'offset'> | null }
 export interface SocialRank { rank: number; userId: string; nickname: string; count: number; avatarUrl?: string | null }
-export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string; deviceBindingId?: string }
+export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string; deviceBindingId?: string; deviceSigning?: boolean }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; bossCleared?: number; maxCombo: number; perfects: number; durationMs: number }
 export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string; avatarUrl?: string | null }
@@ -81,18 +81,18 @@ export interface Store {
   avatarObjectInUse(objectKey: string): Promise<boolean>;
   createSession(session: Session): Promise<void>;
   session(tokenHash: string): Promise<Session | null>;
-  revoke(tokenHash: string): Promise<void>;
+  revoke(tokenHash: string, signed?: boolean): Promise<void>;
   hasRokidBinding(userId: string): Promise<boolean>;
   bindRokid(userId: string, accountHash: string, token: SessionToken): Promise<User>;
   recoverRokid(accountHash: string, token: SessionToken): Promise<User>;
   unbindRokid(userId: string, actor: Session): Promise<void>;
   hasDeviceBinding(userId: string): Promise<boolean>;
   bindDevice(userId: string, deviceHash: string, token: SessionToken): Promise<User>;
-  unbindDevice(userId: string, actor: Session): Promise<void>;
+  unbindDevice(userId: string, actor: Session, signed?: boolean): Promise<void>;
   campaign(userId: string, actor: Session): Promise<CampaignProgress>;
-  saveCampaign(userId: string, actor: Session, update: CampaignUpdate): Promise<CampaignProgress>;
-  createRun(userId: string, sessionHash: string): Promise<string>;
-  finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<WeeklyResult>;
+  saveCampaign(userId: string, actor: Session, update: CampaignUpdate, signed?: boolean): Promise<CampaignProgress>;
+  createRun(userId: string, sessionHash: string, signed?: boolean): Promise<string>;
+  finishRun(id: string, userId: string, sessionHash: string, result: Metrics, signed?: boolean): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;
   bestScore(userId: string): Promise<number>;
   leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null; window?: { start: string; end: string } }>;

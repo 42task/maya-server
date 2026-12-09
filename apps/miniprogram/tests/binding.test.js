@@ -29,7 +29,8 @@ test("binding images are temporary PNGs with ticket-free filenames", async () =>
 function pageFixture(api, image, globals, session) {
   const identity = { accessToken: "mini", user: { id: "u1", nickname: "甲", phoneVerified: true } };
   return page({
-    "../../utils/api": Object.assign({ leaderboard: async () => ({ items: [], me: null }) }, api),
+    "../../utils/api": Object.assign({ leaderboard: async () => ({ items: [], me: null }),
+      bindingRequests: async () => ({ items: [] }) }, api),
     "../../utils/session": {
       load: () => identity,
       updateUser(user) { identity.user = user; },
@@ -54,7 +55,7 @@ function pollFixture(api, options = {}) {
       expiresAt: time + (options.validFor ?? 60000) }),
     remove: path => removed.push(path),
   }, {
-    Date: { now: () => time },
+    Date: { now: () => time, parse: Date.parse },
     setInterval(fn) { interval = fn; return fn; },
     clearInterval(id) { if (id === interval) interval = undefined; },
     wx: { showShareMenu() {}, showModal(value) { modal = value; } },
@@ -75,6 +76,123 @@ function pollFixture(api, options = {}) {
 }
 
 const bindingStatus = rokidBound => ({ user: { id: "u1", nickname: "甲", phoneVerified: true }, rokidBound });
+const candidate = (id, confirmationCode, kind, expiresAt = 60000) => ({
+  requestId: id.repeat(32), confirmationCode, kind, expiresAt: new Date(expiresAt).toISOString(),
+});
+const selectedCandidate = item => ({ currentTarget: { dataset: { requestId: item.requestId } } });
+
+test("secure QR shows distinct candidate numbers and confirms the selected request only", async () => {
+  const first = candidate("a", "012345", "bind");
+  const second = candidate("b", "880055", "bind");
+  const ticket = "c".repeat(64);
+  const listTickets = [], confirmed = [];
+  let bound = false;
+  const { p, tick, startBinding } = pollFixture({
+    binding: async () => ({ ticket }),
+    me: async () => bindingStatus(bound),
+    bindingRequests: async activeTicket => {
+      listTickets.push(activeTicket);
+      return { items: [first, second, candidate("d", "567890", "bind", 0), candidate("e", "123456", "upgrade")] };
+    },
+    confirmBindingRequest: async id => { confirmed.push(id); return { status: "confirmed" }; },
+  });
+  await startBinding();
+  assert.deepEqual(listTickets, [ticket]);
+  assert.deepEqual(Array.from(p.data.bindingRequests, item => item.code), ["012 345", "880 055"]);
+  assert.deepEqual(confirmed, []);
+  assert.equal(JSON.stringify(p.data).includes(ticket), false);
+  await p.confirmBindingRequest(selectedCandidate(candidate("d", "567890", "bind", 0)));
+  await p.confirmBindingRequest(selectedCandidate(second));
+  await p.confirmBindingRequest(selectedCandidate(first));
+  assert.deepEqual(confirmed, [second.requestId]);
+  assert.equal(p.data.glassesBound, false);
+  assert.match(p.data.bindingRequestNotice, /等待连接/);
+  bound = true;
+  await tick(2000);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.bindingRequestNotice, "");
+  p.onHide();
+});
+
+test("a bound player can confirm an upgrade without a QR and page hide discards late candidates", async () => {
+  const upgrade = candidate("a", "302810", "upgrade");
+  const pending = deferred();
+  const confirmed = [];
+  let lists = 0;
+  const { p, hasInterval } = pollFixture({
+    me: async () => ({ ...bindingStatus(false), deviceBound: true }),
+    binding: async () => assert.fail("upgrading may not issue a QR"),
+    bindingRequests: async () => ++lists === 1 ? { items: [upgrade, candidate("b", "302810", "bind")] } : pending.promise,
+    confirmBindingRequest: async id => { confirmed.push(id); return { status: "confirmed" }; },
+  });
+  await p.refreshIdentity();
+  await p.toggleBindingUpgrade();
+  assert.equal(p.data.bindingUpgradeOpen, true);
+  assert.deepEqual(Array.from(p.data.bindingRequests, item => item.code), ["302 810"]);
+  await p.confirmBindingRequest(selectedCandidate(upgrade));
+  assert.deepEqual(confirmed, [upgrade.requestId]);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.qrPath, "");
+  assert.equal(hasInterval(), false);
+  await p.toggleBindingUpgrade();
+  const reopen = p.toggleBindingUpgrade();
+  p.onHide();
+  pending.resolve({ items: [upgrade] });
+  await reopen;
+  assert.equal(p.data.bindingUpgradeOpen, false);
+  assert.equal(p.data.bindingRequests.length, 0);
+  assert.equal(hasInterval(), false);
+});
+
+test("old glasses get a compatibility QR only after the player selects it", async () => {
+  const modes = [];
+  const polled = [];
+  const { p, startBinding } = pollFixture({
+    binding: async legacy => { modes.push(!!legacy); return { ticket: "a".repeat(64) }; },
+    me: async () => bindingStatus(false),
+    bindingRequests: async ticket => { polled.push(ticket); return { items: [] }; },
+  });
+  await startBinding();
+  assert.deepEqual(modes, [false]);
+  await p.toggleLegacyBindingCode();
+  assert.equal(p.data.legacyBindingCode, true);
+  assert.deepEqual(modes, [false, true]);
+  assert.equal(polled.length, 1);
+  await p.toggleLegacyBindingCode();
+  assert.equal(p.data.legacyBindingCode, false);
+  assert.deepEqual(modes, [false, true, false]);
+  assert.equal(polled.length, 2);
+  p.onHide();
+});
+
+test("the mini requests a secure ticket and declines an unsigned QR response from an older backend", async () => {
+  const ticket = "c".repeat(64);
+  const qrUrl = "https://example.test/bind?ticket=" + ticket;
+  let secureMarker = "";
+  const requests = [];
+  const api = load("utils/api.js", {
+    "./request": { post: async (path, body) => {
+      requests.push([path, JSON.stringify(body)]);
+      return { qrText: qrUrl + secureMarker };
+    } },
+    "./config": { GAME_ID: "leqi-manufacturing" },
+  });
+  await assert.rejects(api.binding(), /安全绑定暂不可用/);
+  assert.equal((await api.binding(true)).ticket, ticket);
+  secureMarker = "&mode=secure";
+  await assert.rejects(api.binding(true), /旧版绑定码暂不可用/);
+  assert.equal((await api.binding()).ticket, ticket);
+  await api.bindingRequests(ticket);
+  await api.confirmBindingRequest("d".repeat(32));
+  assert.deepEqual(requests, [
+    ["/bindings", '{"secure":true}'],
+    ["/bindings", '{}'],
+    ["/bindings", '{}'],
+    ["/bindings", '{"secure":true}'],
+    ["/bindings/device/pending/list", JSON.stringify({ ticket })],
+    ["/bindings/device/pending/" + "d".repeat(32) + "/confirm", "{}"],
+  ]);
+});
 
 test("home shows the comic or bound account card before the official announcements", () => {
   const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");

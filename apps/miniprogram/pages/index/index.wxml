@@ -11,6 +11,18 @@
   </view>
 </template>
 
+<template name="binding-confirmation">
+  <view wx:if="{{requests.length}}" class="binding-confirmation">
+    <view class="comic-copy">找到与眼镜显示一致的数字，再确认。</view>
+    <view wx:for="{{requests}}" wx:key="requestId" class="binding-candidate">
+      <text class="binding-candidate-code">{{item.code}}</text>
+      <button class="primary panel-button" bindtap="confirmBindingRequest" data-request-id="{{item.requestId}}" disabled="{{busy}}">{{upgrade ? '数字一致，确认升级' : '数字一致，确认绑定'}}</button>
+    </view>
+  </view>
+  <view wx:if="{{requestError}}" class="alert" role="alert">{{requestError}}</view>
+  <view wx:if="{{requestNotice}}" class="notice" role="status">{{requestNotice}}</view>
+</template>
+
 <view class="page">
   <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="intro">
     <view class="card-identity">
@@ -35,7 +47,12 @@
     <template is="player-stats" data="{{stats: profileStats}}" />
     <view class="card-device">
       <text class="binding-status">眼镜已绑定</text>
+      <button wx:if="{{bindingMode === 'device' && user.phoneVerified}}" class="text-button binding-upgrade-toggle" bindtap="toggleBindingUpgrade" disabled="{{busy}}" aria-expanded="{{bindingUpgradeOpen}}">{{bindingUpgradeOpen ? '收起确认' : '确认眼镜升级'}}</button>
       <button class="text-button unlink-action" bindtap="confirmUnlink" disabled="{{busy}}">解除眼镜绑定</button>
+    </view>
+    <view wx:if="{{bindingUpgradeOpen}}" class="binding-upgrade">
+      <view wx:if="{{!bindingRequests.length && !bindingRequestError && !bindingRequestNotice}}" class="comic-copy">在眼镜上发起安全升级，等待两边显示同一组数字。</view>
+      <template is="binding-confirmation" data="{{requests: bindingRequests, requestError: bindingRequestError, requestNotice: bindingRequestNotice, busy: busy, upgrade: true}}" />
     </view>
     <view class="share-footer">
       <view class="footer-actions">
@@ -116,21 +133,24 @@
         <button class="primary panel-button" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}" loading="{{busy}}">授权手机号</button>
       </block>
       <block wx:else>
-        <block wx:if="{{qrPath}}">
+        <template is="binding-confirmation" data="{{requests: bindingRequests, requestError: bindingRequestError, requestNotice: bindingRequestNotice, busy: busy, upgrade: false}}" />
+        <button wx:if="{{bindingStatusKnown && !bindingRequestNotice}}" class="comic-back text-button" disabled="{{busy}}" bindtap="toggleLegacyBindingCode">{{legacyBindingCode ? '切回安全绑定码' : '使用旧版眼镜绑定码'}}</button>
+        <block wx:if="{{qrPath && !bindingRequestNotice}}">
           <view class="comic-copy">保持手机停在这一页，把屏幕举到眼镜前，让下方的二维码完整落入眼镜扫码框，稍微拿稳。</view>
           <view class="qr-area">
             <image class="qr-image" src="{{qrPath}}" mode="widthFix" aria-label="眼镜身份绑定二维码" show-menu-by-longpress="{{false}}" />
             <view class="countdown">{{qrSeconds}} 秒后失效</view>
           </view>
           <view class="binding-tips">
-            <view><text class="binding-tip-title">确认成功</text> 眼镜会显示「眼镜绑定成功」并返回游戏首页。小程序首页显示「眼镜已绑定」即可开玩。</view>
+            <view wx:if="{{legacyBindingCode}}"><text class="binding-tip-title">旧版眼镜</text> 旧版绑定码扫描后会直接绑定，请在现场只让自己的眼镜扫码。</view>
+            <view wx:else><text class="binding-tip-title">核对数字</text> 扫码后，找到与眼镜一致的六位数字，点「数字一致，确认绑定」。眼镜完成连接后，小程序首页会显示「眼镜已绑定」。</view>
             <view><text class="binding-tip-title">二维码扫不到</text> 试着调亮手机屏幕，避开反光。若眼镜提示「扫码未完成」，单击退出，再选「扫码绑定微信」。</view>
             <view><text class="binding-tip-title">绑定码已过期</text> 每个码有效期为 2 分钟。过期后留在本页等新码，刷新失败时点「重试获取绑定码」。</view>
             <view><text class="binding-tip-title">提示已有绑定</text> 请用原微信账号在小程序首页点「解除眼镜绑定」，再用新账号重新扫码。</view>
           </view>
         </block>
         <button wx:elif="{{error}}" class="primary panel-button" disabled="{{busy}}" bindtap="retryBindingCode">重试获取绑定码</button>
-        <view wx:else class="empty-qr" role="status">{{!bindingStatusKnown ? '正在确认眼镜绑定状态。' : (qrExpired ? '绑定码已过期，正在刷新。' : '正在生成绑定码。')}}</view>
+        <view wx:elif="{{!bindingRequests.length && !bindingRequestNotice}}" class="empty-qr" role="status">{{!bindingStatusKnown ? '正在确认眼镜绑定状态。' : (qrExpired ? '绑定码已过期，正在刷新。' : '正在生成绑定码。')}}</view>
       </block>
     </view>
 

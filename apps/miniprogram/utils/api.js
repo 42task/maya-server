@@ -10,7 +10,16 @@ module.exports = {
   me: options => request.get("/me", options),
   nickname: (nickname) => request.patch("/me", { nickname }),
   phone: (code) => request.post("/auth/phone", { code }),
-  binding: () => request.post("/bindings"),
+  async binding(legacy = false) {
+    const binding = await request.post("/bindings", legacy ? {} : { secure: true });
+    const expected = legacy ? /\/bind\?ticket=([a-f0-9]{64})$/ : /\/bind\?ticket=([a-f0-9]{64})&mode=secure$/;
+    const ticket = typeof binding?.qrText === "string" &&
+      binding.qrText.match(expected)?.[1];
+    if (!ticket) throw new Error(legacy ? "旧版绑定码暂不可用，请使用安全绑定码" : "安全绑定暂不可用，请稍后重试");
+    return { ...binding, ticket };
+  },
+  bindingRequests: ticket => request.post("/bindings/device/pending/list", ticket ? { ticket } : {}),
+  confirmBindingRequest: requestId => request.post("/bindings/device/pending/" + encodeURIComponent(requestId) + "/confirm", {}),
   unlinkRokid: () => request.request("/bindings/rokid", { method: "DELETE" }),
   unlinkDevice: () => request.request("/bindings/device", { method: "DELETE" }),
   invites: () => request.get("/invites"),

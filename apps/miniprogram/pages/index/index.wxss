@@ -144,12 +144,41 @@
 
 .card-device {
   justify-content: space-between;
+  flex-wrap: wrap;
   margin-top: 4px;
 }
 
 .card-device .unlink-action {
   color: #854d37;
   font-size: 13px;
+}
+
+.card-device .binding-upgrade-toggle {
+  color: var(--home-ink);
+  font-size: 13px;
+}
+
+.binding-upgrade { margin: 4px 0 10px; }
+
+.binding-confirmation { margin-bottom: 12px; }
+
+.binding-candidate {
+  margin: 8px 0;
+  padding: 10px 12px 12px;
+  border: 1px solid var(--home-line);
+  border-radius: 8px;
+  text-align: center;
+}
+
+.binding-candidate-code {
+  display: block;
+  margin-bottom: 8px;
+  color: var(--home-ink);
+  font-size: 26px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 2px;
+  line-height: 34px;
 }
 
 .home-actions {

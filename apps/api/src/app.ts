@@ -1,19 +1,20 @@
 import express, { type Request, type Response, type NextFunction } from 'express';
 import QRCode from 'qrcode';
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { ApiError, GAME_ID, AVATAR_ORIGIN, hash, secret, metrics, publicUser, stringField, type Store, type Tickets, type WeChat, type RokidVerifier, type Session, type User } from './domain.ts';
 import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { campaignUpdate } from './campaign.ts';
+import { DEVICE_PAIRING_TTL, deviceBodyDigest, deviceHash, deviceKey, devicePairingToken, signatureRequired, verifyDeviceSignature, type DeviceSecurityOptions } from './device-security.ts';
 import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
 export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' | 'finalize' | 'release'>;
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
 export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'remove' | 'react' | 'queue' | 'retry' | 'decide'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -53,6 +54,16 @@ function shareCode(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{32}$/.test(value)) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
   return value;
 }
+function deviceIdentifier(body: Record<string, unknown>) {
+  const identifier = stringField(body.agentDeviceId, '眼镜设备标识', 255);
+  if (/[\s\p{Cc}\p{Cf}]/u.test(String(body.agentDeviceId))) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
+  return deviceHash(identifier);
+}
+function bindingTicket(value: unknown) {
+  const ticket = stringField(value, '绑定二维码', 64);
+  if (!/^[a-f0-9]{64}$/.test(ticket)) throw new ApiError(422, 'INVALID_TICKET', '绑定二维码无效');
+  return ticket;
+}
 
 export function createApp(o: AppOptions) {
   const origin = new URL(o.publicOrigin);
@@ -63,7 +74,9 @@ export function createApp(o: AppOptions) {
   app.set('trust proxy', o.trustProxy === true ? 1 : o.trustProxy || false);
   app.use((_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }); next(); });
   const isAvatarUpload = (req: Request) => req.method === 'POST' && req.path === PREFIX + '/me/avatar';
-  const jsonBody = express.json({ limit: '12kb' });
+  const bodyDigests = new WeakMap<object, string>();
+  const emptyBodyDigest = deviceBodyDigest(Buffer.alloc(0));
+  const jsonBody = express.json({ limit: '12kb', verify(req, _res, raw) { bodyDigests.set(req, deviceBodyDigest(raw)); } });
   app.use((req, res, next) => isAvatarUpload(req) ? next() : jsonBody(req, res, next));
   app.use((req, _res, next) => {
     if (isAvatarUpload(req)) return next();
@@ -83,6 +96,20 @@ export function createApp(o: AppOptions) {
   const account = async (req: Request, kinds: Session['kind'][] = ['mini', 'device']): Promise<{ session: Session; user: User }> => {
     const session = await bearer(req, kinds); const user = session.userId ? await o.store.user(session.userId) : null;
     if (!user) throw new ApiError(401, 'LOGIN_REQUIRED', '账号不存在'); return { session, user };
+  };
+  const verifyDeviceWrite = (req: Request, session: Session, requireLegacyUpgrade = false) => {
+    const digest = bodyDigests.get(req);
+    if (session.deviceSigning && !digest && (Number(req.get('Content-Length') || 0) !== 0 || req.get('Transfer-Encoding'))) {
+      throw new ApiError(403, 'DEVICE_SIGNATURE_INVALID', '请求正文格式不支持验签');
+    }
+    return verifyDeviceSignature(o.deviceSecurity, o.publicOrigin, req, session, digest ?? emptyBodyDigest, requireLegacyUpgrade);
+  };
+  const pairing = () => {
+    if (!o.deviceSecurity) throw new ApiError(503, 'DEVICE_PAIRING_UNAVAILABLE', '安全绑定暂不可用，请稍后重试');
+    return o.deviceSecurity;
+  };
+  const allowLegacyEnrollment = () => {
+    if (o.deviceSecurity?.requireSignatures) throw signatureRequired();
   };
   const newToken = (days: number) => {
     const token = secret(); const expiresAt = new Date(Date.now() + days * day).toISOString();
@@ -265,15 +292,19 @@ export function createApp(o: AppOptions) {
     const { user } = await account(req, ['mini']);
     if (!user.phone) throw new ApiError(403, 'PHONE_REQUIRED', '请先完成微信手机号授权');
     await o.tickets.limit('bind:' + user.id, 5, 60);
-    const ticket = secret(); const expiresAt = new Date(Date.now() + 120_000).toISOString();
-    const qrText = o.publicOrigin + '/bind?ticket=' + ticket;
+    if (req.body.secure !== undefined && typeof req.body.secure !== 'boolean') throw new ApiError(422, 'INVALID_INPUT', '绑定模式无效');
+    const secure = req.body.secure === true;
+    if (!secure) allowLegacyEnrollment();
+    const ticket = secret(); const expiresAt = new Date(Date.now() + DEVICE_PAIRING_TTL * 1000).toISOString();
+    const qrText = o.publicOrigin + '/bind?ticket=' + ticket + (secure ? '&mode=secure' : '');
     const qr = await QRCode.toBuffer(qrText, { errorCorrectionLevel: 'M', width: 360, margin: 4 });
-    await o.tickets.put(hash(ticket), { userId: user.id, expiresAt }, 120);
+    if (secure) await pairing().repository.createSecureDeviceTicket(user.id, hash(ticket), expiresAt);
+    else await o.tickets.put(hash(ticket), { userId: user.id, expiresAt }, DEVICE_PAIRING_TTL);
     return { qrText, expiresAt, qrPngBase64: qr.toString('base64') };
   });
   route('post', '/bindings/claim', async req => {
-    await ipLimit(req, 'claim', 30); const ticket = stringField(req.body.ticket, '绑定二维码', 64);
-    if (!/^[a-f0-9]{64}$/.test(ticket)) throw new ApiError(422, 'INVALID_TICKET', '绑定二维码无效');
+    allowLegacyEnrollment();
+    await ipLimit(req, 'claim', 30); const ticket = bindingTicket(req.body.ticket);
     const accountHash = await verifyRokid(req);
     const binding = await o.tickets.take(hash(ticket));
     if (!binding || Date.parse(binding.expiresAt) <= Date.now()) throw new ApiError(410, 'TICKET_EXPIRED', '二维码已使用或已过期，请在小程序刷新');
@@ -282,6 +313,7 @@ export function createApp(o: AppOptions) {
     return { ...token, user: presentUser(user), rokidBound: true };
   });
   route('post', '/auth/rokid', async req => {
+    allowLegacyEnrollment();
     await ipLimit(req, 'rokid-login', 30);
     const accountHash = await verifyRokid(req);
     const token = newToken(7);
@@ -289,30 +321,79 @@ export function createApp(o: AppOptions) {
     return { ...token, user: presentUser(user), rokidBound: true };
   });
   route('post', '/bindings/device/claim', async req => {
+    allowLegacyEnrollment();
     await ipLimit(req, 'device-claim', 30);
-    const ticket = stringField(req.body.ticket, '绑定二维码', 64);
-    if (!/^[a-f0-9]{64}$/.test(ticket)) throw new ApiError(422, 'INVALID_TICKET', '绑定二维码无效');
-    const agentDeviceId = stringField(req.body.agentDeviceId, '眼镜设备标识', 255);
-    if (/[\s\p{Cc}\p{Cf}]/u.test(req.body.agentDeviceId)) throw new ApiError(422, 'INVALID_INPUT', '眼镜设备标识格式无效');
+    const ticket = bindingTicket(req.body.ticket);
+    const device = deviceIdentifier(req.body);
     const binding = await o.tickets.take(hash(ticket));
     if (!binding || Date.parse(binding.expiresAt) <= Date.now()) throw new ApiError(410, 'TICKET_EXPIRED', '二维码已使用或已过期，请在小程序刷新');
     // The QR proves the WeChat owner's authorization. navigator.id only labels
     // the device; it is never accepted as a login or recovery credential.
     const token = newToken(180);
-    const user = await o.store.bindDevice(binding.userId, hash('agent-device:' + agentDeviceId), { hash: hash(token.accessToken), expiresAt: token.expiresAt });
+    const user = await o.store.bindDevice(binding.userId, device, { hash: hash(token.accessToken), expiresAt: token.expiresAt });
     return { ...token, user: presentUser(user), deviceBound: true };
+  });
+  route('post', '/bindings/device/pending', async req => {
+    const { repository } = pairing();
+    await ipLimit(req, 'secure-device-start', 30);
+    const device = deviceIdentifier(req.body);
+    const source = req.body.ticket === undefined
+      ? { session: await bearer(req, ['device']) }
+      : { ticketHash: hash(bindingTicket(req.body.ticket)) };
+    const claimSecret = secret();
+    const { requestId, confirmationCode, expiresAt } = await repository.createDeviceRequest(
+      randomBytes(16).toString('hex'), hash(claimSecret), device, source,
+    );
+    return { requestId, claimSecret, confirmationCode, expiresAt };
+  });
+  route('post', '/bindings/device/pending/list', async req => {
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('secure-device-list:' + user.id, 90, 60);
+    const ticketHash = req.body.ticket === undefined ? undefined : hash(bindingTicket(req.body.ticket));
+    return { items: await pairing().repository.listDeviceRequests(user.id, ticketHash) };
+  });
+  route('post', '/bindings/device/pending/:requestId/confirm', async req => {
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('secure-device-confirm:' + user.id, 20, 60);
+    await pairing().repository.confirmDeviceRequest(user.id, validId(req.params.requestId));
+    return { status: 'confirmed' };
+  });
+  route('post', '/bindings/device/pending/:requestId/redeem', async req => {
+    const { repository, masterKey } = pairing();
+    const requestId = validId(req.params.requestId);
+    const claimSecret = stringField(req.body.claimSecret, '绑定领取凭证', 64);
+    if (!/^[a-f0-9]{64}$/.test(claimSecret)) throw new ApiError(422, 'INVALID_INPUT', '绑定领取凭证格式无效');
+    await ipLimit(req, 'secure-device-redeem', 240);
+    await o.tickets.limit('secure-device-redeem:' + requestId + ':' + hash(claimSecret), 90, 60);
+    const upgradeSession = req.get('Authorization') ? await bearer(req, ['device']) : null;
+    const accessToken = devicePairingToken(masterKey, requestId, claimSecret);
+    const result = await repository.redeemDeviceRequest(requestId, hash(claimSecret), {
+      hash: hash(accessToken), expiresAt: new Date(Date.now() + 180 * day).toISOString(),
+    }, upgradeSession);
+    if (result.status === 'pending') return result;
+    return { status: 'confirmed',
+      accessToken: result.kind === 'upgrade' ? req.get('Authorization')!.slice(7) : accessToken,
+      user: presentUser(result.user), expiresAt: result.expiresAt, deviceBound: true,
+      bindingId: result.bindingId, signingKey: deviceKey(masterKey, result.bindingId).toString('hex') };
   });
   route('delete', '/bindings/rokid', async req => {
     const { user, session } = await account(req);
+    await verifyDeviceWrite(req, session);
     await o.store.unbindRokid(user.id, session);
     return { ok: true };
   });
   route('delete', '/bindings/device', async req => {
     const { user, session } = await account(req);
-    await o.store.unbindDevice(user.id, session);
+    const signed = await verifyDeviceWrite(req, session);
+    await o.store.unbindDevice(user.id, session, signed);
     return { ok: true };
   });
-  route('post', '/auth/logout', async req => { const s = await bearer(req, ['mini', 'device']); await o.store.revoke(s.hash); return { ok: true }; });
+  route('post', '/auth/logout', async req => {
+    const session = await bearer(req, ['mini', 'device']);
+    const signed = await verifyDeviceWrite(req, session);
+    await o.store.revoke(session.hash, session.kind === 'device' ? signed : undefined);
+    return { ok: true };
+  });
   route('get', '/games/:gameId/campaign', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user, session } = await account(req, ['device']);
@@ -322,8 +403,9 @@ export function createApp(o: AppOptions) {
   route('put', '/games/:gameId/campaign', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user, session } = await account(req, ['device']);
+    const signed = await verifyDeviceWrite(req, session, true);
     await o.tickets.limit('campaign-save:' + user.id, 120, 60);
-    return o.store.saveCampaign(user.id, session, campaignUpdate(req.body));
+    return o.store.saveCampaign(user.id, session, campaignUpdate(req.body), signed);
   });
   const feedbackStore = () => {
     if (!o.designFeedback) throw new ApiError(503, 'DESIGN_FEEDBACK_UNAVAILABLE', '留言板暂不可用，请稍后再试');
@@ -412,12 +494,14 @@ export function createApp(o: AppOptions) {
   route('post', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user, session } = await account(req, ['device']); await o.tickets.limit('run:' + user.id, 20, 60);
-    return { runId: await o.store.createRun(user.id, session.hash) };
+    const signed = await verifyDeviceWrite(req, session, true);
+    return { runId: await o.store.createRun(user.id, session.hash, signed) };
   });
   route('post', '/runs/:runId/result', async req => {
     const { user, session } = await account(req, ['device']); await o.tickets.limit('result:' + user.id, 30, 60);
+    const signed = await verifyDeviceWrite(req, session, true);
     const runId = validId(req.params.runId); const result = metrics(req.body);
-    const weekly = await o.store.finishRun(runId, user.id, session.hash, result);
+    const weekly = await o.store.finishRun(runId, user.id, session.hash, result, signed);
     const [bestScore, board] = await Promise.all([o.store.bestScore(user.id), o.store.leaderboard(user.id, 1)]);
     return { runId, score: result.score, bestScore, rank: board.me?.rank ?? null, weekly };
   });
