@@ -23,9 +23,14 @@ async function bind(user: User, label: string) {
   await store.bindDevice(user.id, hash(namespace + ':' + label), token);
   const actor = await store.session(token.hash); assert.ok(actor); return actor;
 }
-async function owner(name: string) {
-  const user = await store.login(namespace, name); users.add(user.id); await store.updatePhone(user.id, '+8613800138000');
+async function owner(name: string, appId = namespace) {
+  const user = await store.login(appId, name); users.add(user.id); await store.updatePhone(user.id, '+8613800138000');
   return { user, actor: await bind(user, name) };
+}
+async function mini(user: User): Promise<Session> {
+  const session: Session = { hash: hash(secret()), userId: user.id, kind: 'mini', agentDeviceId: null, expiresAt: new Date(Date.now() + 600000).toISOString() };
+  await store.createSession(session);
+  return session;
 }
 
 before(async () => {
@@ -37,7 +42,7 @@ after(async () => {
     const ids = [...users];
     if (ids.length) {
       const placeholders = ids.map(() => '?').join(',');
-      for (const table of ['game_campaign_progress', 'game_session', 'game_device_binding', 'game_rokid_binding']) {
+      for (const table of ['game_campaign_leaderboard_participation', 'game_campaign_progress', 'game_admin_authority', 'game_session', 'game_device_binding', 'game_rokid_binding']) {
         await pool.execute(`DELETE FROM ${table} WHERE user_id IN (${placeholders})`, ids);
       }
       await pool.execute(`DELETE FROM game_user WHERE id IN (${placeholders})`, ids);
@@ -120,4 +125,53 @@ test('valid legacy Rokid-bound devices can resume, but public device labels and 
     await store.createSession(unbound);
     await assert.rejects(store.campaign(user.id, unbound), errorCode(kind === 'device' ? 'DEVICE_REQUIRED' : 'LOGIN_REQUIRED'));
   }
+});
+
+test('MySQL campaign ranking honors opt-in, exact position ties, permanent staff exclusion and AppID privacy', async () => {
+  const higher = await owner('board-higher'), tied = await owner('board-tied'), lower = await owner('board-lower');
+  const chapter = await owner('board-chapter'), offset = await owner('board-offset');
+  const hidden = await owner('board-private'), staff = await owner('board-staff'), outside = await owner('board-foreign', namespace + '_x');
+  const waiting = await owner('board-waiting');
+  const set = async (value: Awaited<ReturnType<typeof owner>>, joined = true, appId = namespace) =>
+    store.setCampaignLeaderboardParticipation(appId, value.user.id, await mini(value.user), joined);
+  const save = async (value: Awaited<ReturnType<typeof owner>>, loop: number, chapter: number, offset: number) =>
+    store.saveCampaign(value.user.id, value.actor, update(0, { ...fresh(), loop, chapter, offset }));
+  await save(higher, 11, 0, 1);
+  await save(tied, 11, 0, 1);
+  await save(lower, 10, 8, 8);
+  await save(chapter, 10, 7, 9);
+  const offsetSave = await save(offset, 10, 7, 7);
+  await save(hidden, 15, 8, 9);
+  await save(outside, 20, 8, 8);
+  await save(staff, 22, 0, 0);
+  assert.deepEqual(await store.campaignLeaderboard(namespace, null, 50), { items: [], me: null, participating: false });
+
+  const tiedMini = await mini(tied.user);
+  assert.ok((await Promise.all(Array.from({ length: 5 }, () =>
+    store.setCampaignLeaderboardParticipation(namespace, tied.user.id, tiedMini, true)))).every(result => result.joined));
+  await Promise.all([higher, lower, chapter, offset, staff, waiting].map(value => set(value)));
+  await set(outside, true, namespace + '_x');
+  await pool.execute('INSERT INTO game_admin_authority(appid,user_id,active) VALUES (?,?,0)', [namespace, staff.user.id]);
+  await assert.rejects(set(staff), errorCode('CAMPAIGN_LEADERBOARD_STAFF'));
+  await assert.rejects(set(outside), errorCode('LOGIN_REQUIRED'));
+  await assert.rejects(store.campaignLeaderboard(namespace, outside.user.id, 50), errorCode('LOGIN_REQUIRED'));
+
+  const board = await store.campaignLeaderboard(namespace, offset.user.id, 4);
+  assert.deepEqual(board.items.map(row => [row.userId, row.rank]), [[higher.user.id, 1], [tied.user.id, 1], [lower.user.id, 3], [chapter.user.id, 4]]);
+  assert.deepEqual(board.me, { rank: 5, userId: offset.user.id, nickname: offset.user.nickname, avatarUrl: null, loop: 10, chapter: 7, offset: 7 });
+  assert.equal(board.participating, true);
+  const pending = await store.campaignLeaderboard(namespace, waiting.user.id, 1);
+  assert.equal(pending.participating, true); assert.equal(pending.me, null);
+  assert.equal((await store.campaignLeaderboard(namespace, staff.user.id, 1)).me, null);
+  assert.equal((await store.campaignLeaderboard(namespace + '_x', null, 50)).items[0].userId, outside.user.id);
+  await assert.rejects(store.setCampaignLeaderboardParticipation(namespace, offset.user.id, offset.actor, true), errorCode('LOGIN_REQUIRED'));
+  await pool.execute('UPDATE game_user SET phone=NULL,phone_verified_at=NULL WHERE id=?', [offset.user.id]);
+  assert.deepEqual(await set(offset, false), { joined: false });
+  assert.deepEqual(await set(staff, false), { joined: false });
+  assert.equal((await store.campaignLeaderboard(namespace, offset.user.id, 50)).participating, false);
+  await store.updatePhone(offset.user.id, '+8613800138000');
+  await migrate(store);
+  assert.deepEqual(await store.campaign(offset.user.id, offset.actor), offsetSave);
+  assert.deepEqual((await store.campaignLeaderboard(namespace, null, 50)).items.map(row => row.userId),
+    [higher.user.id, tied.user.id, lower.user.id, chapter.user.id]);
 });
