@@ -134,9 +134,7 @@ Page({
   showHome() {
     this.syncIdentity();
     this.updateShareMenu();
-    return this.refresh().then(() => {
-      if (!this._bindingWatch && !this.data.error) return this.createBinding();
-    });
+    return this.refresh();
   },
   onHide() { this.stop(); },
   onUnload() { this._destroyed = true; this.stop(); },
@@ -184,16 +182,20 @@ Page({
   },
   async refresh() {
     if (this.data.singlePage) return this._linkedBoard ? this.loadRankPreview() : this.loadReceivedShare();
+    let bindingCode;
     try {
       await this.refreshIdentity();
-      if (this._active) this.syncIdentity();
+      if (this._active) {
+        this.syncIdentity();
+        bindingCode = this.createBinding();
+      }
     } catch (error) {
       if (this._active) {
         this.syncIdentity();
         this.setData({ error: error.message || "账号信息暂时不可用" });
       }
     }
-    await Promise.all([this.loadPersonalBest(), this.loadInvites(), this.loadReceivedShare()]);
+    await Promise.all([bindingCode, this.loadPersonalBest(), this.loadInvites(), this.loadReceivedShare()]);
   },
   async refreshIdentity(bindingWatch = null) {
     if (this.data.singlePage) return;
@@ -227,7 +229,7 @@ Page({
     if (this.data.singlePage || this.data.busy || !this._active) return;
     this.setData({ busy: true, error: "", notice: "" });
     try {
-      await work();
+      return await work();
     } catch (error) {
       if (this._active) this.setData({ error: error.message || "操作未完成，请重试" });
     } finally {
@@ -237,16 +239,18 @@ Page({
       }
     }
   },
-  login() {
-    return this.action(async () => {
+  async login() {
+    const loggedIn = await this.action(async () => {
       await session.login(false);
-      if (this._active) {
-        this.syncIdentity();
-        await Promise.all([this.refreshIdentity(), this.loadPersonalBest(), this.loadInvites()]);
-      }
+      if (!this._active) return false;
+      this.syncIdentity();
+      const userId = this.data.user?.id;
+      await this.refreshIdentity();
+      return this._active && Boolean(userId) && session.load()?.user.id === userId;
     });
+    if (loggedIn) await Promise.all([this.prepareBindingCode(), this.loadPersonalBest(), this.loadInvites()]);
   },
-  authorizePhone(event) {
+  async authorizePhone(event) {
     if (!this.data.user || this.data.user.phoneVerified) return;
     const userId = this.data.user.id;
     if (session.load()?.user.id !== userId) return;
@@ -255,12 +259,16 @@ Page({
       this.setData({ error: "请通过微信授权手机号后继续绑定" });
       return;
     }
-    return this.action(async () => {
+    const verified = await this.action(async () => {
       const result = await api.phone(code);
-      if (result.user?.id !== userId || session.load()?.user.id !== userId) return;
+      if (result.user?.id !== userId || session.load()?.user.id !== userId || !result.user.phoneVerified) return false;
+      // A profile read that started before this write cannot restore the old phone state.
+      this._identityRevision++;
       session.updateUser(result.user);
       if (this._active && this.data.user?.id === userId) this.setData({ notice: "手机号已验证，可以绑定眼镜" });
+      return true;
     });
+    if (verified && this.data.user?.id === userId) return this.prepareBindingCode();
   },
   toggleBindingPanel() {
     if (!this._active || this.data.singlePage || this.data.busy) return;
@@ -278,7 +286,7 @@ Page({
   async checkBindingStatus() {
     if (!this._active || this.data.singlePage || this.data.busy) return;
     await this.action(() => this.refreshIdentity());
-    if (!this._bindingWatch && !this.data.error) return this.createBinding();
+    if (!this.data.error) return this.createBinding();
   },
   setBindingStatus(glassesBound, bindingMode) {
     const update = { glassesBound, bindingMode, bindingStatusKnown: true };
@@ -304,8 +312,7 @@ Page({
     if (!this.data.bindingComicVisible || this.data.bindingComicPage >= lastBindingComicPage) return;
     const bindingComicPage = this.data.bindingComicPage + 1;
     this.setData({ bindingComicPage });
-    if (bindingComicPage === lastBindingComicPage && this.data.bindingStatusKnown && !this._bindingWatch)
-      return this.createBinding();
+    if (bindingComicPage === lastBindingComicPage) return this.prepareBindingCode();
   },
   nicknameInput(event) {
     if (!this._active || this.data.singlePage || !this.data.user) return;
@@ -579,22 +586,40 @@ Page({
       }
     } finally { watch.inFlight = false; }
   },
-  canCreateBinding() {
+  canRequestBindingCode() {
     return this._active && !this.data.singlePage && this.data.bindingComicVisible &&
-      this.data.bindingComicPage === lastBindingComicPage && this.data.bindingStatusKnown &&
+      this.data.bindingComicPage === lastBindingComicPage &&
       !this.data.glassesBound && this.data.user?.phoneVerified;
   },
+  canCreateBinding() {
+    return this.data.bindingStatusKnown && this.canRequestBindingCode();
+  },
+  prepareBindingCode() {
+    if (this.data.error || this.data.busy || this._bindingWatch || !this.canRequestBindingCode()) return;
+    return this.data.bindingStatusKnown ? this.createBinding() : this.checkBindingStatus();
+  },
+  retryBindingCode() {
+    if (this.data.error && this.canRequestBindingCode()) {
+      return this.data.bindingStatusKnown ? this.createBinding() : this.checkBindingStatus();
+    }
+  },
   async createBinding() {
-    if (this.data.busy || !this.canCreateBinding() || session.load()?.user.id !== this.data.user.id) return;
+    if (this.data.busy || this._bindingWatch || !this.canCreateBinding() || session.load()?.user.id !== this.data.user.id) return;
     const userId = this.data.user.id;
     const revision = ++this._revision;
+    const current = () => this.canCreateBinding() && revision === this._revision && session.load()?.user.id === userId;
     await this.action(async () => {
-      const current = () => this.canCreateBinding() && revision === this._revision && session.load()?.user.id === userId;
       this.clearBinding(this.data.qrExpired);
-      const binding = await api.binding();
-      if (!current()) return;
-      // Only the image path enters page data; never expose or persist pairing tickets.
-      const image = await bindingImage.create(binding);
+      let image;
+      try {
+        const binding = await api.binding();
+        if (!current()) return;
+        // Only the image path enters page data; never expose or persist pairing tickets.
+        image = await bindingImage.create(binding);
+      } catch (error) {
+        if (current()) throw error;
+        return;
+      }
       if (!current()) {
         bindingImage.remove(image.path);
         return;

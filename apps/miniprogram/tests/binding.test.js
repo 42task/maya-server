@@ -4,6 +4,8 @@ const { readFileSync } = require("node:fs");
 const { runInNewContext } = require("node:vm");
 const { load, page } = require("./helpers");
 const ONE_PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=";
+const flush = () => new Promise(resolve => setImmediate(resolve));
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 
 test("binding images are temporary PNGs with ticket-free filenames", async () => {
   const writes = [], removals = [];
@@ -24,13 +26,14 @@ test("binding images are temporary PNGs with ticket-free filenames", async () =>
   assert.equal(writes.length, 1);
 });
 
-function pageFixture(api, image, globals) {
+function pageFixture(api, image, globals, session) {
   const identity = { accessToken: "mini", user: { id: "u1", nickname: "甲", phoneVerified: true } };
   return page({
     "../../utils/api": Object.assign({ leaderboard: async () => ({ items: [], me: null }) }, api),
     "../../utils/session": {
       load: () => identity,
       updateUser(user) { identity.user = user; },
+      ...session,
     },
     "../../utils/binding-image": image || { create: async () => ({ path: "/qr.png", expiresAt: Date.now() + 60000 }), remove() {} },
   }, globals);
@@ -55,7 +58,7 @@ function pollFixture(api, options = {}) {
     setInterval(fn) { interval = fn; return fn; },
     clearInterval(id) { if (id === interval) interval = undefined; },
     wx: { showShareMenu() {}, showModal(value) { modal = value; } },
-  });
+  }, options.session);
   p.syncIdentity();
   return {
     p, removed, modal: () => modal, hasInterval: () => Boolean(interval),
@@ -122,6 +125,11 @@ test("unlink confirmation stays closed until the binding is verified", async () 
 test("a guest sees the three-page binding comic without generating a code", async () => {
   const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
   assert.doesNotMatch(template, /closeBindingComic|稍[后候]绑定/);
+  assert.doesNotMatch(template, /bindtap="createBinding"/);
+  const issueButtons = [...template.matchAll(/<button\b[^>]*bindtap="retryBindingCode"[^>]*>[\s\S]*?<\/button>/g)];
+  assert.equal(issueButtons.length, 1);
+  assert.match(issueButtons[0][0], /wx:(?:if|elif)="{{[^}]*\berror\b[^}]*}}"/);
+  assert.match(issueButtons[0][0], /重试/);
   const p = page({
     "../../utils/api": {
       leaderboard: async () => ({ items: [], me: null }),
@@ -190,30 +198,49 @@ test("a returning unbound player sees the comic while fresh binding verification
   p.onHide();
 });
 
-test("signing in from the final comic page keeps the user at the QR step once confirmed unbound", async () => {
-  let identity = null;
-  const user = bindingStatus(false).user;
-  const p = page({
-    "../../utils/api": {
-      me: async () => bindingStatus(false),
-      leaderboard: async () => ({ items: [], me: null }),
+test("signing in from the final comic page waits for binding status and automatically shows an eligible QR", async () => {
+  for (const [bound, phoneVerified] of [[false, true], [false, false], [true, true]]) {
+    const status = deferred(), ticket = deferred();
+    const saved = { user: { ...bindingStatus(false).user, phoneVerified }, deviceBound: bound };
+    let identity = null, reads = 0, issued = 0, signedIn = false;
+    const { p } = pollFixture({
+      me: () => ++reads === 1 ? status.promise : Promise.resolve(saved),
+      binding: () => { issued++; return ticket.promise; },
       invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
-    },
-    "../../utils/session": {
+    }, { session: {
       load: () => identity,
-      login: async () => { identity = { user }; },
-      updateUser() {},
-    },
-    "../../utils/binding-image": { remove() {} },
-  });
-  await p.onShow();
-  p.nextBindingComicPage();
-  p.nextBindingComicPage();
-  await p.login();
-  assert.equal(p.data.bindingComicVisible, true);
-  assert.equal(p.data.bindingComicPage, 2);
-  assert.equal(p.data.user.id, "u1");
-  assert.equal(p.data.qrPath, "");
+      login: async () => {
+        identity = { accessToken: "mini", user: { ...saved.user, phoneVerified: false } };
+        return identity;
+      },
+      updateUser(user) { identity.user = user; },
+    } });
+    await p.onShow();
+    await p.nextBindingComicPage();
+    await p.nextBindingComicPage();
+    const signingIn = p.login().then(() => { signedIn = true; });
+    try {
+      await flush();
+      assert.equal(issued, 0);
+      assert.equal(p.data.qrPath, "");
+      status.resolve(saved);
+      await flush();
+      const eligible = !bound && phoneVerified;
+      assert.equal(issued, eligible ? 1 : 0);
+      if (eligible) assert.equal(signedIn, false, "login awaits the QR request");
+      ticket.resolve({});
+      await signingIn;
+      assert.equal(p.data.bindingComicVisible, !bound);
+      assert.equal(p.data.bindingComicPage, bound ? 0 : 2);
+      assert.equal(p.data.user.id, "u1");
+      assert.equal(p.data.qrPath, eligible ? "/qr.png" : "");
+    } finally {
+      status.resolve(saved);
+      ticket.resolve({});
+      await signingIn;
+      p.onHide();
+    }
+  }
 });
 
 test("entering the last comic page generates a code only after phone verification", async () => {
@@ -231,6 +258,34 @@ test("entering the last comic page generates a code only after phone verificatio
     assert.equal(p.data.bindingComicPage, 2);
     assert.equal(requested, phoneVerified ? 1 : 0);
     assert.equal(p.data.qrPath, phoneVerified ? "/qr.png" : "");
+    p.onHide();
+  }
+});
+
+test("entering the last comic page automatically verifies unknown binding status before requesting a code", async () => {
+  const status = deferred();
+  let reads = 0, issued = 0;
+  const { p } = pollFixture({
+    me: async () => ++reads === 2 ? status.promise : bindingStatus(false),
+    binding: async () => { issued++; return {}; },
+  });
+  await p.refreshIdentity();
+  p.setData({ bindingStatusKnown: false });
+  await p.nextBindingComicPage();
+  assert.equal(reads, 1);
+  const lastStep = p.nextBindingComicPage();
+  try {
+    await flush();
+    assert.equal(p.data.bindingComicPage, 2);
+    assert.equal(reads, 2);
+    assert.equal(issued, 0);
+    status.resolve(bindingStatus(false));
+    await lastStep;
+    assert.equal(issued, 1);
+    assert.equal(p.data.qrPath, "/qr.png");
+  } finally {
+    status.resolve(bindingStatus(false));
+    await lastStep;
     p.onHide();
   }
 });
@@ -406,27 +461,33 @@ test("QR renewal waits for the final comic page and a foreground app", async () 
 });
 
 test("returning to the final comic page resumes automatic QR generation after an obsolete request", async () => {
-  let issued = 0;
-  let resolveOldBinding;
-  const { p } = pollFixture({
-    binding() {
-      return ++issued === 1 ? new Promise(resolve => { resolveOldBinding = resolve; }) : Promise.resolve({});
-    },
-    me: async () => bindingStatus(false),
-    invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
-  }, { numberedPaths: true });
-  await p.refreshIdentity();
-  p.nextBindingComicPage();
-  const oldBinding = p.nextBindingComicPage();
-  p.onHide();
-  await p.onShow();
-  assert.equal(issued, 1);
-  assert.equal(p.data.qrPath, "");
-  resolveOldBinding({});
-  await oldBinding;
-  assert.equal(issued, 2);
-  assert.equal(p.data.qrPath, "/qr-1.png");
-  p.onHide();
+  for (const requestFailed of [false, true]) {
+    let issued = 0;
+    let finishOldBinding;
+    const { p } = pollFixture({
+      binding() {
+        if (++issued !== 1) return Promise.resolve({});
+        return new Promise((resolve, reject) => {
+          finishOldBinding = () => requestFailed ? reject(new Error("旧请求失败")) : resolve({});
+        });
+      },
+      me: async () => bindingStatus(false),
+      invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
+    }, { numberedPaths: true });
+    await p.refreshIdentity();
+    p.nextBindingComicPage();
+    const oldBinding = p.nextBindingComicPage();
+    p.onHide();
+    await p.onShow();
+    assert.equal(issued, 1);
+    assert.equal(p.data.qrPath, "");
+    finishOldBinding();
+    await oldBinding;
+    assert.equal(issued, 2);
+    assert.equal(p.data.error, "");
+    assert.equal(p.data.qrPath, "/qr-1.png");
+    p.onHide();
+  }
 });
 
 test("a failed QR renewal leaves a manual retry without repeating the request", async () => {
@@ -445,7 +506,7 @@ test("a failed QR renewal leaves a manual retry without repeating the request", 
   assert.equal(hasInterval(), false);
   await tick(60000);
   assert.equal(issued, 2);
-  await p.createBinding();
+  await p.retryBindingCode();
   assert.equal(issued, 3);
   assert.equal(p.data.qrPath, "/qr-2.png");
   p.onHide();
@@ -478,14 +539,88 @@ test("expiry clears the QR image and removes its file", () => {
   assert.deepEqual(removed, ["/qr.png"]);
 });
 
-test("phone verification submits only the authorized WeChat code", async () => {
+test("only the WeChat authorization code is submitted and a successful final-step verification shows the QR automatically", async () => {
   const codes = [];
-  const p = pageFixture({ phone: async code => { codes.push(code); return { user: { id: "u1", nickname: "甲", phoneVerified: true } }; } });
-  p.data.user = { id: "u1", phoneVerified: false };
+  const confirmed = bindingStatus(false).user;
+  const original = { ...confirmed, phoneVerified: false };
+  const identity = { accessToken: "mini", user: original };
+  const verification = deferred(), ticket = deferred(), earlierStatus = deferred();
+  let pendingStatus, issued = 0, finished = false;
+  const { p } = pollFixture({
+    me: async () => {
+      const pending = pendingStatus;
+      pendingStatus = null;
+      return pending || { user: identity.user, rokidBound: false };
+    },
+    phone: code => { codes.push(code); return verification.promise; },
+    binding: () => { issued++; return ticket.promise; },
+  }, { session: {
+    load: () => identity,
+    updateUser(user) { identity.user = user; },
+  } });
+  await p.onShow();
+  await p.nextBindingComicPage();
+  await p.nextBindingComicPage();
   await p.authorizePhone({ detail: { phoneNumber: "13800000000" } });
-  assert.equal(codes.length, 0);
-  await p.authorizePhone({ detail: { code: "authorized-code", phoneNumber: "ignored" } });
-  assert.deepEqual(codes, ["authorized-code"]);
+  assert.deepEqual(codes, []);
+  assert.equal(issued, 0);
+
+  pendingStatus = earlierStatus.promise;
+  const staleCheck = p.refreshIdentity();
+  const event = { detail: { code: "authorized-code", phoneNumber: "ignored" } };
+  const authorizing = p.authorizePhone(event).then(() => { finished = true; });
+  const duplicate = p.authorizePhone(event);
+  try {
+    await flush();
+    assert.deepEqual(codes, ["authorized-code"]);
+    assert.equal(issued, 0);
+    verification.resolve({ user: confirmed });
+    await flush();
+    assert.equal(issued, 1);
+    assert.equal(finished, false, "authorization awaits the QR request");
+    ticket.resolve({});
+    await Promise.all([authorizing, duplicate]);
+    assert.equal(issued, 1);
+    earlierStatus.resolve({ user: original, rokidBound: false });
+    await staleCheck;
+    assert.equal(p.data.user.phoneVerified, true);
+    assert.equal(p.data.qrPath, "/qr.png");
+  } finally {
+    verification.resolve({ user: confirmed });
+    ticket.resolve({});
+    earlierStatus.resolve({ user: original, rokidBound: false });
+    await Promise.all([authorizing, duplicate, staleCheck]);
+    p.onHide();
+  }
+});
+
+test("a late phone authorization cannot verify or issue a binding code for a different account", async () => {
+  const originalUser = { ...bindingStatus(false).user, phoneVerified: false };
+  let identity = { accessToken: "original-token", user: originalUser };
+  const verification = deferred();
+  let issued = 0;
+  const { p } = pollFixture({
+    me: async () => ({ user: identity.user, rokidBound: false }),
+    phone: () => verification.promise,
+    binding: async () => { issued++; return {}; },
+  }, { session: {
+    load: () => identity,
+    updateUser(user) { identity.user = user; },
+  } });
+  await p.onShow();
+  await p.nextBindingComicPage();
+  await p.nextBindingComicPage();
+  const authorizing = p.authorizePhone({ detail: { code: "first-account-code" } });
+  identity = { accessToken: "new-token", user: { id: "u2", nickname: "乙", phoneVerified: false } };
+  p.syncIdentity();
+  await p.refreshIdentity();
+  verification.resolve({ user: { ...originalUser, phoneVerified: true } });
+  await authorizing;
+  assert.equal(p.data.user.id, "u2");
+  assert.equal(p.data.user.phoneVerified, false);
+  assert.equal(issued, 0);
+  assert.equal(p.data.qrPath, "");
+  p.onHide();
 });
 
 test("an account already linked to Rokid does not generate another QR", async () => {

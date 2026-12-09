@@ -106,16 +106,15 @@
           <image class="qr-image" src="{{qrPath}}" mode="aspectFit" aria-label="眼镜身份绑定二维码" show-menu-by-longpress="{{false}}" />
           <view class="countdown">{{qrSeconds}} 秒后失效</view>
         </view>
-        <button wx:elif="{{!bindingStatusKnown}}" class="primary panel-button" bindtap="checkBindingStatus" loading="{{busy}}" disabled="{{busy}}">查看绑定状态</button>
-        <view wx:elif="{{qrExpired && !error}}" class="empty-qr" role="status">绑定码已过期，正在刷新。</view>
-        <button wx:else class="primary panel-button" loading="{{busy}}" disabled="{{busy}}" bindtap="createBinding">{{error ? '重试获取绑定码' : '生成绑定码'}}</button>
+        <button wx:elif="{{error}}" class="primary panel-button" disabled="{{busy}}" bindtap="retryBindingCode">重试获取绑定码</button>
+        <view wx:else class="empty-qr" role="status">{{!bindingStatusKnown ? '正在确认眼镜绑定状态。' : (qrExpired ? '绑定码已过期，正在刷新。' : '正在生成绑定码。')}}</view>
       </block>
     </view>
 
     <view class="comic-navigation">
       <button wx:if="{{bindingComicPage > 0}}" class="comic-back text-button" bindtap="previousBindingComicPage">上一页</button>
       <button wx:if="{{user && !bindingPanelOpen}}" class="comic-profile text-button" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">我的资料</button>
-      <button wx:if="{{bindingComicPage !== 2}}" class="comic-next primary" bindtap="nextBindingComicPage">{{bindingComicPage === 1 && user && user.phoneVerified ? '查看绑定码' : '下一页'}}</button>
+      <button wx:if="{{bindingComicPage !== 2}}" class="comic-next primary" bindtap="nextBindingComicPage">下一页</button>
     </view>
   </view>
 
