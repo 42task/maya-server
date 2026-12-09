@@ -1,5 +1,7 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { runInNewContext } = require("node:vm");
 const { load, page } = require("./helpers");
 const ONE_PIXEL_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a0uUAAAAASUVORK5CYII=";
 
@@ -34,13 +36,19 @@ function pageFixture(api, image, globals) {
   }, globals);
 }
 
+function showBindingCodePage(p) {
+  p.setData({ bindingStatusKnown: true, bindingComicVisible: true, bindingComicPage: 2 });
+}
+
 function pollFixture(api, options = {}) {
   let time = 0;
   let interval;
   let modal;
+  let images = 0;
   const removed = [];
   const p = pageFixture({ binding: async () => ({}), ...api }, {
-    create: async () => ({ path: "/qr.png", expiresAt: time + (options.validFor ?? 60000) }),
+    create: async () => ({ path: options.numberedPaths ? `/qr-${++images}.png` : "/qr.png",
+      expiresAt: time + (options.validFor ?? 60000) }),
     remove: path => removed.push(path),
   }, {
     Date: { now: () => time },
@@ -52,6 +60,7 @@ function pollFixture(api, options = {}) {
   return {
     p, removed, modal: () => modal, hasInterval: () => Boolean(interval),
     async startBinding() {
+      showBindingCodePage(p);
       await p.createBinding();
       await new Promise(resolve => setImmediate(resolve));
     },
@@ -64,6 +73,190 @@ function pollFixture(api, options = {}) {
 
 const bindingStatus = rokidBound => ({ user: { id: "u1", nickname: "甲", phoneVerified: true }, rokidBound });
 
+test("home shows the comic or bound account card before the official announcements", () => {
+  const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
+  const summary = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
+  const comic = template.match(/<view wx:if="{{([^}]+)}}" class="binding-comic"/);
+  const actions = template.match(/<view wx:if="{{([^}]+)}}" class="home-actions">/);
+  const announcements = template.match(/<official-announcements wx:if="{{([^}]+)}}" id="official-announcements"\s*\/>/);
+  assert.equal(require("../pages/index/index.json").usingComponents["official-announcements"], "/components/official-announcements/index");
+  assert.ok(announcements.index > comic.index && announcements.index > summary.index);
+  assert.match(template, /class="account-history text-button" url="\/pages\/personal\/index\?period={{boardPeriod}}"/);
+  const unlink = template.indexOf('bindtap="confirmUnlink"');
+  assert.ok(unlink > summary.index && unlink < template.indexOf('class="binding-panel"'), "the bound card exposes unlink while the editor is closed");
+  const identityCard = template.slice(summary.index, comic.index);
+  assert.match(identityCard, /src="{{userAvatarSrc}}"/);
+  assert.match(identityCard, /{{user\.nickname \|\| '玩家'}}/);
+  assert.match(identityCard, /class="card-phone">{{user\.phoneMasked}}/);
+
+  const data = { singlePage: false, user: { id: "u1" }, bindingStatusKnown: false,
+    glassesBound: false, bindingComicVisible: false, bindingPanelOpen: false };
+  const visible = expression => Boolean(runInNewContext(expression, data));
+  assert.equal(visible(summary[1]), false);
+  assert.equal(visible(comic[1]), false);
+  assert.equal(visible(actions[1]), true);
+  assert.equal(visible(announcements[1]), true);
+  Object.assign(data, { bindingStatusKnown: true, bindingComicVisible: true });
+  assert.equal(visible(comic[1]), true);
+  assert.equal(visible(summary[1]), false);
+  assert.equal(visible(actions[1]), false);
+
+  data.glassesBound = true;
+  assert.equal(visible(summary[1]), true);
+  assert.equal(visible(comic[1]), false);
+  assert.equal(visible(actions[1]), false);
+  assert.equal(visible(announcements[1]), true);
+  data.singlePage = true;
+  assert.equal(visible(summary[1]), false);
+  assert.equal(visible(announcements[1]), false);
+});
+
+test("unlink confirmation stays closed until the binding is verified", async () => {
+  const { p, modal } = pollFixture({ me: async () => bindingStatus(true) });
+  await p.refreshIdentity();
+  p.setData({ bindingStatusKnown: false });
+  p.confirmUnlink();
+  assert.equal(modal(), undefined);
+});
+
+test("a guest sees the three-page binding comic without generating a code", async () => {
+  const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
+  assert.doesNotMatch(template, /closeBindingComic|稍[后候]绑定/);
+  const p = page({
+    "../../utils/api": {
+      leaderboard: async () => ({ items: [], me: null }),
+      binding() { assert.fail("opening the comic must not generate an eye binding code"); },
+    },
+    "../../utils/session": { load: () => null },
+    "../../utils/binding-image": { remove() {} },
+  });
+  await p.onShow();
+  assert.equal(p.data.bindingComicVisible, true);
+  assert.equal(p.data.bindingComicPage, 0);
+  p.previousBindingComicPage();
+  assert.equal(p.data.bindingComicPage, 0);
+  p.nextBindingComicPage();
+  assert.equal(p.data.bindingComicPage, 1);
+  p.nextBindingComicPage();
+  p.nextBindingComicPage();
+  assert.equal(p.data.bindingComicPage, 2);
+  p.toggleBindingPanel();
+  assert.equal(p.data.bindingComicVisible, true);
+  assert.equal(p.data.bindingComicPage, 2);
+  p.onHide();
+  await p.onShow();
+  assert.equal(p.data.bindingComicVisible, true);
+  assert.equal(p.data.bindingComicPage, 2);
+});
+
+test("an authenticated homepage waits for binding status before offering the comic", async () => {
+  let resolveStatus;
+  const p = pageFixture({
+    me: () => new Promise(resolve => { resolveStatus = resolve; }),
+    invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
+  });
+  const opening = p.onShow();
+  assert.equal(p.data.bindingComicVisible, false);
+  resolveStatus(bindingStatus(false));
+  await opening;
+  assert.equal(p.data.bindingStatusKnown, true);
+  assert.equal(p.data.bindingComicVisible, true);
+});
+
+test("a returning unbound player sees the comic while fresh binding verification gates the QR request", async () => {
+  let refreshStatus;
+  let requested = 0;
+  const { p } = pollFixture({
+    me: async () => refreshStatus || bindingStatus(false),
+    binding: async () => { requested++; return {}; },
+  });
+  await p.refreshIdentity();
+  p.setData({ bindingComicPage: 2 });
+  p.onHide();
+
+  let confirm;
+  refreshStatus = new Promise(resolve => { confirm = resolve; });
+  const resuming = p.onShow();
+  assert.equal(p.data.bindingComicVisible, true);
+  assert.equal(p.data.bindingComicPage, 2);
+  assert.equal(p.data.bindingStatusKnown, false);
+  assert.equal(requested, 0);
+  assert.equal(p.data.qrPath, "");
+  refreshStatus = null;
+  confirm(bindingStatus(false));
+  await resuming;
+  assert.equal(requested, 1);
+  assert.equal(p.data.qrPath, "/qr.png");
+  p.onHide();
+});
+
+test("signing in from the final comic page keeps the user at the QR step once confirmed unbound", async () => {
+  let identity = null;
+  const user = bindingStatus(false).user;
+  const p = page({
+    "../../utils/api": {
+      me: async () => bindingStatus(false),
+      leaderboard: async () => ({ items: [], me: null }),
+      invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
+    },
+    "../../utils/session": {
+      load: () => identity,
+      login: async () => { identity = { user }; },
+      updateUser() {},
+    },
+    "../../utils/binding-image": { remove() {} },
+  });
+  await p.onShow();
+  p.nextBindingComicPage();
+  p.nextBindingComicPage();
+  await p.login();
+  assert.equal(p.data.bindingComicVisible, true);
+  assert.equal(p.data.bindingComicPage, 2);
+  assert.equal(p.data.user.id, "u1");
+  assert.equal(p.data.qrPath, "");
+});
+
+test("entering the last comic page generates a code only after phone verification", async () => {
+  for (const phoneVerified of [false, true]) {
+    let requested = 0;
+    const { p } = pollFixture({
+      me: async () => ({ rokidBound: false, user: { ...bindingStatus(false).user, phoneVerified } }),
+      binding: async () => { requested++; return {}; },
+    });
+    await p.refreshIdentity();
+    assert.equal(p.data.bindingComicVisible, true);
+    p.nextBindingComicPage();
+    assert.equal(requested, 0);
+    await p.nextBindingComicPage();
+    assert.equal(p.data.bindingComicPage, 2);
+    assert.equal(requested, phoneVerified ? 1 : 0);
+    assert.equal(p.data.qrPath, phoneVerified ? "/qr.png" : "");
+    p.onHide();
+  }
+});
+
+test("switching accounts clears the previously verified binding", async () => {
+  let identity = { user: bindingStatus(true).user };
+  const p = page({
+    "../../utils/api": { me: async () => ({ user: identity.user, rokidBound: identity.user.id === "u1" }) },
+    "../../utils/session": { load: () => identity, updateUser() {} },
+    "../../utils/binding-image": { remove() {} },
+  }, { wx: { showShareMenu() {} } });
+  p.syncIdentity();
+  await p.refreshIdentity();
+  assert.equal(p.data.bindingStatusKnown, true);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.bindingComicVisible, false);
+  identity = { user: { id: "new-account" } };
+  p.syncIdentity();
+  assert.equal(p.data.bindingStatusKnown, false);
+  assert.equal(p.data.glassesBound, false);
+  assert.equal(p.data.bindingComicVisible, false);
+  await p.refreshIdentity();
+  assert.equal(p.data.bindingStatusKnown, true);
+  assert.equal(p.data.bindingComicVisible, true);
+});
+
 test("navigator device binding is recognized, unlinked through its own endpoint, and can be scanned again", async () => {
   let bound = false, deviceUnlinks = 0;
   const { p, tick, startBinding, modal } = pollFixture({
@@ -71,18 +264,22 @@ test("navigator device binding is recognized, unlinked through its own endpoint,
     unlinkDevice: async () => { deviceUnlinks++; bound = false; },
     unlinkRokid: async () => assert.fail("a device binding does not need a Rokid account"),
   });
+  await p.refreshIdentity();
   await startBinding();
+  assert.equal(p.data.bindingComicVisible, true);
   bound = true;
   await tick(2000);
   assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.bindingMode, "device");
   assert.equal(p.data.notice, "眼镜绑定成功");
   assert.equal(p.data.qrPath, "");
+  assert.equal(p.data.bindingComicVisible, false);
   p.confirmUnlink();
   await modal().success({ confirm: true });
   assert.equal(deviceUnlinks, 1);
   assert.equal(p.data.glassesBound, false);
   assert.equal(p.data.bindingMode, null);
+  assert.equal(p.data.bindingComicVisible, true);
   await startBinding();
   assert.equal(p.data.qrPath, "/qr.png");
   p.onHide();
@@ -136,17 +333,122 @@ test("binding poll never overlaps and ignores a late confirmation after a page h
 });
 
 test("an already-claimed QR can become bound just after the on-screen code expires", async () => {
-  let bound = false;
-  const { p, tick, startBinding, removed, hasInterval } = pollFixture({ me: async () => bindingStatus(bound) }, { validFor: 900 });
+  let bound = false, issued = 0;
+  const { p, tick, startBinding, removed, hasInterval } = pollFixture({
+    me: async () => bindingStatus(bound),
+    binding: async () => { issued++; return {}; },
+  }, { validFor: 900 });
   await startBinding();
   await tick(1000);
   assert.equal(p.data.qrExpired, true);
   assert.deepEqual(removed, ["/qr.png"]);
   bound = true;
-  await tick(2000);
+  await tick(7000);
   assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.qrExpired, false);
   assert.equal(hasInterval(), false);
+  assert.equal(issued, 1);
+});
+
+test("an expired QR renews once on the final page after a fresh binding-status check", async () => {
+  let issued = 0, checks = 0, finishCheck;
+  const { p, tick, startBinding, removed } = pollFixture({
+    binding: async () => { issued++; return {}; },
+    me: async () => {
+      if (++checks === 3) return new Promise(resolve => { finishCheck = resolve; });
+      return bindingStatus(false);
+    },
+  }, { validFor: 10000, numberedPaths: true });
+  await startBinding();
+  assert.equal(p.data.qrPath, "/qr-1.png");
+  await tick(10000);
+  assert.equal(p.data.qrPath, "");
+  assert.equal(p.data.qrExpired, true);
+  assert.equal(issued, 1);
+
+  const renewal = tick(16000);
+  await tick(18000);
+  assert.equal(checks, 3);
+  assert.equal(issued, 1);
+  finishCheck(bindingStatus(false));
+  await renewal;
+  await tick(18001);
+  assert.equal(issued, 2);
+  assert.equal(p.data.qrPath, "/qr-2.png");
+  assert.equal(p.data.qrExpired, false);
+  assert.deepEqual(removed, ["/qr-1.png"]);
+  p.onHide();
+});
+
+test("QR renewal waits for the final comic page and a foreground app", async () => {
+  let issued = 0;
+  const { p, tick, startBinding, hasInterval } = pollFixture({
+    binding: async () => { issued++; return {}; },
+    me: async () => bindingStatus(false),
+    invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
+  }, { validFor: 10000, numberedPaths: true });
+  await startBinding();
+  p.previousBindingComicPage();
+  await tick(16000);
+  assert.equal(issued, 1);
+  assert.equal(p.data.qrPath, "");
+  assert.equal(hasInterval(), false);
+  await p.nextBindingComicPage();
+  assert.equal(p.data.qrPath, "/qr-2.png");
+  p.onHide();
+  await tick(32000);
+  assert.equal(issued, 2);
+  assert.equal(p.data.qrPath, "");
+  await p.onShow();
+  assert.equal(p.data.qrPath, "/qr-3.png");
+  assert.equal(issued, 3);
+  p.onHide();
+});
+
+test("returning to the final comic page resumes automatic QR generation after an obsolete request", async () => {
+  let issued = 0;
+  let resolveOldBinding;
+  const { p } = pollFixture({
+    binding() {
+      return ++issued === 1 ? new Promise(resolve => { resolveOldBinding = resolve; }) : Promise.resolve({});
+    },
+    me: async () => bindingStatus(false),
+    invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
+  }, { numberedPaths: true });
+  await p.refreshIdentity();
+  p.nextBindingComicPage();
+  const oldBinding = p.nextBindingComicPage();
+  p.onHide();
+  await p.onShow();
+  assert.equal(issued, 1);
+  assert.equal(p.data.qrPath, "");
+  resolveOldBinding({});
+  await oldBinding;
+  assert.equal(issued, 2);
+  assert.equal(p.data.qrPath, "/qr-1.png");
+  p.onHide();
+});
+
+test("a failed QR renewal leaves a manual retry without repeating the request", async () => {
+  let issued = 0;
+  const { p, tick, startBinding, hasInterval } = pollFixture({
+    binding: async () => {
+      if (++issued === 2) throw new Error("暂时无法连接");
+      return {};
+    },
+    me: async () => bindingStatus(false),
+  }, { validFor: 10000, numberedPaths: true });
+  await startBinding();
+  await tick(16000);
+  assert.equal(p.data.qrPath, "");
+  assert.equal(p.data.error, "暂时无法连接");
+  assert.equal(hasInterval(), false);
+  await tick(60000);
+  assert.equal(issued, 2);
+  await p.createBinding();
+  assert.equal(issued, 3);
+  assert.equal(p.data.qrPath, "/qr-2.png");
+  p.onHide();
 });
 
 test("a hidden page does not create a QR file from an in-flight response", async () => {
@@ -155,6 +457,7 @@ test("a hidden page does not create a QR file from an in-flight response", async
     create: async () => { creates++; return { path: "/qr.png", expiresAt: Date.now() + 60000 }; }, remove() {},
   });
   p.syncIdentity();
+  showBindingCodePage(p);
   const pending = p.createBinding();
   p.onHide();
   resolveBinding({ qrPngBase64: ONE_PIXEL_PNG });
@@ -201,14 +504,17 @@ test("unlink awaits an explicit confirmation and keeps the bound state on failur
   let modal;
   let attempts = 0;
   const p = pageFixture({
+    me: async () => bindingStatus(true),
     unlinkRokid: async () => { if (++attempts === 1) throw new Error("暂时无法连接"); },
   }, undefined, { wx: { showShareMenu() {}, showModal(options) { modal = options; } } });
-  p.syncIdentity();
-  p.setData({ glassesBound: true, bindingMode: "rokid" });
+  await p.refreshIdentity();
 
   p.confirmUnlink();
+  assert.equal(modal.confirmText, "解除绑定");
   await modal.success({ confirm: false });
   assert.equal(attempts, 0);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.bindingComicVisible, false);
   p.confirmUnlink();
   await modal.success({ confirm: true });
   assert.equal(p.data.glassesBound, true);
@@ -216,4 +522,36 @@ test("unlink awaits an explicit confirmation and keeps the bound state on failur
   p.confirmUnlink();
   await modal.success({ confirm: true });
   assert.equal(p.data.glassesBound, false);
+  assert.equal(p.data.bindingComicVisible, true);
+});
+
+test("a pending unlink cannot turn a different bound account's home card into a binding comic", async () => {
+  let identity = { accessToken: "first-token", user: bindingStatus(false).user };
+  let modal, finishUnlink;
+  const p = page({
+    "../../utils/api": {
+      me: async () => ({ user: identity.user, deviceBound: true }),
+      unlinkDevice: () => new Promise(resolve => { finishUnlink = resolve; }),
+    },
+    "../../utils/session": { load: () => identity, updateUser() {} },
+    "../../utils/binding-image": { remove() {} },
+  }, { wx: { showShareMenu() {}, showModal(options) { modal = options; } } });
+  p.syncIdentity();
+  await p.refreshIdentity();
+  await p.openProfile();
+  assert.equal(p.data.bindingPanelOpen, true);
+  p.confirmUnlink();
+  const originalUnlink = modal.success({ confirm: true });
+
+  identity = { accessToken: "second-token", user: { id: "u2", nickname: "乙", phoneVerified: true } };
+  p.syncIdentity();
+  await p.refreshIdentity();
+  finishUnlink();
+  await originalUnlink;
+
+  assert.equal(p.data.user.id, "u2");
+  assert.equal(p.data.bindingPanelOpen, false);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.bindingComicVisible, false);
+  assert.notEqual(p.data.notice, "已解除眼镜绑定");
 });

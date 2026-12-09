@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { runInNewContext } = require("node:vm");
 const { load, page } = require("./helpers");
 
 function moduleFixture() {
@@ -14,16 +15,17 @@ function moduleFixture() {
   return load("utils/invites.js", { "./config": { APP_ID: "wxnewappid", SESSION_KEY: "NEW_APP_SESSION" } }, { wx });
 }
 
-test("sharing uses an allowlisted public query and a static image even while a binding QR is visible", () => {
+test("eligible sharing uses an allowlisted public query and a static image", () => {
   const invites = moduleFixture();
+  const user = { id: "u1", phoneMasked: "138****1234", accessToken: "private-token" };
   const p = page({
-    "../../utils/api": {}, "../../utils/session": { load: () => null },
+    "../../utils/api": {}, "../../utils/session": { load: () => ({ user }) },
     "../../utils/binding-image": { remove() {} }, "../../utils/invites": invites,
   });
+  p.syncIdentity();
+  p.setBindingStatus(true, "device");
   p.data.inviteCode = "a".repeat(32);
-  p.data.boardPeriod = "week";
   p.data.qrPath = "/temporary/private-binding.png";
-  p.data.user = { phoneMasked: "138****1234", accessToken: "private-token" };
   const friend = p.onShareAppMessage();
   const timeline = p.onShareTimeline();
   assert.equal(friend.path, "/pages/share/index?ref=" + "a".repeat(32) + "&period=week");
@@ -39,9 +41,9 @@ test("sharing uses an allowlisted public query and a static image even while a b
   assert.doesNotMatch(JSON.stringify({ friend, timeline }), /乐奇|LEQI/);
 });
 
-test("visitors can share safely without an invite and invalid query values are omitted", () => {
+test("fallback share payloads omit invalid query values", () => {
   const invites = moduleFixture();
-  assert.equal(invites.appMessage("", "all").path, "/pages/index/index?period=all");
+  assert.equal(invites.appMessage("", "all").path, "/pages/leaderboard/index?period=all");
   const info = invites.timeline("bad&ticket=private", "week&accessToken=private");
   assert.equal(info.query, "period=all");
 });
@@ -64,8 +66,60 @@ test("sharing entry initializes its period and referral without logging an exist
   }, { wx: { showShareMenu: options => shown.push(options) } });
   p.onLoad({ ref: "a".repeat(32), period: "week" });
   assert.deepEqual(remembered[remembered.length - 1], ["a".repeat(32), true]);
-  assert.equal(p.data.boardPeriod, "week");
-  assert.equal(shown[0].menus.join(","), "shareAppMessage,shareTimeline");
+  assert.equal(shown.length, 0);
+});
+
+test("home only exposes sharing for the current confirmed bound account", () => {
+  const actions = [];
+  const invites = moduleFixture();
+  const user = { id: "u1", phoneVerified: true };
+  let identity = null;
+  const p = page({
+    "../../utils/api": {}, "../../utils/session": { load: () => identity },
+    "../../utils/binding-image": { remove() {} }, "../../utils/invites": invites,
+  }, { wx: {
+    hideShareMenu: options => actions.push(["hide", options.menus.join(",")]),
+    showShareMenu: options => actions.push(["show", options.menus.join(",")]),
+    navigateTo: value => actions.push(["navigate", value.url]),
+    showModal: () => actions.push(["hint"]),
+  } });
+  const template = fs.readFileSync(path.resolve(__dirname, "../pages/index/index.wxml"), "utf8");
+  const card = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
+  const footer = template.indexOf('class="share-footer"');
+  const toolbar = template.match(/<view wx:if="{{([^}]+)}}" class="home-toolbar">([\s\S]*?)<\/view>/);
+  assert.ok(toolbar.index < card.index);
+  assert.ok(footer > card.index && footer < template.indexOf('preview-note'));
+  assert.match(toolbar[2], /class="home-share" open-type="share"/);
+  assert.match(toolbar[2], /src="\/assets\/share-up\.png"/);
+  assert.equal([...template.matchAll(/open-type="share"/g)].length, 1);
+  const footerVisible = () => Boolean(runInNewContext(card[1], p.data));
+  const toolbarVisible = () => Boolean(runInNewContext(toolbar[1], p.data));
+  const assertRestricted = () => {
+    assert.equal(footerVisible(), false);
+    assert.equal(toolbarVisible(), false);
+    assert.equal(p.onShareAppMessage(), undefined);
+    assert.equal(p.onShareTimeline(), undefined);
+    const before = actions.length;
+    p.openMyShareCard();
+    p.showTimelineHint();
+    assert.equal(actions.length, before);
+    assert.deepEqual(actions.at(-1), ["hide", "shareAppMessage,shareTimeline"]);
+  };
+  assertRestricted();
+  identity = { user };
+  p.syncIdentity();
+  assertRestricted();
+  p.setBindingStatus(false, null);
+  assertRestricted();
+  p.setBindingStatus(true, "device");
+  assert.equal(footerVisible(), true);
+  assert.equal(toolbarVisible(), true);
+  assert.deepEqual(actions.at(-1), ["show", "shareAppMessage,shareTimeline"]);
+  assert.ok(p.onShareAppMessage().path);
+  p.openMyShareCard();
+  assert.match(actions.at(-1)[1], /\/pages\/share\/index/);
+  p.setBindingStatus(false, null);
+  assertRestricted();
 });
 
 test("an obsolete invite response after logout cannot restore another session's share code", async () => {
@@ -91,11 +145,14 @@ test("an obsolete invite response after logout cannot restore another session's 
 test("forwarding a received player's card preserves that owner and carries the selected social metric", () => {
   const invites = moduleFixture();
   const p = page({
-    "../../utils/api": {}, "../../utils/session": { load: () => null },
+    "../../utils/api": {}, "../../utils/session": { load: () => ({ user: { id: "u1" } }) },
     "../../utils/binding-image": { remove() {} }, "../../utils/invites": invites,
   });
-  p.data.receivedShareCode = "b".repeat(32); p.data.inviteCode = "a".repeat(32);
-  p.data.boardMetric = "likes"; p.data.boardPeriod = "week";
+  p.onLoad({ ref: "b".repeat(32), metric: "likes", period: "week" });
+  p._active = true;
+  p.syncIdentity();
+  p.setBindingStatus(true, "device");
+  p.data.inviteCode = "a".repeat(32);
   assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "b".repeat(32) + "&metric=likes&period=week");
   assert.equal(p.onShareTimeline().query, "ref=" + "b".repeat(32) + "&metric=likes&period=week");
 });

@@ -2,6 +2,19 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { load } = require("./helpers");
 
+test("official announcements are anonymous GETs with an encoded optional page cursor", async () => {
+  const calls = [];
+  const api = load("utils/api.js", {
+    "./request": { get: async (path, { auth }) => calls.push([path, auth]) },
+    "./config": { GAME_ID: "leqi-manufacturing" },
+  });
+  const endpoint = "/games/leqi-manufacturing/announcements";
+  const cursor = "next+/= &page";
+  await api.announcements();
+  await api.announcements(cursor);
+  assert.deepEqual(calls, [[endpoint, "none"], [endpoint + "?cursor=" + encodeURIComponent(cursor), "none"]]);
+});
+
 test("朋友圈预览的 App 生命周期不读取身份或保存邀请码，进入完整小程序后才保留归因", () => {
   const remembered = [];
   let definition, reads = 0;

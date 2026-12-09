@@ -11,3 +11,11 @@ tools/
 design-qa.md
 scripts/configure.mjs
 *.aix
+
+**/.aix/
+**/.env.*
+!**/.env.example
+private-transfer/
+*私密配置*
+*.pem
+*.key

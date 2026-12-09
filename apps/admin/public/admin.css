@@ -36,3 +36,38 @@
 .legal-content th:nth-child(2) { width: 30%; }
 
 .player-identity{display:inline-flex;align-items:center;gap:8px}.player-avatar{width:32px;height:32px;flex:none;border-radius:50%;object-fit:cover;background:#edf4ee}.player-avatar[hidden]{display:none}
+
+.feedback-content {
+  min-width: 180px;
+  max-width: 520px;
+  width: 100%;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.feedback-actions { display: flex; gap: 8px; }
+.feedback-parent { display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px; }
+.feedback-parent .badge { flex: none; background: #edf1ef; color: #51665a; }
+.badge[data-status="pending"] { background: #edf1ef; color: #51665a; }
+.badge[data-status="review"] { background: #fff5df; color: #75521d; }
+.badge[data-status="error"], .badge[data-status="rejected"] { background: #fff1ef; color: #a22d29; }
+
+.feedback-board, .announcement-list { display: grid; gap: 14px; }
+.feedback-search { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+.feedback-search input { flex: 1; min-width: min(100%, 220px); max-width: 420px; }
+.feedback-title { display: block; margin: 0 0 4px; font-size: 16px; overflow-wrap: anywhere; }
+.feedback-thread { padding: 16px 18px; }
+.feedback-thread summary { cursor: pointer; font-weight: 650; }
+.feedback-thread summary + .feedback-board-entry, .feedback-board-entry + .feedback-board-entry { margin-top: 12px; }
+.feedback-board-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
+.feedback-board-text { margin: 5px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.feedback-thread > button { margin-top: 10px; padding: 5px 12px; font-size: 13px; }
+.feedback-replies { margin-top: 12px; padding-left: 12px; border-left: 2px solid var(--line); }
+.pagination { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.feedback-replies .pagination { margin-top: 10px; }
+.feedback-replies .pagination button { padding: 5px 12px; font-size: 13px; }
+
+.announcement { padding: 16px 18px; }
+.announcement h3 { margin: 0 0 5px; font-size: 16px; overflow-wrap: anywhere; }
+.announcement-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+.announcement-content { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.announcement > button { margin-top: 10px; }

@@ -1,0 +1,16 @@
+Use case: logo-brand.
+Asset type: a square WeChat mini-program avatar for the existing 码鸭制造 product.
+Primary request: create one clean, readable app avatar on a flat warm-white background using the exact same pixel-art duck programmer identity from the attached reference.
+
+Input image: the existing maya-programmer.png is the character identity and pixel-style reference. Preserve the recognizable tilted brimmed hat, very long broad duck bill, sleepy half-lidded eyes and relaxed friendly expression, striped necktie, chunky silhouette, pale mint face and deep forest-green pixel outlines. Do not invent a different duck.
+
+Composition:
+Square 1:1, ideally 1024 x 1024. A single centered duck programmer, shown from hat to upper torso, seated behind a SMALL simplified mechanical keyboard. The head and bill are large and immediately recognizable when reduced to a 64px app icon. Keep the hat, bill, tie, both hands and compact keyboard fully visible. Leave generous warm-white breathing room around all edges so the character is safe inside a circular platform crop. Simplify small key details. Do not include the separate terminal or coffee cup from the reference; this avatar focuses on the duck and small keyboard.
+
+Visual style:
+Faithful crisp indie-game pixel art with confident clean stair-step edges and a restrained mint/deep-forest-green palette, on solid warm-white #F8F5EC. Flat opaque background, no transparency. Minimal and distinctive, charming programmer character rather than a futuristic AI logo.
+No gradient, glow, glass, 3D rendering, texture, drop shadow, circular badge, app UI, border, decorative patterns, additional characters or extra objects.
+
+Text:
+Absolutely no text, numbers, letters, terminal prompt, wordmark, watermark, old logo or brand lettering. Do not write 乐奇, LEQI, 码鸭 or any other text anywhere. The avatar is a character illustration only.
+Output exactly one square avatar image, not a contact sheet or multiple options.

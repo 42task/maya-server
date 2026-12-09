@@ -7,10 +7,12 @@ const identity = userId => ({ accessToken: "private-session-token", user: { id: 
 const deferred = () => { let resolve, reject; const promise = new Promise((ok, no) => { resolve = ok; reject = no; }); return { promise, resolve, reject }; };
 
 function fixture(options) {
-  const opts = options || {}, calls = { cards: [], likes: [], logins: [], remember: [], navigation: [], shareMenu: [], mine: 0 };
+  const opts = options || {}, calls = { cards: [], likes: [], logins: [], remember: [], navigation: [], shareMenu: [], hiddenMenus: [], binding: [], mine: 0 };
+  const homeTab = load("utils/home-tab.js");
   let scene = opts.scene || 1001;
-  let definition, current = opts.identity || null;
+  let definition, current = opts.identity || null, bound = opts.bound === true;
   const api = Object.assign({
+    me: async options => { calls.binding.push(options); return { user: current?.user, deviceBound: bound }; },
     shareCard: async (ref, options) => { calls.cards.push({ ref, options }); return card(); },
     likeShare: async (ref, options) => { calls.likes.push({ ref, options }); return card({ likedByMe: true, likeCount: 4 }); },
     ownShareCard: async () => { calls.mine++; return card({ shareCode: "b".repeat(32), userId: "friend" }); },
@@ -20,43 +22,61 @@ function fixture(options) {
     "../../utils/api": api,
     "../../utils/session": session,
     "../../utils/profile": require("../utils/profile"),
+    "../../utils/home-tab": homeTab,
     "../../utils/invites": { valid: value => typeof value === "string" && /^[a-f0-9]{32}$/i.test(value), remember: (ref, existing) => { calls.remember.push({ ref, existing }); } },
   }, {
     Page(value) { definition = value; },
     wx: {
       getEnterOptionsSync: () => ({ scene }),
-      hideShareMenu: () => calls.shareMenu.push("hide"),
+      hideShareMenu: options => { calls.shareMenu.push("hide"); calls.hiddenMenus.push(Array.from(options.menus)); },
       showShareMenu: value => calls.shareMenu.push(value),
-      navigateTo: value => calls.navigation.push(value),
+      switchTab: value => calls.navigation.push(value),
     },
   });
   const p = Object.assign({}, definition, { data: JSON.parse(JSON.stringify(definition.data)),
     setData(values) { assert.equal(this.closed, undefined, "must not update an unloaded page"); Object.assign(this.data, values); } });
-  return { p, calls, setScene(value) { scene = value; }, close() { p.onUnload(); p.closed = true; } };
+  return { p, calls, homeTab, setScene(value) { scene = value; }, setBound(value) { bound = value; },
+    setIdentity(value) { current = value; }, close() { p.onUnload(); p.closed = true; } };
 }
 
-test("the homepage's no-ref visitor entry creates one's own card only after an explicit login click", async () => {
-  const { p, calls } = fixture();
+test("a guest or an unbound account cannot create a card or initiate sharing", async () => {
+  for (const viewer of [null, identity()]) {
+    const { p, calls } = fixture({ identity: viewer });
+    await p.onLoad({}); await p.onCreateMine();
+    assert.equal(p.data.canCreate, false); assert.equal(p.data.canShare, false);
+    assert.equal(p.onShareAppMessage(), undefined); assert.equal(p.onShareTimeline(), undefined);
+    assert.equal(calls.logins.length, 0); assert.equal(calls.mine, 0);
+    assert.equal(calls.binding.length, viewer ? 1 : 0);
+    assert.deepEqual(calls.shareMenu, ["hide"]);
+    assert.deepEqual(calls.hiddenMenus, [["shareAppMessage", "shareTimeline"]]);
+  }
+});
+
+test("an account confirmed bound can create its own card without another login", async () => {
+  const { p, calls } = fixture({ identity: identity(), bound: true });
   await p.onLoad({ period: "week", metric: "likes" });
   assert.equal(p.data.canCreate, true); assert.equal(p.data.card, null); assert.equal(p.data.error, "");
   assert.equal(calls.logins.length, 0); assert.equal(calls.mine, 0); assert.equal(calls.cards.length, 0);
+  assert.deepEqual(calls.shareMenu, ["hide"]);
   await p.onCreateMine();
-  assert.equal(calls.logins.length, 1); assert.equal(calls.mine, 1);
+  assert.equal(calls.logins.length, 0); assert.equal(calls.mine, 1);
   assert.equal(p.data.owner, true); assert.equal(p.data.canCreate, false);
+  assert.deepEqual(Array.from(calls.shareMenu[1].menus), ["shareAppMessage", "shareTimeline"]);
   assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "b".repeat(32));
   assert.equal(p.onShareTimeline().query, "ref=" + "b".repeat(32));
   await p.onLike(); assert.equal(calls.likes.length, 0);
 });
 
-test("own-card generation rejects a failed login or network request and remains retryable", async () => {
+test("own-card generation remains retryable after a network failure and blocks an expired session", async () => {
   let attempts = 0;
-  const f = fixture({ api: { async ownShareCard() { if (++attempts === 1) throw new Error("网络失败"); return card({ shareCode: "b".repeat(32), userId: "friend" }); } } });
+  const f = fixture({ identity: identity(), bound: true, api: { async ownShareCard() { if (++attempts === 1) throw new Error("网络失败"); return card({ shareCode: "b".repeat(32), userId: "friend" }); } } });
   await f.p.onLoad({}); await f.p.onCreateMine();
   assert.match(f.p.data.error, /网络失败/); assert.equal(f.p.data.busy, false); assert.equal(f.p.data.canCreate, true);
   await f.p.onCreateMine(); assert.equal(f.p.data.card.userId, "friend"); assert.equal(f.p.data.canCreate, false);
-  const login = fixture({ session: { login: async () => { throw new Error("微信登录失败"); } } });
+  const login = fixture({ identity: identity(), api: { async me() { throw Object.assign(new Error("登录已过期"), { status: 401 }); } } });
   await login.p.onLoad({}); await login.p.onCreateMine();
-  assert.equal(login.calls.mine, 0); assert.equal(login.p.data.canCreate, true); assert.match(login.p.data.error, /微信登录失败/);
+  assert.equal(login.calls.mine, 0); assert.equal(login.p.data.canCreate, false); assert.equal(login.calls.logins.length, 0);
+  assert.deepEqual(login.calls.shareMenu, ["hide"]);
 });
 
 test("viewing a received card remembers attribution but never logs in or counts a like", async () => {
@@ -68,6 +88,8 @@ test("viewing a received card remembers attribution but never logs in or counts 
   assert.equal(calls.cards[0].options.recoverSession, false);
   assert.equal(calls.logins.length, 0); assert.equal(calls.likes.length, 0);
   assert.deepEqual(calls.remember, [{ ref: REF, existing: false }]);
+  assert.equal(p.data.canShare, false); assert.equal(p.onShareAppMessage(), undefined);
+  assert.deepEqual(calls.shareMenu, ["hide"]);
 });
 
 test("a share card displays only the public avatar and falls back when an old avatar URL stops loading", async () => {
@@ -85,7 +107,9 @@ test("timeline single-page preview uses no session, storage, login, or navigatio
   } });
   await p.onLoad({ ref: REF });
   assert.equal(p.data.singlePage, true); assert.equal(calls.cards[0].options.auth, "none");
-  assert.equal(calls.remember.length, 0); assert.equal(calls.shareMenu.length, 0);
+  assert.equal(calls.remember.length, 0); assert.equal(calls.binding.length, 0);
+  assert.deepEqual(calls.shareMenu, ["hide"]);
+  assert.equal(p.onShareAppMessage(), undefined); assert.equal(p.onShareTimeline(), undefined);
   await p.onLike(); await p.onJoin(); p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
   assert.equal(calls.likes.length, 0); assert.equal(calls.navigation.length, 0);
   assert.match(p.data.notice, /微信底部“前往小程序”/);
@@ -120,10 +144,11 @@ test("expired optional auth falls back to public preview without starting a logi
   assert.equal(calls.logins.length, 0); assert.equal(p.data.error, "");
 });
 
-test("sharing a friend's card keeps the original ref and uses only static art and public parameters", async () => {
-  const { p } = fixture({ identity: identity("some-other-player") });
+test("a bound user sharing a friend's card keeps the original ref and uses only static art and public parameters", async () => {
+  const { p, calls } = fixture({ identity: identity("some-other-player"), bound: true });
   await p.onLoad({ ref: REF, token: "secret", inviteCode: "b".repeat(32), phone: "13800000000" });
   const friend = p.onShareAppMessage(), timeline = p.onShareTimeline();
+  assert.equal(calls.binding[0].auth, "optional"); assert.equal(calls.binding[0].recoverSession, false);
   assert.equal(friend.path, "/pages/share/index?ref=" + REF);
   assert.equal(timeline.query, "ref=" + REF); assert.equal(timeline.path, undefined);
   assert.equal(friend.imageUrl, "/assets/maya-programmer.png"); assert.equal(timeline.imageUrl, friend.imageUrl);
@@ -203,13 +228,32 @@ test("discovering one's own identity after explicit login prevents a self-like",
   await p.onLike(); assert.equal(p.data.owner, true); assert.equal(calls.likes.length, 0); assert.match(p.data.notice, /不能给自己点赞/);
 });
 
-test("join logs in explicitly and opens binding; board links carry their metric without login", async () => {
-  const { p, calls } = fixture(); await p.onLoad({ ref: REF });
+test("join opens Home after explicit login and social links open the ranking tab without login", async () => {
+  const { p, calls, homeTab } = fixture(); await p.onLoad({ ref: REF });
+  p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
+  assert.equal(homeTab.takeBoard()?.metric, "likes");
+  assert.equal(homeTab.takeBoard(), null);
+  p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
+  assert.equal(homeTab.takeBoard()?.metric, "invites");
+  p.onViewBoard({ currentTarget: { dataset: { metric: "not-a-metric" } } });
+  assert.equal(calls.logins.length, 0);
+  assert.deepEqual(calls.navigation.map(value => value.url), ["/pages/leaderboard/index", "/pages/leaderboard/index"]);
+  await p.onJoin(); assert.equal(calls.logins.length, 1); assert.equal(calls.navigation[2].url, "/pages/index/index");
+  assert.equal(homeTab.takeAction(), "join");
+  assert.deepEqual(calls.remember, [{ ref: REF, existing: false }]);
+});
+
+test("failed native tab navigation clears only its own handoff", async () => {
+  const { p, calls, homeTab } = fixture(); await p.onLoad({ ref: REF });
   p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
   p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
-  assert.equal(calls.logins.length, 0);
-  assert.deepEqual(calls.navigation.map(value => value.url), ["/pages/index/index?metric=likes", "/pages/index/index?metric=invites"]);
-  await p.onJoin(); assert.equal(calls.logins.length, 1); assert.equal(calls.navigation[2].url, "/pages/index/index?join=1");
+  calls.navigation[0].fail();
+  assert.equal(p.data.error, "");
+  assert.equal(homeTab.takeBoard()?.metric, "invites");
+  p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
+  calls.navigation[2].fail();
+  assert.equal(homeTab.takeBoard(), null);
+  assert.match(p.data.error, /暂时无法打开排行榜/);
 });
 
 test("unloading during preview or login suppresses late state updates, posts and navigation", async () => {
@@ -224,14 +268,40 @@ test("unloading during preview or login suppresses late state updates, posts and
 });
 
 test("hiding and resuming cannot let old login callbacks post a like, create a card, or navigate", async () => {
-  for (const action of ["onLike", "onJoin", "onCreateMine"]) {
+  for (const action of ["onLike", "onJoin"]) {
     const loggingIn = deferred(), f = fixture({ session: { login: () => loggingIn.promise } });
-    await f.p.onLoad(action === "onCreateMine" ? {} : { ref: REF });
+    await f.p.onLoad({ ref: REF });
     const old = f.p[action](); f.p.onHide(); await f.p.onShow();
     loggingIn.resolve(identity()); await old;
     assert.equal(f.calls.likes.length, 0); assert.equal(f.calls.mine, 0); assert.equal(f.calls.navigation.length, 0);
     assert.equal(f.p.data.busy, false);
   }
+  const pendingCard = deferred();
+  const f = fixture({ identity: identity(), bound: true, api: { ownShareCard: () => pendingCard.promise } });
+  await f.p.onLoad({}); const old = f.p.onCreateMine(); f.p.onHide(); await f.p.onShow();
+  pendingCard.resolve(card({ userId: "friend" })); await old;
+  assert.equal(f.p.data.card, null); assert.equal(f.p.data.busy, false);
+});
+
+test("returning after unlinking disables both sharing menus without hiding a received card", async () => {
+  const f = fixture({ identity: identity(), bound: true });
+  await f.p.onLoad({ ref: REF });
+  assert.equal(f.p.data.canShare, true);
+  assert.deepEqual(Array.from(f.calls.shareMenu.at(-1).menus), ["shareAppMessage", "shareTimeline"]);
+  f.p.onHide(); f.setBound(false); await f.p.onShow();
+  assert.equal(f.p.data.card.shareCode, REF); assert.equal(f.p.data.canShare, false);
+  assert.equal(f.calls.shareMenu.at(-1), "hide");
+  assert.equal(f.p.onShareAppMessage(), undefined); assert.equal(f.p.onShareTimeline(), undefined);
+});
+
+test("an old binding result cannot enable sharing for a different current account", async () => {
+  const binding = deferred();
+  const f = fixture({ identity: identity(), api: { me: () => binding.promise } });
+  const loading = f.p.onLoad({ ref: REF });
+  f.setIdentity(identity("another-account"));
+  binding.resolve({ user: identity().user, bound: true }); await loading;
+  assert.equal(f.p.data.card.shareCode, REF); assert.equal(f.p.data.canShare, false);
+  assert.deepEqual(f.calls.shareMenu, ["hide"]);
 });
 
 test("a response from before hide cannot overwrite the refreshed card after resume", async () => {

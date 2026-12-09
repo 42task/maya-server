@@ -5,7 +5,7 @@
   <view wx:if="{{canCreate}}" class="create-card">
     <view class="player">我的分享卡片</view>
     <view class="subtitle">生成卡片后，可分享给好友或朋友圈。</view>
-    <button class="action primary" disabled="{{busy}}" loading="{{busy}}" bindtap="onCreateMine">登录并生成我的分享卡片</button>
+    <button class="action primary" disabled="{{busy}}" loading="{{busy}}" bindtap="onCreateMine">生成我的分享卡片</button>
   </view>
   <view wx:if="{{card}}" class="share-card">
     <image class="player-avatar" src="{{card.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-src="{{card.avatarSrc}}" aria-label="玩家头像" />
@@ -17,8 +17,8 @@
     </view>
     <button class="action primary" disabled="{{busy || loading || owner || card.likedByMe || singlePage}}" loading="{{busy}}" bindtap="onLike">{{owner ? '这是我的卡片' : card.likedByMe ? '已点赞' : '为朋友点赞'}}</button>
     <button class="action secondary" disabled="{{busy || singlePage}}" bindtap="onJoin">加入并绑定眼镜</button>
-    <button wx:if="{{!singlePage}}" class="action secondary" open-type="share" disabled="{{busy}}">分享给微信好友</button>
-    <view wx:if="{{!singlePage}}" class="hint">分享到朋友圈：点击右上角“···”，选择“分享到朋友圈”。</view>
+    <button wx:if="{{canShare}}" class="action secondary" open-type="share" disabled="{{busy}}">分享给微信好友</button>
+    <view wx:if="{{canShare}}" class="hint">分享到朋友圈：点击右上角“···”，选择“分享到朋友圈”。</view>
   </view>
   <view wx:if="{{error}}" class="alert" role="alert">{{error}}</view>
   <button wx:if="{{canRetry}}" class="action secondary" disabled="{{loading}}" bindtap="loadCard">重新加载卡片</button>

@@ -2,6 +2,7 @@ const api = require("../../utils/api");
 const session = require("../../utils/session");
 const invites = require("../../utils/invites");
 const profile = require("../../utils/profile");
+const homeTab = require("../../utils/home-tab");
 const IMAGE = "/assets/maya-programmer.png";
 
 function timelinePreview(options) {
@@ -16,7 +17,7 @@ const errorMessage = error => error && error.message || "操作未完成，请�
 
 Page({
   data: { card: null, owner: false, singlePage: false, loading: false, busy: false,
-    error: "", notice: "", canRetry: false, canCreate: false },
+    error: "", notice: "", canRetry: false, canCreate: false, canShare: false },
   onLoad(options) {
     this._active = true;
     this._revision = 0;
@@ -24,34 +25,64 @@ Page({
     this._invalidRef = !!(options && options.ref !== undefined && !this._ref);
     const singlePage = timelinePreview(options);
     this.setData({ singlePage });
-    if (!singlePage) {
-      invites.remember(this._ref, !!session.load());
-      if (typeof wx.hideShareMenu === "function") wx.hideShareMenu();
-    }
-    if (!this._ref) {
-      if (this._invalidRef) this.setData({ error: "分享链接无效，请朋友重新分享" });
-      else this.setData({ canCreate: !singlePage });
-      return Promise.resolve();
-    }
-    return this.loadCard();
+    if (this._invalidRef) this.setData({ error: "分享链接无效，请朋友重新分享" });
+    return this.loadView();
   },
   onShow() {
     const singlePage = timelinePreview();
     if (this._active && this.data.singlePage === singlePage) return Promise.resolve();
     this._active = true;
     this._revision++;
-    this.setData({ singlePage, busy: false, loading: false, canRetry: false,
-      canCreate: !singlePage && !this._ref && !this._invalidRef });
-    if (!singlePage) {
-      invites.remember(this._ref, !!session.load());
-      if (typeof wx.hideShareMenu === "function") wx.hideShareMenu();
-    }
-    return this._ref ? this.loadCard() : Promise.resolve();
+    this._shareMenuVisible = undefined;
+    this.setData({ singlePage, busy: false, loading: false, canRetry: false });
+    return this.loadView();
+  },
+  loadView() {
+    if (!this.data.singlePage) invites.remember(this._ref, !!session.load());
+    return Promise.all([this.refreshShareEligibility(), this._ref ? this.loadCard() : null]);
   },
   onHide() { this._active = false; this._revision++; },
   onUnload() { this._active = false; this._revision++; },
   isCurrent(revision) { return this._active && revision === this._revision; },
   update(values) { if (this._active) this.setData(values); },
+  matchesShareIdentity(identity) {
+    const current = identity && session.load();
+    return !!current && current.user.id === identity.user.id && current.accessToken === identity.accessToken;
+  },
+  setShareIdentity(identity) {
+    this._shareIdentity = identity;
+    this.setData({ canShare: !!identity, canCreate: !!identity && !this._ref && !this._invalidRef });
+    this.syncShareMenu();
+  },
+  syncShareMenu() {
+    const visible = this.data.canShare && this.data.card?.shareCode === this._ref;
+    if (visible === this._shareMenuVisible) return;
+    this._shareMenuVisible = visible;
+    const options = { menus: ["shareAppMessage", "shareTimeline"], fail() {} };
+    if (visible && typeof wx.showShareMenu === "function") wx.showShareMenu(options);
+    if (!visible && typeof wx.hideShareMenu === "function") wx.hideShareMenu(options);
+  },
+  async refreshShareEligibility() {
+    const revision = this._revision;
+    const check = this._shareCheck = {};
+    this.setShareIdentity(null);
+    if (this.data.singlePage || this._invalidRef) return;
+    const identity = session.load();
+    if (!identity) return;
+    try {
+      const result = await api.me({ auth: "optional", recoverSession: false });
+      if (this.isCurrent(revision) && this._shareCheck === check && this.matchesShareIdentity(identity) &&
+          result?.user?.id === identity.user.id && (result.bound === true || result.deviceBound === true || result.rokidBound === true)) {
+        this.setShareIdentity(identity);
+      }
+    } catch (_) { /* Keep sharing unavailable until binding can be verified. */ }
+  },
+  canShareNow() {
+    if (!this._active || this.data.singlePage || !this.data.canShare) return false;
+    if (this.matchesShareIdentity(this._shareIdentity)) return true;
+    this.setShareIdentity(null);
+    return false;
+  },
   applyCard(card) {
     if (!card || card.shareCode !== this._ref || typeof card.userId !== "string" ||
       !Number.isSafeInteger(card.likeCount) || card.likeCount < 0 || !Number.isSafeInteger(card.invitedCount) || card.invitedCount < 0 || typeof card.likedByMe !== "boolean")
@@ -59,8 +90,8 @@ Page({
     if (!this._active) return;
     const identity = this.data.singlePage ? null : session.load();
     this.setData({ card: Object.assign({}, card, { avatarSrc: profile.avatarSrc(card.avatarUrl) }), owner: !!identity && identity.user.id === card.userId, error: "", canRetry: false });
-    if (!this.data.singlePage && typeof wx.showShareMenu === "function")
-      wx.showShareMenu({ menus: ["shareAppMessage", "shareTimeline"] });
+    if (this.data.canShare) this.canShareNow();
+    this.syncShareMenu();
   },
   async loadCard() {
     if (!this._active || this.data.loading || !this._ref) return;
@@ -72,6 +103,8 @@ Page({
       catch (error) {
         if (error.status !== 401 || this.data.singlePage || !this.isCurrent(revision)) throw error;
         // An expired session must not turn a passive card view into a login.
+        this._shareCheck = null;
+        this.setShareIdentity(null);
         card = await api.shareCard(this._ref, { auth: "none", recoverSession: false });
       }
       if (this.isCurrent(revision)) this.applyCard(card);
@@ -86,19 +119,22 @@ Page({
     return true;
   },
   async onCreateMine() {
-    if (!this.allowAction() || !this.data.canCreate) return;
+    if (!this.allowAction() || !this.data.canCreate || !this.canShareNow()) return;
     const revision = this._revision;
+    const userId = this._shareIdentity.user.id;
     this.update({ busy: true, error: "", notice: "" });
     try {
-      await session.login(false);
-      if (!this.isCurrent(revision)) return;
-      const card = await api.ownShareCard();
-      if (!this.isCurrent(revision)) return;
-      if (!card || !invites.valid(card.shareCode)) throw new Error("分享卡片响应无效，请重试");
+      const card = await api.ownShareCard({ auth: "optional", recoverSession: false });
+      if (!this.isCurrent(revision) || !this.canShareNow()) return;
+      if (!card || !invites.valid(card.shareCode) || card.userId !== userId) throw new Error("分享卡片响应无效，请重试");
       this._ref = card.shareCode.toLowerCase();
       this.applyCard(card);
       this.update({ owner: true, canCreate: false });
-    } catch (error) { if (this.isCurrent(revision)) this.update({ error: errorMessage(error) }); }
+    } catch (error) {
+      if (!this.isCurrent(revision)) return;
+      if (error.status === 401 || error.status === 403) this.setShareIdentity(null);
+      this.update({ error: errorMessage(error) });
+    }
     finally { if (this.isCurrent(revision)) this.update({ busy: false }); }
   },
   async onLike() {
@@ -108,6 +144,7 @@ Page({
     try {
       const identity = await session.login(false);
       if (!this.isCurrent(revision)) return;
+      if (this.data.canShare) this.canShareNow();
       if (identity.user.id === this.data.card.userId) { this.update({ owner: true, notice: "这是你的分享卡片，不能给自己点赞。" }); return; }
       const card = await api.likeShare(this._ref);
       if (!this.isCurrent(revision)) return;
@@ -121,7 +158,12 @@ Page({
       }
       if (error.code === "SELF_LIKE") this.update({ owner: true });
       this.update({ error: errorMessage(error) });
-    } finally { if (this.isCurrent(revision)) this.update({ busy: false }); }
+    } finally {
+      if (this.isCurrent(revision)) {
+        this.update({ busy: false });
+        if (!this.canShareNow()) await this.refreshShareEligibility();
+      }
+    }
   },
   async onJoin() {
     if (!this.allowAction()) return;
@@ -130,21 +172,30 @@ Page({
     try {
       await session.login(false);
       if (!this.isCurrent(revision)) return;
-      wx.navigateTo({ url: "/pages/index/index?join=1", fail: () => { if (this.isCurrent(revision)) this.update({ error: "暂时无法进入小程序，请重试" }); } });
+      this.switchTab(homeTab.HOME_PATH, homeTab.stageAction("join"), "暂时无法进入小程序，请重试");
     } catch (error) { if (this.isCurrent(revision)) this.update({ error: errorMessage(error) }); }
     finally { if (this.isCurrent(revision)) this.update({ busy: false }); }
   },
   onViewBoard(event) {
     if (!this.allowAction()) return;
-    const revision = this._revision;
     const metric = event.currentTarget.dataset.metric;
     if (!["likes", "invites"].includes(metric)) return;
-    wx.navigateTo({ url: "/pages/index/index?metric=" + metric, fail: () => { if (this.isCurrent(revision)) this.update({ error: "暂时无法打开排行榜，请重试" }); } });
+    this.switchTab(homeTab.BOARD_PATH, homeTab.stageBoard(metric), "暂时无法打开排行榜，请重试");
+  },
+  switchTab(url, cancelHandoff, message) {
+    const revision = this._revision;
+    const fail = () => {
+      if (cancelHandoff() && this.isCurrent(revision)) this.update({ error: message });
+    };
+    try { wx.switchTab({ url, fail }); }
+    catch (_) { fail(); }
   },
   onShareAppMessage() {
+    if (!this.canShareNow() || !this.data.card) return;
     return { title: "码鸭制造｜来为朋友点赞，一起闯关", path: "/pages/share/index" + (this._ref ? "?ref=" + this._ref : ""), imageUrl: IMAGE };
   },
   onShareTimeline() {
+    if (!this.canShareNow() || !this.data.card) return;
     return { title: "码鸭制造｜来为朋友点赞，一起闯关", query: this._ref ? "ref=" + this._ref : "", imageUrl: IMAGE };
   },
   avatarLoadError(event) {

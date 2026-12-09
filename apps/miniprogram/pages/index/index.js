@@ -3,8 +3,11 @@ const session = require("../../utils/session");
 const bindingImage = require("../../utils/binding-image");
 const invites = require("../../utils/invites");
 const profile = require("../../utils/profile");
+const homeTab = require("../../utils/home-tab");
 const bindingPollIntervalMs = 2000;
 const bindingPollGraceMs = 6000;
+const lastBindingComicPage = 2;
+const defaultHomeTitle = "码鸭制造";
 
 Page({
   data: {
@@ -24,42 +27,41 @@ Page({
     qrPath: "",
     qrSeconds: 0,
     qrExpired: false,
-    items: [],
-    me: null,
     personalBest: null,
     personalStatus: "idle",
     personalError: "",
-    boardPeriod: "all",
+    boardPeriod: "week",
     boardMetric: "score",
     singlePage: false,
+    rankPreview: null,
     receivedShareCode: "",
     receivedCard: null,
     receivedCardLoading: false,
     receivedCardError: "",
-    boardLoading: false,
-    boardError: "",
     inviteCode: "",
     invitedCount: 0,
     inviteLoading: false,
     inviteError: "",
     bindingPanelOpen: false,
+    bindingComicVisible: false,
+    bindingComicPage: 0,
+    bindingStatusKnown: false,
     glassesBound: false,
     bindingMode: null,
-    boardExpanded: false,
-    rankItems: [],
   },
 
   onLoad(options) {
     this._revision = 0;
-    this._boardRevision = 0;
     this._personalRevision = 0;
     this._identityRevision = 0;
     this._active = false;
     this._destroyed = false;
+    this._lastUnboundUserId = null;
     this._image = null;
     this._bindingWatch = null;
     this._inviteRevision = 0;
     this._receivedRevision = 0;
+    this._rankPreviewRequest = null;
     this._profileRevision = 0;
     this._profileWrite = null;
     this._profileNeedsSave = false;
@@ -80,70 +82,108 @@ Page({
     const singlePage = typeof invites.isPreview === "function" && invites.isPreview();
     const ref = options && options.ref;
     const receivedShareCode = typeof ref === "string" && /^[a-f0-9]{32}$/i.test(ref) ? ref.toLowerCase() : "";
-    this.setData({ singlePage, receivedShareCode });
+    const metric = ["score", "likes", "invites"].includes(options?.metric) ? options.metric : null;
+    const period = options?.period === "week" || options?.period === "all" ? options.period : null;
+    const boardMetric = metric || "score";
+    const boardPeriod = period || "week";
+    this._linkedBoard = !receivedShareCode && options?.join !== "1" && (metric || period)
+      ? { metric: boardMetric, period: boardPeriod } : null;
+    this.setData({ singlePage, receivedShareCode, boardMetric, boardPeriod });
     if (!singlePage) invites.remember(ref, !!session.load());
-    if (options && ["score", "likes", "invites"].includes(options.metric))
-      this.setData({ boardMetric: options.metric });
-    if (!singlePage && options && options.join === "1") this.setData({ bindingPanelOpen: true });
-    if (options && (options.period === "week" || options.period === "all"))
-      this.setData({ boardPeriod: options.period });
-    if (!singlePage) wx.showShareMenu({ withShareTicket: false, menus: ["shareAppMessage", "shareTimeline"], fail() {} });
+    this.updateShareMenu();
   },
   onShow() {
     this._active = true;
     // WeChat can reuse this page when leaving the Moments single-page preview.
     const singlePage = typeof invites.isPreview === "function" && invites.isPreview();
     if (singlePage !== this.data.singlePage) {
-      this._boardRevision++;
       this._identityRevision++;
       this._inviteRevision++;
       this._receivedRevision++;
       this.clearPersonalBest();
-      this.setData({ singlePage, items: [], rankItems: [], me: null });
+      this._rankPreviewRequest = null;
+      this.setData({ singlePage, rankPreview: null });
       if (singlePage) {
         this._revision++;
         this.clearBinding(false);
         this.clearProfile();
         this.setData({ user: null, nickname: "", nicknameDirty: false, glassesBound: false, bindingMode: null,
-          inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "", bindingPanelOpen: false });
+          inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "", bindingPanelOpen: false,
+          bindingComicVisible: false, bindingComicPage: 0, bindingStatusKnown: false });
       } else {
         invites.remember(this.data.receivedShareCode, !!session.load());
-        wx.showShareMenu({ withShareTicket: false, menus: ["shareAppMessage", "shareTimeline"], fail() {} });
       }
     }
+    if (!singlePage) {
+      const action = homeTab.takeAction();
+      const linked = this._linkedBoard;
+      this._linkedBoard = null;
+      if (action === "join") {
+        this.setData({ bindingComicPage: 0, error: "", notice: "" });
+      } else if (linked && typeof wx.switchTab === "function") {
+        const cancelHandoff = homeTab.stageBoard(linked.metric, linked.period);
+        const fail = () => {
+          if (cancelHandoff() && this._active) return this.showHome();
+        };
+        try { return wx.switchTab({ url: homeTab.BOARD_PATH, fail }); }
+        catch (_) { return fail(); }
+      }
+    }
+    return this.showHome();
+  },
+  showHome() {
     this.syncIdentity();
-    return this.refresh();
+    this.updateShareMenu();
+    return this.refresh().then(() => {
+      if (!this._bindingWatch && !this.data.error) return this.createBinding();
+    });
   },
   onHide() { this.stop(); },
   onUnload() { this._destroyed = true; this.stop(); },
   stop() {
     this._active = false;
     this._revision++;
-    this._boardRevision++;
     this._identityRevision++;
     this._inviteRevision++;
     this._receivedRevision++;
+    this._rankPreviewRequest = null;
     this.clearPersonalBest();
     this.clearBinding(false);
     this.clearProfile();
+    if (!this._destroyed) this.setData({ bindingComicVisible: false, bindingStatusKnown: false });
   },
   syncIdentity() {
+    const user = this.data.singlePage ? null : session.load()?.user || null;
+    this.updateHomeTitle(user);
     if (this.data.singlePage) return;
-    const identity = session.load();
-    const user = identity ? identity.user : null;
     if (user?.id !== this.data.user?.id) {
+      const continueComic = !this.data.user && this.data.bindingComicVisible;
+      this._lastUnboundUserId = null;
       this._revision++;
       this.clearPersonalBest();
       this.clearBinding(false);
       this.clearProfile();
-      this.setData({ me: null, glassesBound: false, bindingMode: null, nicknameDirty: false, nickname: user ? user.nickname || "" : "" });
+      this.setData({ glassesBound: false, bindingMode: null, bindingStatusKnown: false, bindingPanelOpen: false,
+        bindingComicVisible: false, bindingComicPage: continueComic ? this.data.bindingComicPage : 0,
+        nicknameDirty: false, nickname: user ? user.nickname || "" : "",
+        inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
+      this.updateShareMenu();
     }
     this.setData({ user, userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
     if (!this.data.nicknameDirty) this.setData({ nickname: user ? user.nickname || "" : "" });
+    this.offerBindingComic();
+  },
+  updateHomeTitle(user) {
+    if (!this._active || typeof wx.setNavigationBarTitle !== "function") return;
+    const nickname = typeof user?.nickname === "string" ? user.nickname.trim() : "";
+    const title = nickname || defaultHomeTitle;
+    if (title === this._homeTitle) return;
+    this._homeTitle = title;
+    wx.setNavigationBarTitle({ title });
   },
   async refresh() {
-    if (this.data.singlePage) return Promise.all([this.loadLeaderboard(), this.loadReceivedShare()]);
+    if (this.data.singlePage) return this._linkedBoard ? this.loadRankPreview() : this.loadReceivedShare();
     try {
       await this.refreshIdentity();
       if (this._active) this.syncIdentity();
@@ -153,7 +193,7 @@ Page({
         this.setData({ error: error.message || "账号信息暂时不可用" });
       }
     }
-    await Promise.all([this.loadLeaderboard(), this.loadInvites(), this.loadReceivedShare()]);
+    await Promise.all([this.loadPersonalBest(), this.loadInvites(), this.loadReceivedShare()]);
   },
   async refreshIdentity(bindingWatch = null) {
     if (this.data.singlePage) return;
@@ -165,21 +205,23 @@ Page({
         (bindingWatch && this._bindingWatch !== bindingWatch)) return;
     const glassesBound = result.bound === true || result.deviceBound === true || result.rokidBound === true;
     const bindingMode = result.deviceBound === true ? "device" : result.rokidBound === true ? "rokid" : null;
-    if (bindingWatch && !glassesBound) return;
+    if (bindingWatch && !glassesBound) return false;
     if (!bindingWatch) session.updateUser(result.user);
     if (this._active) {
       if (!bindingWatch) this.syncIdentity();
       if (glassesBound && this._bindingWatch) {
         this._identityRevision++;
         this.clearBinding(false);
-        this.setData({ glassesBound: true, bindingMode, notice: "眼镜绑定成功" });
-      } else {
-        this.setData({ glassesBound, bindingMode });
+        this.setData({ notice: "眼镜绑定成功" });
       }
+      this.setBindingStatus(glassesBound, bindingMode);
     }
   },
   async onPullDownRefresh() {
-    try { await this.refresh(); } finally { wx.stopPullDownRefresh(); }
+    try {
+      const announcements = this.data.singlePage ? null : this.selectComponent?.("#official-announcements");
+      await Promise.all([this.refresh(), announcements?.refresh()]);
+    } finally { wx.stopPullDownRefresh(); }
   },
   async action(work) {
     if (this.data.singlePage || this.data.busy || !this._active) return;
@@ -200,12 +242,14 @@ Page({
       await session.login(false);
       if (this._active) {
         this.syncIdentity();
-        await Promise.all([this.refreshIdentity(), this.loadLeaderboard(), this.loadInvites()]);
+        await Promise.all([this.refreshIdentity(), this.loadPersonalBest(), this.loadInvites()]);
       }
     });
   },
   authorizePhone(event) {
     if (!this.data.user || this.data.user.phoneVerified) return;
+    const userId = this.data.user.id;
+    if (session.load()?.user.id !== userId) return;
     const code = event.detail && event.detail.code;
     if (typeof code !== "string" || !code) {
       this.setData({ error: "请通过微信授权手机号后继续绑定" });
@@ -213,16 +257,55 @@ Page({
     }
     return this.action(async () => {
       const result = await api.phone(code);
+      if (result.user?.id !== userId || session.load()?.user.id !== userId) return;
       session.updateUser(result.user);
-      if (this._active) this.setData({ notice: "手机号已验证，可以绑定眼镜" });
+      if (this._active && this.data.user?.id === userId) this.setData({ notice: "手机号已验证，可以绑定眼镜" });
     });
   },
   toggleBindingPanel() {
-    if (this.data.singlePage || this.data.busy) return;
-    const bindingPanelOpen = !this.data.bindingPanelOpen;
-    if (!bindingPanelOpen) { this._revision++; this.clearBinding(false); }
-    this.setData({ bindingPanelOpen, error: "", notice: "" });
-    if (bindingPanelOpen && this.data.user) return this.action(() => this.refreshIdentity());
+    if (!this._active || this.data.singlePage || this.data.busy) return;
+    if (this.data.bindingStatusKnown && this.data.glassesBound) {
+      if (this.data.bindingPanelOpen) this.setData({ bindingPanelOpen: false, error: "", notice: "" });
+      else return this.openProfile();
+      return;
+    }
+    if (this.data.bindingComicVisible) return;
+    this.setData({ bindingComicPage: 0, error: "", notice: "" });
+    if (this.data.user && !this.data.bindingStatusKnown)
+      return this.checkBindingStatus();
+    this.offerBindingComic();
+  },
+  async checkBindingStatus() {
+    if (!this._active || this.data.singlePage || this.data.busy) return;
+    await this.action(() => this.refreshIdentity());
+    if (!this._bindingWatch && !this.data.error) return this.createBinding();
+  },
+  setBindingStatus(glassesBound, bindingMode) {
+    const update = { glassesBound, bindingMode, bindingStatusKnown: true };
+    this._lastUnboundUserId = glassesBound ? null : this.data.user?.id;
+    if (glassesBound) {
+      update.bindingComicVisible = false;
+      update.bindingComicPage = 0;
+    } else if (this.data.glassesBound) update.bindingPanelOpen = false;
+    this.setData(update);
+    this.updateShareMenu();
+    this.offerBindingComic();
+  },
+  offerBindingComic() {
+    if (!this._active || this.data.singlePage || this.data.bindingComicVisible || this.data.glassesBound ||
+        (this.data.user && !this.data.bindingStatusKnown && this._lastUnboundUserId !== this.data.user.id)) return;
+    this.setData({ bindingComicVisible: true });
+  },
+  previousBindingComicPage() {
+    if (this.data.bindingComicVisible && this.data.bindingComicPage > 0)
+      this.setData({ bindingComicPage: this.data.bindingComicPage - 1 });
+  },
+  nextBindingComicPage() {
+    if (!this.data.bindingComicVisible || this.data.bindingComicPage >= lastBindingComicPage) return;
+    const bindingComicPage = this.data.bindingComicPage + 1;
+    this.setData({ bindingComicPage });
+    if (bindingComicPage === lastBindingComicPage && this.data.bindingStatusKnown && !this._bindingWatch)
+      return this.createBinding();
   },
   nicknameInput(event) {
     if (!this._active || this.data.singlePage || !this.data.user) return;
@@ -361,8 +444,17 @@ Page({
     this.setData({ nickname: this.data.user ? this.data.user.nickname || "" : "", nicknameDirty: false });
   },
   openProfile() {
-    if (this.data.singlePage) return;
-    if (!this.data.bindingPanelOpen) return this.toggleBindingPanel();
+    if (!this._active || this.data.singlePage || this.data.busy) return;
+    if (!this.data.user) {
+      this.setData({ bindingComicPage: lastBindingComicPage, error: "", notice: "" });
+      this.offerBindingComic();
+    } else if (!this.data.bindingPanelOpen) {
+      this.setData({ bindingPanelOpen: true, error: "", notice: "" });
+      return this.action(() => this.refreshIdentity());
+    }
+  },
+  closeProfile() {
+    this.setData({ bindingPanelOpen: false });
   },
   retryProfileSave() {
     if (this.data.profileBusy || !this.data.profileCanRetry) return;
@@ -378,12 +470,11 @@ Page({
       if (this._profileNeedsSave) return this.saveProfile();
     });
     const revision = this._profileRevision;
-    const writing = Promise.resolve().then(() => this.flushProfileChanges(revision, userId)).then(changed => {
+    const writing = Promise.resolve().then(() => this.flushProfileChanges(revision, userId)).then(() => {
       if (this._profileWrite !== writing) return;
       this._profileWrite = null;
       if (this.profileCurrent(revision, userId)) {
         this.setData({ profileBusy: !!this._avatarInspection });
-        if (changed) this.loadLeaderboard().catch(() => {});
         if (this._profileNeedsSave) return this.saveProfile();
       } else if (this._active && !this._destroyed && revision === this._profileRevision) this.syncIdentity();
     });
@@ -391,7 +482,6 @@ Page({
     return writing;
   },
   async flushProfileChanges(revision, userId) {
-    let changed = false;
     while (this._profileNeedsSave && this.profileCurrent(revision, userId)) {
       this._profileNeedsSave = false;
       const avatar = this.data.avatarPreview;
@@ -405,7 +495,7 @@ Page({
       try {
         const result = avatar ? await profile.uploadAvatar(avatar, nicknameChanged ? nickname : undefined,
           { userId, isCurrent: () => this.profileCurrent(revision, userId) }) : await api.nickname(nickname);
-        if (!this.profileCurrent(revision, userId)) return changed;
+        if (!this.profileCurrent(revision, userId)) return;
         const user = profile.readUser(result, userId);
         this._identityRevision++;
         session.updateUser(user);
@@ -420,9 +510,9 @@ Page({
           update.nickname = user.nickname; update.nicknameDirty = false;
         } else if (!this.data.nicknameDirty) update.nickname = user.nickname;
         this.setData(update);
-        changed = true;
+        this.updateHomeTitle(user);
       } catch (error) {
-        if (!this.profileCurrent(revision, userId)) return changed;
+        if (!this.profileCurrent(revision, userId)) return;
         const newer = this.data.avatarPreview !== avatar || this._readyNickname !== nickname;
         if (error.code !== "SESSION_RECOVERED" && newer && this._profileNeedsSave) continue;
         this._profileNeedsSave = false;
@@ -435,7 +525,6 @@ Page({
         if (avatar && this.data.avatarPreview !== avatar) this.removeProfileAvatar(avatar);
       }
     }
-    return changed;
   },
   avatarLoadError(event) {
     if (!this._active || this._destroyed) return;
@@ -447,10 +536,6 @@ Page({
     if (data.kind === "user" && this.data.userAvatarSrc === data.src) this.setData({ userAvatarSrc: profile.FALLBACK_AVATAR });
     if (data.kind === "received" && this.data.receivedCard?.avatarSrc === data.src)
       this.setData({ receivedCard: Object.assign({}, this.data.receivedCard, { avatarSrc: profile.FALLBACK_AVATAR }) });
-    if (data.kind === "rank") {
-      const fallback = item => item.userId === data.user && item.avatarSrc === data.src ? Object.assign({}, item, { avatarSrc: profile.FALLBACK_AVATAR }) : item;
-      this.setData({ items: this.data.items.map(fallback), rankItems: this.data.rankItems.map(fallback) });
-    }
   },
   clearBinding(expired) {
     clearInterval(this._timer);
@@ -476,25 +561,41 @@ Page({
     if (session.load()?.user.id !== watch.userId) { this.syncIdentity(); return; }
     this.updateCountdown();
     const time = Date.now();
-    if (time >= watch.expiresAt + bindingPollGraceMs) { this.clearBinding(true); return; }
-    if (watch.inFlight || time < watch.nextCheckAt) return;
+    const readyToRenew = time >= watch.expiresAt + bindingPollGraceMs;
+    if (watch.inFlight || time < watch.nextCheckAt || (readyToRenew && this.data.busy)) return;
     watch.inFlight = true;
     watch.nextCheckAt = time + bindingPollIntervalMs;
-    try { await this.refreshIdentity(watch); }
-    catch { /* Retry while this binding attempt is still current. */ }
-    finally { watch.inFlight = false; }
+    try {
+      // Give a scan that started just before expiry time to finish before issuing another code.
+      const stillUnbound = (await this.refreshIdentity(watch)) === false;
+      if (readyToRenew && stillUnbound && this._bindingWatch === watch && !this.data.busy) {
+        this.clearBinding(true);
+        return this.createBinding();
+      }
+    } catch {
+      if (readyToRenew && this._bindingWatch === watch) {
+        this.clearBinding(true);
+        if (this.canCreateBinding()) this.setData({ error: "暂时无法刷新绑定码，请重试" });
+      }
+    } finally { watch.inFlight = false; }
   },
-  createBinding() {
-    if (!this.data.user?.phoneVerified || this.data.glassesBound) return;
-    return this.action(async () => {
-      const userId = this.data.user.id;
-      const revision = ++this._revision;
-      this.clearBinding(false);
+  canCreateBinding() {
+    return this._active && !this.data.singlePage && this.data.bindingComicVisible &&
+      this.data.bindingComicPage === lastBindingComicPage && this.data.bindingStatusKnown &&
+      !this.data.glassesBound && this.data.user?.phoneVerified;
+  },
+  async createBinding() {
+    if (this.data.busy || !this.canCreateBinding() || session.load()?.user.id !== this.data.user.id) return;
+    const userId = this.data.user.id;
+    const revision = ++this._revision;
+    await this.action(async () => {
+      const current = () => this.canCreateBinding() && revision === this._revision && session.load()?.user.id === userId;
+      this.clearBinding(this.data.qrExpired);
       const binding = await api.binding();
-      if (!this._active || revision !== this._revision || session.load()?.user.id !== userId) return;
+      if (!current()) return;
       // Only the image path enters page data; never expose or persist pairing tickets.
       const image = await bindingImage.create(binding);
-      if (!this._active || revision !== this._revision || session.load()?.user.id !== userId) {
+      if (!current()) {
         bindingImage.remove(image.path);
         return;
       }
@@ -504,29 +605,34 @@ Page({
       this._timer = setInterval(() => this.pollBindingStatus(), 1000);
       this.pollBindingStatus();
     });
+    if (revision !== this._revision && this.data.user?.id === userId && !this._bindingWatch && !this.data.error) {
+      return this.createBinding();
+    }
   },
   confirmUnlink() {
-    if (this.data.busy || !this.data.glassesBound) return;
+    if (!this._active || this.data.busy || !this.data.bindingStatusKnown || !this.data.glassesBound) return;
     const userId = this.data.user?.id;
     wx.showModal({
       title: "解除眼镜绑定",
       content: "解除后，已绑定的眼镜需要重新扫码才能上传成绩。",
       confirmText: "解除绑定",
       success: (result) => {
-        if (result.confirm && this.data.user?.id === userId && this.data.glassesBound) return this.action(async () => {
+        if (result.confirm && this._active && this.data.bindingStatusKnown && this.data.glassesBound &&
+            userId && this.data.user?.id === userId && session.load()?.user.id === userId) return this.action(async () => {
           this._identityRevision++;
           if (this.data.bindingMode === "device") await api.unlinkDevice();
           else await api.unlinkRokid();
-          if (this._active) {
+          if (this._active && this.data.user?.id === userId && session.load()?.user.id === userId) {
             this.clearBinding(false);
-            this.setData({ glassesBound: false, bindingMode: null, notice: "已解除眼镜绑定" });
+            this.setBindingStatus(false, null);
+            this.setData({ notice: "已解除眼镜绑定" });
           }
         });
       },
     });
   },
   openMyShareCard() {
-    if (this.data.singlePage || this.data.busy) return;
+    if (this.data.busy || !this.canShare()) return;
     wx.navigateTo({ url: "/pages/share/index?period=" + this.data.boardPeriod + "&metric=" + this.data.boardMetric });
   },
   openReceivedShare() {
@@ -549,21 +655,23 @@ Page({
       if (current()) this.setData({ receivedCard: null, receivedCardError: error.message || "分享卡片暂时不可用" });
     } finally { if (current()) this.setData({ receivedCardLoading: false }); }
   },
-  selectBoardMetric(event) {
-    const metric = event.currentTarget.dataset.metric;
-    if (!["score", "likes", "invites"].includes(metric) || metric === this.data.boardMetric) return;
-    this.setData({ boardMetric: metric, items: [], rankItems: [], boardExpanded: false, me: null, boardError: "" });
-    return this.loadLeaderboard();
-  },
-  selectBoardPeriod(event) {
-    const period = event.currentTarget.dataset.period;
-    if ((period !== "all" && period !== "week") || period === this.data.boardPeriod) return;
-    this.setData({ boardPeriod: period, items: [], rankItems: [], boardExpanded: false, me: null, boardError: "" });
-    return this.loadLeaderboard();
-  },
-  toggleBoardExpanded() {
-    const boardExpanded = !this.data.boardExpanded;
-    this.setData({ boardExpanded, rankItems: boardExpanded ? this.data.items : this.data.items.slice(0, 3) });
+  async loadRankPreview() {
+    const linked = this._linkedBoard;
+    if (!linked || !this._active || !this.data.singlePage) return;
+    const request = this._rankPreviewRequest = {};
+    const current = () => this._active && this.data.singlePage && this._rankPreviewRequest === request;
+    this.setData({ rankPreview: { loading: true, items: [], error: "" } });
+    try {
+      const { metric, period } = linked;
+      const result = await api.leaderboard(period, metric, { auth: "none" });
+      if (!current()) return;
+      if (!result || result.period !== period || !Array.isArray(result.items) ||
+          (result.metric !== metric && !(metric === "score" && result.metric === undefined)))
+        throw new Error("榜单预览暂时不可用");
+      this.setData({ rankPreview: { loading: false, items: result.items.slice(0, 3), error: "" } });
+    } catch (_) {
+      if (current()) this.setData({ rankPreview: { loading: false, items: [], error: "榜单预览暂时不可用" } });
+    }
   },
   clearPersonalBest() {
     this._personalRevision++;
@@ -571,7 +679,7 @@ Page({
   },
   async loadPersonalBest() {
     if (!this._active) return;
-    if (this.data.singlePage || this.data.boardMetric !== "score") { this.clearPersonalBest(); return; }
+    if (this.data.singlePage) { this.clearPersonalBest(); return; }
     this.syncIdentity();
     const identity = session.load();
     const revision = ++this._personalRevision;
@@ -581,8 +689,7 @@ Page({
     }
     const period = "week";
     const owner = identity.user.id + ":" + identity.accessToken;
-    const sameView = () => this._active && revision === this._personalRevision && !this.data.singlePage &&
-      this.data.boardMetric === "score";
+    const sameView = () => this._active && revision === this._personalRevision && !this.data.singlePage;
     const sameOwner = () => {
       const current = session.load();
       return current && current.user.id + ":" + current.accessToken === owner;
@@ -604,36 +711,6 @@ Page({
         return this.loadPersonalBest();
       }
     }
-  },
-  async loadLeaderboard() {
-    if (!this._active) return;
-    const personalRequest = this.loadPersonalBest();
-    const period = this.data.boardPeriod;
-    const metric = this.data.boardMetric;
-    const singlePage = this.data.singlePage;
-    const userId = singlePage ? "" : session.load()?.user.id || "";
-    const revision = ++this._boardRevision;
-    const sameView = () => this._active && revision === this._boardRevision && period === this.data.boardPeriod &&
-      metric === this.data.boardMetric && singlePage === this.data.singlePage;
-    const current = () => sameView() && (singlePage || (session.load()?.user.id || "") === userId);
-    this.setData({ boardLoading: true, boardError: "" });
-    try {
-      const result = await api.leaderboard(period, metric, this.data.singlePage ? { auth: "none" } : undefined);
-      if (!result || result.period !== period || (result.metric !== metric && !(metric === "score" && result.metric === undefined)) || !Array.isArray(result.items)) throw new Error("排行榜响应无效，请重试");
-      if (current()) {
-        const items = result.items.map(item => Object.assign({}, item, { avatarSrc: profile.avatarSrc(item.avatarUrl) }));
-        this.setData({ items, rankItems: this.data.boardExpanded ? items : items.slice(0, 3), me: result.me || null });
-      }
-    } catch (error) {
-      if (current())
-        this.setData({ boardError: error.message || "排行榜暂时不可用" });
-    } finally {
-      if (sameView()) {
-        this.syncIdentity();
-        this.setData({ boardLoading: false });
-      }
-    }
-    await personalRequest;
   },
   async loadInvites() {
     if (this.data.singlePage) return;
@@ -657,13 +734,26 @@ Page({
       }
     }
   },
+  canShare() {
+    return this._active && !this.data.singlePage && this.data.bindingStatusKnown && this.data.glassesBound &&
+      !!this.data.user && session.load()?.user.id === this.data.user.id;
+  },
+  updateShareMenu() {
+    const options = { menus: ["shareAppMessage", "shareTimeline"], fail() {} };
+    if (this.canShare()) {
+      if (typeof wx.showShareMenu === "function") wx.showShareMenu({ ...options, withShareTicket: false });
+    } else if (typeof wx.hideShareMenu === "function") wx.hideShareMenu(options);
+  },
   onShareAppMessage() {
+    if (!this.canShare()) return;
     return invites.appMessage(this.data.receivedShareCode || this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric);
   },
   onShareTimeline() {
+    if (!this.canShare()) return;
     return invites.timeline(this.data.receivedShareCode || this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric);
   },
   showTimelineHint() {
+    if (!this.canShare()) return;
     wx.showModal({
       title: "分享到朋友圈",
       content: "请点右上角「···」，再选择「分享到朋友圈」。",
@@ -672,17 +762,23 @@ Page({
     });
   },
   logout() {
+    const identity = session.load();
+    if (!identity || identity.user.id !== this.data.user?.id) return;
     return this.action(async () => {
       try { await api.logout(); } catch (error) {
         if (error.status !== 401) throw error;
       }
+      const current = session.load();
+      if (current?.user.id !== identity.user.id || current.accessToken !== identity.accessToken) return;
       this._revision++;
+      this._identityRevision++;
       this._inviteRevision++;
       this.clearBinding(false);
       session.clear();
       if (this._active) {
-        this.setData({ user: null, nickname: "", nicknameDirty: false, me: null, inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "", notice: "已退出登录" });
-        await this.loadLeaderboard();
+        this.syncIdentity();
+        this.setData({ notice: "已退出登录" });
+        await this.loadPersonalBest();
       }
     });
   },

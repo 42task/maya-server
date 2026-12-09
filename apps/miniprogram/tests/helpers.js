@@ -16,11 +16,13 @@ function load(file, dependencies, globals) {
   return module.exports;
 }
 
-function page(dependencies, globals) {
+function page(dependencies, globals, name = "index") {
   let definition;
-  load("pages/index/index.js", Object.assign({
+  load(`pages/${name}/index.js`, Object.assign({
+    "../../utils/config": require("../utils/config"),
     "../../utils/invites": { remember() {}, valid: value => /^[a-f0-9]{32}$/.test(value) },
     "../../utils/profile": require("../utils/profile"),
+    "../../utils/home-tab": load("utils/home-tab.js"),
   }, dependencies), Object.assign({
     Page(value) { definition = value; },
     wx: { stopPullDownRefresh() {}, showShareMenu() {} },

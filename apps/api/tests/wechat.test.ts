@@ -187,3 +187,110 @@ test('access token configuration and malformed JSON replies fail safely for admi
   reply = null;
   await assert.rejects(wechat.adminLoginCode(SCENE, 'release'), errorCode('WECHAT_UNAVAILABLE'));
 });
+
+test('text moderation uses the player OpenID, comment scene and normalized text with phone numbers redacted', async t => {
+  const bodies: unknown[] = [];
+  let tokenCalls = 0;
+  const suggestions = ['pass', 'review', 'risky'];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const endpoint = new URL(url);
+    if (endpoint.pathname.endsWith('stable_token')) {
+      tokenCalls++;
+      assert.equal(JSON.parse(String(options.body)).appid, APP_ID);
+      return json({ access_token: 'server-token', expires_in: 7200 });
+    }
+    assert.equal(endpoint.origin + endpoint.pathname, 'https://api.weixin.qq.com/wxa/msg_sec_check');
+    assert.equal(endpoint.searchParams.get('access_token'), 'server-token');
+    assert.equal(options.method, 'POST');
+    bodies.push(JSON.parse(String(options.body)));
+    return json({ errcode: 0, result: { suggest: suggestions[bodies.length - 1] } });
+  });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  for (const suggestion of suggestions) {
+    assert.equal(await wechat.checkText('  [nickname]Ａ鸭 \r\n [content]你好，＋８６ １３８-００１３-８０００  ', 'test-player-openid'), suggestion);
+  }
+  assert.equal(tokenCalls, 1);
+  assert.deepEqual(bodies, suggestions.map(() => ({
+    content: '[nickname]A鸭\n[content]你好,[phone]', openid: 'test-player-openid', version: 2, scene: 2,
+  })));
+});
+
+test('concurrent text checks share one forced refresh for the same rejected token and reuse the replacement', async t => {
+  const refreshes: boolean[] = [];
+  const checkedTokens: (string | null)[] = [];
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const endpoint = new URL(url);
+    if (endpoint.pathname.endsWith('stable_token')) {
+      const forced = JSON.parse(String(options.body)).force_refresh;
+      refreshes.push(forced);
+      if (forced) await new Promise(resolve => setTimeout(resolve, 5));
+      return json({ access_token: forced ? 'fresh' : 'stale', expires_in: 7200 });
+    }
+    const token = endpoint.searchParams.get('access_token');
+    checkedTokens.push(token);
+    return token === 'stale' ? json({ errcode: 40001 }) : json({ errcode: 0, result: { suggest: 'pass' } });
+  });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  assert.deepEqual(await Promise.all([
+    wechat.checkText('你好', 'first-openid'), wechat.checkText('谢谢', 'second-openid'),
+  ]), ['pass', 'pass']);
+  assert.equal(await wechat.checkText('再见', 'third-openid'), 'pass');
+  assert.deepEqual(refreshes, [false, true]);
+  assert.deepEqual(checkedTokens, ['stale', 'stale', 'fresh', 'fresh', 'fresh']);
+});
+
+test('text moderation rejects upstream errors and malformed decisions without exposing provider details', async t => {
+  const safeError = (error: any) => error.status === 503 && error.code === 'CONTENT_MODERATION_UNAVAILABLE'
+    && !/private|access_token|openid/.test(error.message);
+  const refreshes: boolean[] = [];
+  let reply = () => json({ errcode: 42001, errmsg: 'private token' });
+  let checks = 0;
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (new URL(url).pathname.endsWith('stable_token')) {
+      refreshes.push(JSON.parse(String(options.body)).force_refresh);
+      return json({ access_token: `private-token-${refreshes.length}`, expires_in: 7200 });
+    }
+    checks++;
+    return reply();
+  });
+  const wechat = new WeChatHttp(APP_ID, 'private-secret');
+  await assert.rejects(wechat.checkText('你好', 'private-openid'), safeError);
+  assert.deepEqual(refreshes, [false, true]);
+  assert.equal(checks, 2);
+  for (const response of [
+    () => json({ errcode: 45009, errmsg: 'private response', result: { suggest: 'pass' } }),
+    () => json({ errcode: 0, result: { suggest: 'private unknown value' } }),
+    () => json({ errcode: 0, result: { suggest: true } }),
+    () => json({ result: { suggest: 'pass' } }),
+    () => json({ errcode: 0, result: { suggest: 'pass' } }, 503),
+    () => new Response('private malformed JSON'),
+    () => { throw new Error('private upstream request'); },
+  ]) {
+    reply = response;
+    await assert.rejects(wechat.checkText('你好', 'private-openid'), safeError);
+  }
+  assert.deepEqual(refreshes, [false, true, false]);
+  assert.equal(checks, 9);
+});
+
+test('text moderation does not reach WeChat without text and a valid OpenID', async t => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => { throw new Error('must not fetch'); });
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  for (const [text, openid] of [[' \r\n　', 'valid-openid'], ['有效内容', ''], ['有效内容', 'invalid openid']]) {
+    await assert.rejects(wechat.checkText(text, openid), errorCode('CONTENT_MODERATION_UNAVAILABLE'));
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('text moderation stops at its deadline while a shared token request is pending', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const token = Promise.withResolvers<Response>();
+  const fetch = t.mock.method(globalThis, 'fetch', async () => token.promise);
+  const wechat = new WeChatHttp(APP_ID, 'secret');
+  const moderation = wechat.checkText('你好', 'test-player-openid');
+  t.mock.timers.tick(8000);
+  await assert.rejects(moderation, errorCode('CONTENT_MODERATION_UNAVAILABLE'));
+  token.resolve(json({ access_token: 'server-token', expires_in: 7200 }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetch.mock.callCount(), 1);
+});
