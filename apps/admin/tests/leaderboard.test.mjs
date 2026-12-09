@@ -26,10 +26,7 @@ async function fixture() {
     querySelectorAll: selector => body.all().filter(element => selector === '[data-page]' ? element.dataset.page : element.tag === selector),
   };
   const requests = [];
-  const fetch = (url, options) => new Promise(resolve => requests.push({ url, options,
-    respond(data, status = 200) { resolve({ ok: status >= 200 && status < 300, status, json: async () => data }); },
-  }));
-  const context = vm.createContext({ document, Intl, Date, URL, location: { origin: 'https://g.4mr.cn' }, setTimeout, clearTimeout, fetch });
+  const context = vm.createContext({ document, Intl, Date, URL, location: { origin: 'https://g.4mr.cn' }, setTimeout, clearTimeout, fetch: url => new Promise(resolve => requests.push({ url, respond(data) { resolve({ ok: true, status: 200, json: async () => data }); } })) });
   vm.runInContext(await readFile(new URL('../public/admin.js', import.meta.url), 'utf8'), context);
   assert.equal(requests[0].url, '/api/v1/admin/session'); requests[0].respond({ ok: true }); await setImmediate();
   requests[1].respond({ users: 0, verifiedUsers: 0, boundDevices: 0, submittedRuns: 0 }); await setImmediate();
@@ -109,63 +106,6 @@ test('a mismatched leaderboard response cannot display counts under the wrong ty
   click('刷新');
   requests[4].respond({ metric: 'likes', period: 'week', items: [{ rank: 1, userId: '3', nickname: '错误周期', count: 12 }], me: null }); await setImmediate();
   assert.match(app.textContent, /排行榜类型或周期不匹配/); assert.doesNotMatch(app.textContent, /错误周期/);
-});
-
-test('campaign uses its authenticated all-time board, renders checkpoints, and restores the previous period', async () => {
-  const { body, app, requests, click } = await fixture();
-  click('排行榜');
-  requests[2].respond({ metric: 'score', period: 'all', items: [] }); await setImmediate();
-  click('本周榜');
-  const weekRequest = requests[3];
-  click('战役榜');
-  const campaignRequest = requests[4];
-  assert.equal(campaignRequest.url, '/api/v1/admin/leaderboard?metric=campaign&period=all');
-  assert.equal(campaignRequest.options.credentials, 'same-origin');
-  assert.equal(campaignRequest.options.method, 'GET');
-  assert.equal(body.all().some(element => element.className === 'period-tabs'), false);
-  assert.equal(body.all().find(element => element.textContent === '战役榜' && element.tag === 'button').attributes['aria-pressed'], 'true');
-  assert.equal(body.all().find(element => element.attributes['aria-busy'] === 'true').textContent, '正在加载…');
-  const rows = [
-    { rank: 1, userId: '2', nickname: '<战役玩家>', loop: 3, chapter: 8, offset: 24 },
-    { rank: 2, userId: '3', nickname: '下一周目起点', loop: 2, chapter: 0, offset: 0 },
-  ];
-  campaignRequest.respond({ metric: 'campaign', period: 'all', items: rows }); await setImmediate();
-  assert.deepEqual(body.all().filter(element => element.tag === 'th').map(element => element.textContent), ['名次', '玩家 ID', '昵称', '周目', '大关', '章内小关']);
-  assert.deepEqual(body.all().find(element => element.tag === 'tbody').children.map(row => row.children.map(cell => cell.textContent)), [
-    ['1', '2', '<战役玩家>', '3', '9', '24'], ['2', '3', '下一周目起点', '2', '1', '0'],
-  ]);
-  weekRequest.respond({ metric: 'score', period: 'week', items: [{ rank: 1, userId: '4', nickname: '旧周榜', score: 75 }] }); await setImmediate();
-  assert.doesNotMatch(app.textContent, /旧周榜/);
-  click('刷新');
-  assert.equal(requests[5].url, campaignRequest.url);
-  click('点赞榜');
-  assert.match(requests[6].url, /metric=likes&period=week&limit=100$/);
-  requests[6].respond({ metric: 'likes', period: 'week', items: [{ rank: 1, userId: '8', nickname: '本周获赞', count: 6 }] }); await setImmediate();
-  requests[5].respond({ error: { message: '过期请求的服务错误' } }, 503); await setImmediate();
-  assert.match(app.textContent, /本周获赞/);
-  assert.doesNotMatch(app.textContent, /过期请求的服务错误/);
-  assert.equal(body.all().find(element => element.textContent === '本周榜' && element.tag === 'button').attributes['aria-pressed'], 'true');
-});
-
-test('campaign shows request and protocol errors, then supports refresh and the empty state', async () => {
-  const { body, app, requests, click } = await fixture();
-  click('排行榜');
-  requests[2].respond({ metric: 'score', period: 'all', items: [] }); await setImmediate();
-  click('战役榜');
-  requests[3].respond({ error: { message: '稍后查看战役排名' } }, 503); await setImmediate();
-  assert.equal(body.all().find(element => element.attributes.role === 'alert').textContent, '稍后查看战役排名');
-  assert.equal(body.all().find(element => element.textContent === '刷新' && element.tag === 'button').disabled, false);
-  click('刷新');
-  requests[4].respond({ metric: 'campaign', period: 'week', items: [] }); await setImmediate();
-  assert.match(app.textContent, /排行榜类型或周期不匹配/);
-  click('刷新');
-  requests[5].respond({ metric: 'campaign', period: 'all', items: [{ rank: 1, userId: '2', nickname: '异常进度', loop: 1, chapter: 0 }] }); await setImmediate();
-  assert.match(app.textContent, /战役进度格式异常/);
-  assert.doesNotMatch(app.textContent, /异常进度/);
-  click('刷新');
-  requests[6].respond({ metric: 'campaign', period: 'all', items: [] }); await setImmediate();
-  assert.match(app.textContent, /还没有玩家公开战役进度/);
-  assert.equal(body.all().some(element => element.attributes.role === 'alert'), false);
 });
 
 test('player avatars use only current same-origin image URLs and keep names visible on image failure', async () => {

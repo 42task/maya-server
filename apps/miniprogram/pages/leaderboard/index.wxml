@@ -3,40 +3,18 @@
     <button class="metric-tab {{boardMetric === 'score' ? 'metric-tab-active' : ''}}" data-metric="score" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'score'}}">成绩榜</button>
     <button class="metric-tab {{boardMetric === 'likes' ? 'metric-tab-active' : ''}}" data-metric="likes" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'likes'}}">点赞榜</button>
     <button class="metric-tab {{boardMetric === 'invites' ? 'metric-tab-active' : ''}}" data-metric="invites" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'invites'}}">邀请榜</button>
-    <button class="metric-tab {{boardMetric === 'campaign' ? 'metric-tab-active' : ''}}" data-metric="campaign" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'campaign'}}">战役榜</button>
   </view>
   <view class="board-heading">
-    <view wx:if="{{boardMetric === 'campaign'}}" class="board-caption">总榜</view>
-    <view wx:else class="board-tabs" aria-role="tablist" aria-label="榜单周期">
+    <view class="board-tabs" aria-role="tablist" aria-label="榜单周期">
       <button class="board-tab {{boardPeriod === 'week' ? 'board-tab-active' : ''}}" data-period="week" bindtap="selectBoardPeriod" aria-role="tab" aria-selected="{{boardPeriod === 'week'}}">本周榜</button>
       <button class="board-tab {{boardPeriod === 'all' ? 'board-tab-active' : ''}}" data-period="all" bindtap="selectBoardPeriod" aria-role="tab" aria-selected="{{boardPeriod === 'all'}}">总榜</button>
     </view>
     <navigator wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound && boardMetric === 'score'}}" class="text-button board-personal" url="/pages/personal/index?period={{boardPeriod}}">我的战绩</navigator>
     <button wx:if="{{boardError}}" class="text-button board-refresh" disabled="{{boardLoading}}" bindtap="loadLeaderboard">重试</button>
   </view>
-  <view wx:if="{{boardMetric === 'campaign'}}" class="muted week-note">按最远战役进度排名，依次比较周目、大关和章内小关进度。</view>
-  <view wx:elif="{{boardPeriod === 'week' || boardMetric !== 'score'}}" class="muted week-note">{{boardMetric === 'score' ? '北京时间周一至周日，每人取本周最高分。' : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '本周新增好友点赞，同一好友只计一次。' : '按累计好友点赞人数排行，同一好友只计一次。') : (boardPeriod === 'week' ? '按本周首次成功绑定的受邀新玩家人数排行。' : '新玩家验证手机号并首次绑定眼镜后计入邀请榜。'))}}<text wx:if="{{boardPeriod === 'week' && boardMetric !== 'score'}}">北京时间周一 00:00 更新统计周期。</text></view>
+  <view wx:if="{{boardPeriod === 'week' || boardMetric !== 'score'}}" class="muted week-note">{{boardMetric === 'score' ? '北京时间周一至周日，每人取本周最高分。' : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '本周新增好友点赞，同一好友只计一次。' : '按累计好友点赞人数排行，同一好友只计一次。') : (boardPeriod === 'week' ? '按本周首次成功绑定的受邀新玩家人数排行。' : '新玩家验证手机号并首次绑定眼镜后计入邀请榜。'))}}<text wx:if="{{boardPeriod === 'week' && boardMetric !== 'score'}}">北京时间周一 00:00 更新统计周期。</text></view>
 
-  <view wx:if="{{boardMetric === 'campaign' && !singlePage}}" class="board-summary campaign-summary">
-    <view class="best-summary">
-      <view class="campaign-label">我的战役排名</view>
-      <view wx:if="{{boardLoading}}" class="campaign-detail">正在查询</view>
-      <view wx:elif="{{boardError}}" class="campaign-detail">查询失败，可重试</view>
-      <block wx:elif="{{campaignParticipating === true}}">
-        <view wx:if="{{me}}" class="campaign-rank">第 {{me.rank}} 名</view>
-        <view class="campaign-detail">{{me ? me.progressLabel : '已加入，等待眼镜同步战役进度。'}}</view>
-        <button class="text-button campaign-action" disabled="{{campaignBusy}}" loading="{{campaignBusy}}" data-action="leave" bindtap="changeCampaignParticipation">退出战役榜</button>
-      </block>
-      <block wx:elif="{{campaignParticipating === false}}">
-        <view class="campaign-detail">未加入战役榜。</view>
-        <button wx:if="{{user.phoneVerified}}" class="text-button campaign-action" disabled="{{campaignBusy}}" loading="{{campaignBusy}}" data-action="join" bindtap="changeCampaignParticipation">加入战役榜</button>
-        <navigator wx:else class="text-button campaign-action" open-type="switchTab" url="/pages/index/index">去首页授权手机号</navigator>
-      </block>
-      <button wx:else class="text-button campaign-action" disabled="{{campaignBusy}}" loading="{{campaignBusy}}" data-action="login" bindtap="changeCampaignParticipation">微信登录</button>
-      <view wx:if="{{campaignError}}" class="campaign-error" aria-role="alert">{{campaignError}}</view>
-    </view>
-  </view>
-  <view wx:elif="{{!singlePage}}" class="board-summary">
+  <view wx:if="{{!singlePage}}" class="board-summary">
     <view class="best-summary">
       <view class="best-label">{{boardMetric === 'score' ? (boardPeriod === 'week' ? '我的本周榜最高分' : '我的总榜最高分') : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '我的本周点赞' : '我的累计点赞') : (boardPeriod === 'week' ? '我的本周邀请' : '我的累计邀请'))}}</view>
       <view class="best-score">{{boardLoading ? '…' : (me ? (boardMetric === 'score' ? me.score : me.count) : '—')}}<text wx:if="{{me && !boardLoading}}" class="best-unit"> {{boardMetric === 'score' ? '分' : '人'}}</text></view>
@@ -46,15 +24,14 @@
   </view>
 
   <view wx:if="{{boardError}}" class="board-status" role="alert">{{boardError}}</view>
-  <view wx:if="{{boardLoading && !items.length}}" class="board-status" role="status">正在加载{{boardMetric === 'campaign' ? '战役榜' : (boardPeriod === 'week' ? '本周榜' : '总榜')}}…</view>
-  <view wx:if="{{!boardLoading && !items.length && !boardError}}" class="board-status">{{boardMetric === 'campaign' ? '暂无公开战役进度' : (boardMetric === 'score' ? '暂无成绩' : (boardMetric === 'likes' ? '暂无点赞' : '暂无邀请'))}}</view>
+  <view wx:if="{{boardLoading && !items.length}}" class="board-status" role="status">正在加载{{boardPeriod === 'week' ? '本周榜' : '总榜'}}…</view>
+  <view wx:if="{{!boardLoading && !items.length && !boardError}}" class="board-status">{{boardMetric === 'score' ? '暂无成绩' : (boardMetric === 'likes' ? '暂无点赞' : '暂无邀请')}}</view>
   <view class="rank-list">
     <view wx:for="{{rankItems}}" wx:key="userId" class="rank-row {{selfUserId && item.userId === selfUserId ? 'self-row' : ''}}">
       <text class="rank-number">{{item.rank < 10 ? '0' + item.rank : item.rank}}</text>
       <image class="rank-avatar" src="{{item.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-user="{{item.userId}}" data-src="{{item.avatarSrc}}" />
       <text class="rank-name">{{item.nickname || '玩家'}}{{selfUserId && item.userId === selfUserId ? ' · 我' : ''}}</text>
-      <text wx:if="{{boardMetric === 'campaign'}}" class="rank-campaign-progress">{{item.progressLabel}}</text>
-      <text wx:else class="rank-score">{{boardMetric === 'score' ? item.score : item.count}}<text wx:if="{{boardMetric !== 'score'}}" class="rank-unit"> 人</text></text>
+      <text class="rank-score">{{boardMetric === 'score' ? item.score : item.count}}<text wx:if="{{boardMetric !== 'score'}}" class="rank-unit"> 人</text></text>
     </view>
   </view>
   <button wx:if="{{items.length > 3}}" class="text-button expand-board" bindtap="toggleBoardExpanded">{{boardExpanded ? '收起榜单' : '查看完整榜单'}}</button>

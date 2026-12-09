@@ -56,8 +56,6 @@ const leaderboardMetrics = {
   invites: { label: '邀请榜', column: '有效邀请人数', empty: '还没有有效邀请。',
     all: '按累计有效邀请人数排序，受邀新玩家需验证手机号并首次成功绑定眼镜。',
     week: '北京时间周一 00:00 至下周一，统计本周首次完成手机号验证和眼镜绑定的受邀新玩家人数。' },
-  campaign: { label: '战役榜', empty: '还没有玩家公开战役进度。',
-    all: '按历史最远战役进度排序，依次比较周目、大关和章内已推进的小关数。' },
 };
 let generation = 0;
 let signedIn = false;
@@ -371,9 +369,8 @@ async function loadPage(page = currentPage) {
   if (page !== 'feedbackBoard') feedbackQuery = '';
   const requestedQuery = feedbackQuery;
   const epoch = ++generation;
+  const requestedPeriod = leaderboardPeriod;
   const requestedMetric = leaderboardMetric;
-  const campaignBoard = requestedMetric === 'campaign';
-  const requestedPeriod = campaignBoard ? 'all' : leaderboardPeriod;
   for (const tab of document.querySelectorAll('[data-page]')) {
     if (tab.dataset.page === page) tab.setAttribute('aria-current', 'page'); else tab.removeAttribute('aria-current');
   }
@@ -390,18 +387,12 @@ async function loadPage(page = currentPage) {
       const option = button(label, () => { if (leaderboardMetric !== metric) { leaderboardMetric = metric; loadPage('leaderboard'); } });
       option.setAttribute('aria-pressed', String(requestedMetric === metric)); metrics.append(option);
     }
-    title.append(metrics);
-    if (!campaignBoard) {
-      const periods = node('div', 'period-tabs'); periods.setAttribute('role', 'group'); periods.setAttribute('aria-label', '排行榜周期');
-      for (const [period, label] of [['all', '总榜'], ['week', '本周榜']]) {
-        const option = button(label, () => { if (leaderboardPeriod !== period) { leaderboardPeriod = period; loadPage('leaderboard'); } });
-        option.setAttribute('aria-pressed', String(requestedPeriod === period)); periods.append(option);
-      }
-      title.append(periods);
+    const periods = node('div', 'period-tabs'); periods.setAttribute('role', 'group'); periods.setAttribute('aria-label', '排行榜周期');
+    for (const [period, label] of [['all', '总榜'], ['week', '本周榜']]) {
+      const option = button(label, () => { if (leaderboardPeriod !== period) { leaderboardPeriod = period; loadPage('leaderboard'); } });
+      option.setAttribute('aria-pressed', String(requestedPeriod === period)); periods.append(option);
     }
-    title.append(node('p', 'footnote', campaignBoard
-      ? '仅展示已选择公开战役进度的玩家。管理员和 root 不参与排名，相同进度共享名次。'
-      : '管理员和 root 不参与排名；相同分数或人数共享名次。'));
+    title.append(metrics, periods, node('p', 'footnote', '管理员和 root 不参与排名；相同分数或人数共享名次。'));
   }
   const refresh = button('刷新', () => loadPage(page)); refresh.disabled = true;
   head.append(title, refresh);
@@ -413,18 +404,13 @@ async function loadPage(page = currentPage) {
       overview: '/admin/overview',
       users: '/admin/users?limit=100',
       runs: '/admin/runs?limit=100',
-      leaderboard: campaignBoard ? '/admin/leaderboard?metric=campaign&period=all'
-        : '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100',
+      leaderboard: '/leaderboard?gameId=' + GAME_ID + '&metric=' + requestedMetric + '&period=' + requestedPeriod + '&limit=100',
       designFeedback: DESIGN_FEEDBACK_PATH,
       announcements: ANNOUNCEMENTS_PATH,
     };
     const data = page === 'feedbackBoard' ? await requestFeedbackBoard(requestedQuery) : await request(paths[page]);
     if (epoch !== generation || !signedIn) return;
-    if (page === 'leaderboard') {
-      const invalidMetric = (campaignBoard || data?.metric !== undefined) && data?.metric !== requestedMetric;
-      const invalidPeriod = (campaignBoard || data?.period !== undefined) && data?.period !== requestedPeriod;
-      if (invalidMetric || invalidPeriod) throw new Error('服务返回的排行榜类型或周期不匹配，请刷新后重试。');
-    }
+    if (page === 'leaderboard' && ((data.metric !== undefined && data.metric !== requestedMetric) || (data.period !== undefined && data.period !== requestedPeriod))) throw new Error('服务返回的排行榜类型或周期不匹配，请刷新后重试。');
     result.replaceChildren(renderPage(page, data, requestedMetric, requestedQuery));
   } catch (failure) {
     if (epoch !== generation || !signedIn) return;
@@ -459,20 +445,8 @@ function renderPage(page, data, metric = 'score', query = '') {
   if (page === 'designFeedback') return renderDesignFeedback(data);
   if (page === 'announcements') return renderAnnouncements(data);
   const board = leaderboardMetrics[metric];
-  const campaignBoard = metric === 'campaign';
-  const headers = ['名次', '玩家 ID', '昵称', ...(campaignBoard ? ['周目', '大关', '章内小关'] : [board.column])];
-  return table(headers, items(data).map(entry => {
-    const row = node('tr');
-    row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), playerCell(entry));
-    if (campaignBoard) {
-      const { loop, chapter, offset } = entry;
-      if (!Number.isSafeInteger(loop) || loop < 1 || !Number.isSafeInteger(chapter) || chapter < 0 ||
-          !Number.isSafeInteger(offset) || offset < 0) throw new Error('服务返回的战役进度格式异常。');
-      row.append(cell(loop, 'num'), cell(chapter + 1, 'num'), cell(offset, 'num'));
-    } else {
-      row.append(cell(metric === 'score' ? entry.score : entry.count, 'num'));
-    }
-    return row;
+  return table(['名次', '玩家 ID', '昵称', board.column], items(data).map(entry => {
+    const row = node('tr'); row.append(cell(entry.rank, 'num'), cell(entry.userId, 'wrap'), playerCell(entry), cell(metric === 'score' ? entry.score : entry.count, 'num')); return row;
   }), board.empty);
 }
 function feedbackSearchForm(query) {

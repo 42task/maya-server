@@ -103,7 +103,6 @@ export async function migrate(store: MysqlStore) {
     }
     await db.query(await readFile(new URL('../database/016-announcements.sql', import.meta.url), 'utf8'));
     await db.query(await readFile(new URL('../database/017-campaign-progress.sql', import.meta.url), 'utf8'));
-    await db.query(await readFile(new URL('../database/018-campaign-leaderboard.sql', import.meta.url), 'utf8'));
   } catch (error) {
     failed = true;
     migrationError = error;

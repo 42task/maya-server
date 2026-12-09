@@ -1,6 +1,6 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type CampaignLeaderboard, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
+import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignUpdate } from '../../src/campaign.ts';
 
@@ -17,7 +17,6 @@ export class MemoryStore implements Store {
   deviceBindings = new Map<string, { id: string; deviceHash: string }>();
   attempts = new Map<string, Run>();
   campaigns = new Map<string, { progress: CampaignProgress; digest: string }>();
-  campaignParticipants = new Set<string>();
   adminAuthorities = new Map<string, AdminAuthority>();
   audit: { id: string; reason: string; actor: string }[] = [];
   failPing = false;
@@ -199,40 +198,6 @@ export class MemoryStore implements Store {
       mutationId: update.mutationId, updatedAt: new Date().toISOString() };
     this.campaigns.set(userId, { progress, digest });
     return structuredClone(progress);
-  }
-  async campaignLeaderboard(appId: string, userId: string | null, limit: number): Promise<CampaignLeaderboard> {
-    if (userId !== null && this.accountApps.get(userId) !== appId) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录');
-    const candidates = [];
-    for (const participant of this.campaignParticipants) {
-      const user = this.accounts.get(participant), progress = this.campaigns.get(participant)?.progress.state;
-      if (!user?.phone || !progress || this.accountApps.get(participant) !== appId || this.adminAuthorities.get(appId)?.userId === participant) continue;
-      const { loop, chapter, offset } = progress;
-      candidates.push({ userId: user.id, nickname: user.nickname, avatarUrl: user.avatarUrl ?? null, loop, chapter, offset });
-    }
-    const byProgress = (a: typeof candidates[number], b: typeof candidates[number]) => b.loop - a.loop || b.chapter - a.chapter || b.offset - a.offset;
-    candidates.sort((a, b) => byProgress(a, b) || Number(a.userId) - Number(b.userId));
-    let rank = 0;
-    const rows = candidates.map((row, i) => {
-      if (!i || byProgress(candidates[i - 1], row)) rank = i + 1;
-      return { ...row, rank };
-    });
-    return { items: rows.slice(0, limit), me: rows.find(row => row.userId === userId) ?? null,
-      participating: userId !== null && this.campaignParticipants.has(userId) };
-  }
-  async setCampaignLeaderboardParticipation(appId: string, userId: string, actor: Session, joined: boolean) {
-    const owner = this.accounts.get(userId), session = this.sessions.get(actor.hash);
-    if (!owner || this.accountApps.get(userId) !== appId || actor.kind !== 'mini' || actor.userId !== userId ||
-        session?.userId !== userId || session.kind !== 'mini' || Date.parse(session.expiresAt) <= Date.now()) {
-      throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录');
-    }
-    if (!joined) {
-      this.campaignParticipants.delete(userId);
-      return { joined };
-    }
-    if (!owner.phone) throw new ApiError(403, 'PHONE_REQUIRED', '请先授权微信手机号');
-    if (this.adminAuthorities.get(appId)?.userId === userId) throw new ApiError(403, 'CAMPAIGN_LEADERBOARD_STAFF', '管理员账号不参与战役排行榜');
-    this.campaignParticipants.add(userId);
-    return { joined };
   }
   async createRun(userId: string, sessionHash: string) {
     const id = randomBytes(16).toString('hex');

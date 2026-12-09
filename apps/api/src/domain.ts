@@ -27,11 +27,6 @@ export function weekWindow(now = Date.now()) {
   return { start: new Date(monday).toISOString(), end: new Date(monday + 7 * 86_400_000).toISOString() };
 }
 export interface Rank { rank: number; userId: string; nickname: string; score: number; beatenUsers?: number; avatarUrl?: string | null }
-export interface CampaignRank {
-  rank: number; userId: string; nickname: string; avatarUrl: string | null;
-  loop: number; chapter: number; offset: number;
-}
-export interface CampaignLeaderboard { items: CampaignRank[]; me: CampaignRank | null; participating: boolean }
 export interface WeeklyResult {
   period: 'week'; start: string; end: string; score: number; rank: number | null;
   previousBestScore: number; improved: boolean; beatenUsers: number;
@@ -95,8 +90,6 @@ export interface Store {
   unbindDevice(userId: string, actor: Session): Promise<void>;
   campaign(userId: string, actor: Session): Promise<CampaignProgress>;
   saveCampaign(userId: string, actor: Session, update: CampaignUpdate): Promise<CampaignProgress>;
-  campaignLeaderboard(appId: string, userId: string | null, limit: number): Promise<CampaignLeaderboard>;
-  setCampaignLeaderboardParticipation(appId: string, userId: string, actor: Session, joined: boolean): Promise<{ joined: boolean }>;
   createRun(userId: string, sessionHash: string): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;

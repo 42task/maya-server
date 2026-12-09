@@ -8,29 +8,24 @@ const profile = require("../utils/profile");
 
 function fixture(period, options = {}) {
   const pending = [];
-  const modals = [];
-  const writes = [];
   let identity = Object.hasOwn(options, "identity") ? options.identity : { accessToken: "signed-in-token", user: { id: "u1", nickname: "玩家" } };
   const p = page({
     "../../utils/api": {
       leaderboard(period, metric, options) {
         return new Promise((resolve, reject) => pending.push({ period, metric, options, resolve, reject }));
       },
-      me: async () => ({ user: identity.user, deviceBound: options.deviceBound !== false }),
-      setCampaignParticipation(joined) {
-        return new Promise((resolve, reject) => writes.push({ joined, identity, resolve, reject }));
-      },
+      me: async () => ({ user: identity.user, deviceBound: true }),
       personalBest: () => assert.fail("public rankings must not read private score history"),
     },
     "../../utils/session": {
       load() { if (options.preview) assert.fail("the preview must not read a session"); return identity; },
-      login: options.login || (() => assert.fail("opening a ranking must not initiate login")),
+      login: () => assert.fail("opening a ranking must not initiate login"),
     },
     "../../utils/invites": { isPreview: () => !!options.preview },
     ...(options.homeTab ? { "../../utils/home-tab": options.homeTab } : {}),
-  }, { wx: { showModal: modal => modals.push(modal), stopPullDownRefresh() {} } }, "leaderboard");
+  }, undefined, "leaderboard");
   if (period) p.setData({ boardPeriod: period });
-  return { p, pending, modals, writes, changeIdentity(value) { identity = value; } };
+  return { p, pending, changeIdentity(value) { identity = value; } };
 }
 const change = period => ({ currentTarget: { dataset: { period } } });
 const response = (period, score) => ({ period, items: [{ userId: "u1", nickname: "玩家", rank: 1, score }], me: { userId: "u1", rank: 1, score } });
@@ -298,137 +293,4 @@ test("a cached ranking tab consumes only fresh handoffs and a metric-only link p
   await cached;
   assert.equal(homeTab.takeBoard(), null);
   assert.equal(homeTab.takeAction(), "join");
-});
-
-const campaignResponse = (participating = false, items = [], me = null) => ({
-  period: "all", metric: "campaign", items, me, participating,
-});
-const campaignRow = { rank: 1, userId: "u1", nickname: "玩家", loop: 2, chapter: 3, offset: 0 };
-const campaignIdentity = { accessToken: "verified-token", user: { id: "u1", nickname: "玩家", phoneVerified: true } };
-const action = name => ({ currentTarget: { dataset: { action: name } } });
-const nextTurn = () => new Promise(resolve => setImmediate(resolve));
-
-test("the campaign leaderboard is public and all-time while the previous period remains selected for other metrics", async () => {
-  const { p, pending, writes } = fixture("week", { identity: null });
-  const opening = p.selectBoardMetric(metricChange("campaign"));
-  assert.equal(p.data.boardPeriod, "week");
-  assert.deepEqual(pending.map(({ period, metric, options }) => [period, metric, options.auth]), [["all", "campaign", "none"]]);
-  pending[0].resolve(campaignResponse(false, [campaignRow]));
-  await opening;
-  assert.match(p.data.rankItems[0].progressLabel, /第 2 周目 · 大关 4 · 推进 0 小关/);
-  assert.equal(p.data.campaignParticipating, null);
-  await p.changeCampaignParticipation(action("join"));
-  assert.equal(writes.length, 0);
-
-  p.selectBoardPeriod(change("all"));
-  assert.equal(pending.length, 1);
-  const switching = p.selectBoardMetric(metricChange("likes"));
-  assert.equal(pending[1].period, "week");
-  pending[1].resolve(socialResponse("likes", "week", 12));
-  await switching;
-});
-
-test("a verified player can join and withdraw from the campaign board only after each confirmation", async () => {
-  const { p, pending, modals, writes } = fixture("week", { identity: campaignIdentity, deviceBound: false });
-  p.onLoad({ metric: "campaign" });
-  const opening = p.onShow();
-  pending[0].resolve(campaignResponse());
-  await opening;
-  assert.equal(p.data.glassesBound, false);
-  assert.equal(p.data.campaignParticipating, false);
-  assert.equal(writes.length, 0);
-
-  const cancelled = p.changeCampaignParticipation(action("join"));
-  assert.match(modals[0].content, /昵称、头像、游戏内玩家编号和最远战役进度/);
-  modals[0].success({ cancel: true });
-  await cancelled;
-  assert.equal(writes.length, 0);
-
-  const joining = p.changeCampaignParticipation(action("join"));
-  await p.changeCampaignParticipation(action("join"));
-  assert.equal(modals.length, 2);
-  modals[1].success({ confirm: true });
-  await nextTurn();
-  assert.deepEqual(writes.map(write => write.joined), [true]);
-  writes[0].resolve({ joined: true });
-  await nextTurn();
-  pending[1].resolve(campaignResponse(true));
-  await joining;
-  assert.equal(p.data.campaignParticipating, true);
-  assert.equal(p.data.me, null);
-
-  const leaving = p.changeCampaignParticipation(action("leave"));
-  modals[2].success({ confirm: true });
-  await nextTurn();
-  assert.deepEqual(writes.map(write => write.joined), [true, false]);
-  writes[1].resolve({ joined: false });
-  await nextTurn();
-  pending[2].resolve(campaignResponse());
-  await leaving;
-  assert.equal(p.data.campaignParticipating, false);
-  assert.equal(p.data.campaignBusy, false);
-});
-
-test("changing tokens, hiding the page or switching boards invalidates an open campaign confirmation", async () => {
-  for (const changeView of [
-    ({ changeIdentity }) => changeIdentity({ ...campaignIdentity, accessToken: "renewed-token" }),
-    ({ changeIdentity }) => changeIdentity({ accessToken: "other-token", user: { id: "other", phoneVerified: true } }),
-    ({ p }) => p.onHide(),
-    ({ p, pending }) => {
-      const switching = p.selectBoardMetric(metricChange("likes"));
-      pending[1].resolve(socialResponse("likes", "week", 2));
-      return switching;
-    },
-  ]) {
-    const f = fixture("week", { identity: campaignIdentity });
-    f.p.onLoad({ metric: "campaign" });
-    const opening = f.p.onShow();
-    f.pending[0].resolve(campaignResponse());
-    await opening;
-    const joining = f.p.changeCampaignParticipation(action("join"));
-    assert.equal(f.modals.length, 1);
-    await changeView(f);
-    f.modals[0].success({ confirm: true });
-    await joining;
-    assert.equal(f.writes.length, 0);
-  }
-});
-
-test("an expired campaign withdrawal returns to a public view and requires another explicit login", async () => {
-  const { p, pending, modals, writes } = fixture("week", { identity: campaignIdentity });
-  p.onLoad({ metric: "campaign" });
-  const opening = p.onShow();
-  pending[0].resolve(campaignResponse(true, [campaignRow], campaignRow));
-  await opening;
-  assert.equal(p.data.me.rank, 1);
-
-  const leaving = p.changeCampaignParticipation(action("leave"));
-  modals[0].success({ confirm: true });
-  await nextTurn();
-  const expired = Object.assign(new Error("expired"), { status: 401 });
-  writes[0].reject(expired);
-  await nextTurn();
-  pending[1].reject(expired);
-  await nextTurn();
-  assert.equal(pending[2].options.auth, "none");
-  pending[2].resolve(campaignResponse(false, [campaignRow]));
-  await leaving;
-  assert.equal(writes.length, 1);
-  assert.equal(p.data.me, null);
-  assert.equal(p.data.selfUserId, "");
-  assert.equal(p.data.campaignParticipating, null);
-  assert.match(p.data.campaignError, /请重新登录/);
-});
-
-test("the campaign participation transport sends only the requested value without logging in or replaying the write", async () => {
-  const calls = [];
-  const api = load("utils/api.js", {
-    "./request": { request: async (url, options) => calls.push({ url, ...options }) },
-    "./config": { GAME_ID: "leqi-manufacturing" },
-  });
-  await api.setCampaignParticipation(false);
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{
-    url: "/games/leqi-manufacturing/campaign-leaderboard/participation",
-    method: "PUT", data: { joined: false }, auth: "optional", recoverSession: false,
-  }]);
 });

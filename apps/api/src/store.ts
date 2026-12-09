@@ -1,6 +1,6 @@
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type CampaignLeaderboard, type CampaignRank, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
+import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
 
 type Row = RowDataPacket & Record<string, any>;
@@ -19,8 +19,6 @@ const deviceNotBound = () => new ApiError(404, 'DEVICE_NOT_BOUND', '当前账号
 const campaignRow = (row: Row): CampaignProgress => ({ revision: Number(row.revision),
   state: (typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot) as CampaignState,
   mutationId: row.last_mutation_id, updatedAt: iso(row.updated_at) });
-const campaignRankRow = (row: Row): CampaignRank => ({ rank: Number(row.rank), userId: String(row.user_id), nickname: row.nickname,
-  avatarUrl: avatarPath(row.avatar_hash, String(row.user_id)), loop: Number(row.loop_number), chapter: Number(row.chapter_number), offset: Number(row.offset_count) });
 
 function scoreRanking(period: Period, window: { start: string; end: string }) {
   const params: any[] = period === 'week' ? [GAME_ID, sqlDate(window.start), sqlDate(window.end)] : [GAME_ID];
@@ -296,57 +294,6 @@ export class MysqlStore implements Store {
       else await db.execute(`INSERT INTO game_campaign_progress(user_id,game_id,revision,snapshot,last_mutation_id,last_mutation_hash,updated_at)
         VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(3))`, [userId, GAME_ID, 1, snapshot, update.mutationId, digest]);
       return campaignRow((await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=?', [userId, GAME_ID], db))[0]);
-    });
-  }
-  async campaignLeaderboard(appId: string, userId: string | null, limit: number): Promise<CampaignLeaderboard> {
-    // Read consent and ranks in one statement so a concurrent participation
-    // change cannot produce a mismatched viewer flag and personal row.
-    const rows = await this.rows(`WITH eligible AS (
-      SELECT u.id AS user_id,u.nickname,u.avatar_hash,
-        CAST(JSON_UNQUOTE(JSON_EXTRACT(p.snapshot,'$.loop')) AS UNSIGNED) AS loop_number,
-        CAST(JSON_UNQUOTE(JSON_EXTRACT(p.snapshot,'$.chapter')) AS UNSIGNED) AS chapter_number,
-        CAST(JSON_UNQUOTE(JSON_EXTRACT(p.snapshot,'$.offset')) AS UNSIGNED) AS offset_count
-      FROM game_campaign_leaderboard_participation c
-      JOIN game_campaign_progress p ON p.user_id=c.user_id AND p.game_id=c.game_id
-      JOIN game_user u ON u.id=c.user_id
-      WHERE c.game_id=? AND u.appid=? AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.appid=u.appid AND a.user_id=u.id)
-    ), ranked AS (
-      SELECT eligible.*,
-        RANK() OVER (ORDER BY loop_number DESC,chapter_number DESC,offset_count DESC) AS \`rank\`,
-        ROW_NUMBER() OVER (ORDER BY loop_number DESC,chapter_number DESC,offset_count DESC,user_id ASC) AS display_order
-      FROM eligible
-    ), viewer AS (
-      SELECT u.id,c.user_id IS NOT NULL AS participating FROM game_user u
-      LEFT JOIN game_campaign_leaderboard_participation c ON c.user_id=u.id AND c.game_id=?
-      WHERE u.appid=? AND u.id=?
-    )
-    SELECT r.*,v.id AS viewer_id,COALESCE(v.participating,0) AS participating
-    FROM (SELECT 1) anchor LEFT JOIN viewer v ON TRUE
-    LEFT JOIN ranked r ON r.display_order<=? OR r.user_id=v.id
-    ORDER BY r.display_order`, [GAME_ID, appId, GAME_ID, appId, userId, limit]);
-    if (userId !== null && rows[0].viewer_id === null) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录');
-    const items = rows.filter(row => row.user_id !== null && Number(row.display_order) <= limit).map(campaignRankRow);
-    const own = userId === null ? undefined : rows.find(row => row.user_id !== null && String(row.user_id) === userId);
-    return { items, me: own ? campaignRankRow(own) : null, participating: Boolean(Number(rows[0].participating)) };
-  }
-  async setCampaignLeaderboardParticipation(appId: string, userId: string, actor: Session, joined: boolean) {
-    return this.transaction(async db => {
-      const [owner] = await this.rows('SELECT phone,phone_verified_at FROM game_user WHERE id=? AND appid=? FOR UPDATE', [userId, appId], db);
-      if (!owner || actor.kind !== 'mini' || actor.userId !== userId) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录');
-      const [session] = await this.rows(`SELECT 1 FROM game_session WHERE token_hash=? AND user_id=? AND kind='mini'
-        AND revoked_at IS NULL AND expires_at>UTC_TIMESTAMP(3) FOR UPDATE`, [actor.hash, userId], db);
-      if (!session) throw new ApiError(401, 'LOGIN_REQUIRED', '请重新登录');
-      if (!joined) {
-        await db.execute('DELETE FROM game_campaign_leaderboard_participation WHERE user_id=? AND game_id=?', [userId, GAME_ID]);
-        return { joined };
-      }
-      if (!owner.phone || !owner.phone_verified_at) throw new ApiError(403, 'PHONE_REQUIRED', '请先授权微信手机号');
-      const [staff] = await this.rows('SELECT 1 FROM game_admin_authority WHERE appid=? AND user_id=?', [appId, userId], db);
-      if (staff) throw new ApiError(403, 'CAMPAIGN_LEADERBOARD_STAFF', '管理员账号不参与战役排行榜');
-      await db.execute(`INSERT INTO game_campaign_leaderboard_participation (user_id,game_id) VALUES (?,?)
-        ON DUPLICATE KEY UPDATE user_id=user_id`, [userId, GAME_ID]);
-      return { joined };
     });
   }
   async createRun(userId: string, sessionHash: string) {

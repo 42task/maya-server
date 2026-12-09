@@ -7,43 +7,34 @@ import { campaignChapterGameCount, campaignState, campaignUpdate, emptyCampaign,
 import { MemoryStore, MemoryTickets, TestWeChat } from './support/memory.ts';
 
 const path = '/games/' + GAME_ID + '/campaign';
-const participation = '/games/' + GAME_ID + '/campaign-leaderboard/participation';
-const board = '/leaderboard?gameId=' + GAME_ID + '&metric=campaign';
-const appId = 'wx-campaign-test';
 const fresh = (): CampaignState => ({ version: 1, seed: 0, loop: 1, chapter: 0, offset: 0, lives: 4, score: 0,
   scoreRule: 'cleared-boss-v1', scoring: { points: 0, combo: 0, maxCombo: 0, perfects: 0, cleared: 0, bossCleared: 0, attempted: 0 } });
 const update = (revision = 0, state = fresh()) => ({ revision, mutationId: secret().slice(0, 32), state });
 
 async function fixture(t: TestContext) {
   const store = new MemoryStore(), tickets = new MemoryTickets();
-  const app = createApp({ store, tickets, wechat: new TestWeChat(), appId,
+  const app = createApp({ store, tickets, wechat: new TestWeChat(), appId: 'wx-campaign-test',
     publicOrigin: 'https://leqi.test', adminPassword: 'fixture-password-at-least-16' });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   t.after(() => new Promise<void>((resolve, reject) => { server.close(error => error ? reject(error) : resolve()); server.closeAllConnections(); }));
-  async function req(route = path, { method = 'GET', token, cookie, origin, body, raw, contentType = 'application/json' }:
-    { method?: string; token?: string; cookie?: string; origin?: string; body?: unknown; raw?: string; contentType?: string } = {}) {
+  async function req(route = path, { method = 'GET', token, body, raw, contentType = 'application/json' }:
+    { method?: string; token?: string; body?: unknown; raw?: string; contentType?: string } = {}) {
     const response = await fetch(`http://127.0.0.1:${address.port}/api/v1` + route, { method,
-      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(cookie ? { Cookie: cookie } : {}),
-        ...(origin ? { Origin: origin } : {}), ...(body === undefined && raw === undefined ? {} : { 'Content-Type': contentType }) },
+      headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body === undefined && raw === undefined ? {} : { 'Content-Type': contentType }) },
       ...(body === undefined && raw === undefined ? {} : { body: raw ?? JSON.stringify(body) }) });
-    return { status: response.status, data: await response.json(), headers: response.headers };
+    return { status: response.status, data: await response.json() };
   }
   async function owner(name: string) {
-    const user = await store.login(appId, name); await store.updatePhone(user.id, '+8613800138000');
+    const user = await store.login('wx-campaign-test', name); await store.updatePhone(user.id, '+8613800138000');
     const token = secret(); await store.bindDevice(user.id, hash('agent-device:' + name), { hash: hash(token), expiresAt: new Date(Date.now() + 600000).toISOString() });
     const actor = (await store.session(hash(token)))!;
     return { user, token, actor };
   }
-  async function mini(userId: string) {
-    const token = secret();
-    await store.createSession({ hash: hash(token), userId, kind: 'mini', agentDeviceId: null, expiresAt: new Date(Date.now() + 600000).toISOString() });
-    return token;
-  }
-  return { store, tickets, req, owner, mini };
+  return { store, tickets, req, owner };
 }
 
-test('campaign saves belong to the authenticated WeChat account and stay out of the sprint leaderboard', async t => {
+test('campaign saves belong only to the authenticated WeChat account and never enter ranking', async t => {
   const f = await fixture(t), alice = await f.owner('alice'), bob = await f.owner('bob');
   assert.deepEqual((await f.req(path, { token: alice.token })).data, emptyCampaign());
   const body = update(); body.state.offset = 7; body.state.score = 7;
@@ -60,46 +51,6 @@ test('campaign saves belong to the authenticated WeChat account and stay out of 
   await f.store.bindDevice(alice.user.id, hash('replacement'), { hash: hash(replacement), expiresAt: new Date(Date.now() + 600000).toISOString() });
   assert.equal((await f.req(path, { token: alice.token })).status, 401);
   assert.deepEqual((await f.req(path, { token: replacement })).data, saved.data, 'rebind retains the account save');
-});
-
-test('campaign leaderboard publishes only consented progress and allows withdrawal without phone or device', async t => {
-  const f = await fixture(t), owner = await f.owner('ranked-device');
-  const ownerMini = await f.mini(owner.user.id);
-  const idle = await f.store.login(appId, 'verified-without-device'), idleMini = await f.mini(idle.id);
-  const set = (token: string | undefined, joined: unknown) => f.req(participation, { method: 'PUT', token, body: { joined, userId: owner.user.id } });
-  const empty = { metric: 'campaign', period: 'all', items: [], me: null, participating: false };
-  assert.deepEqual((await f.req(board)).data, empty);
-  assert.equal((await f.req(board + '&period=week')).data.error.code, 'INVALID_PERIOD');
-  const score = await f.req('/leaderboard?metric=score&period=week');
-  assert.equal(score.status, 200);
-  assert.equal(Object.hasOwn(score.data, 'participating'), false);
-  assert.equal((await set(undefined, true)).status, 401);
-  assert.equal((await set(owner.token, true)).status, 401);
-  assert.equal((await f.req(participation, { method: 'PUT', token: idleMini, body: {} })).data.error.code, 'INVALID_CAMPAIGN_PARTICIPATION');
-  assert.equal((await set(idleMini, 'true')).data.error.code, 'INVALID_CAMPAIGN_PARTICIPATION');
-  assert.equal((await set(idleMini, true)).data.error.code, 'PHONE_REQUIRED');
-  await f.store.updatePhone(idle.id, '+8613800138000');
-  assert.deepEqual((await set(idleMini, true)).data, { joined: true });
-  assert.deepEqual((await f.req(board, { token: idleMini })).data, { ...empty, participating: true });
-  assert.deepEqual((await f.req(board, { token: ownerMini })).data, empty);
-
-  const save = (await f.req(path, { method: 'PUT', token: owner.token, body: update(0, { ...fresh(), loop: 2, chapter: 3, offset: 7 }) })).data;
-  assert.equal(save.revision, 1);
-  assert.deepEqual((await f.req(board)).data, empty);
-  assert.deepEqual((await set(ownerMini, true)).data, { joined: true });
-  const row = { rank: 1, userId: owner.user.id, nickname: owner.user.nickname, avatarUrl: null, loop: 2, chapter: 3, offset: 7 };
-  assert.deepEqual((await f.req(board + '&limit=1', { token: ownerMini })).data, { ...empty, items: [row], me: row, participating: true });
-  assert.deepEqual((await f.req(board)).data, { ...empty, items: [row] });
-  assert.equal((await f.req('/admin/leaderboard?metric=campaign')).status, 401);
-  const login = await f.req('/admin/login', { method: 'POST', origin: 'https://leqi.test', body: { password: 'fixture-password-at-least-16' } });
-  const cookie = login.headers.get('set-cookie')?.split(';')[0]; assert.ok(cookie);
-  assert.deepEqual((await f.req('/admin/leaderboard?metric=campaign&period=all', { cookie })).data, { metric: 'campaign', period: 'all', items: [row] });
-
-  owner.user.phone = null;
-  assert.deepEqual((await set(ownerMini, false)).data, { joined: false });
-  owner.user.phone = '+8613800138000';
-  assert.deepEqual((await f.req(board)).data, empty);
-  assert.deepEqual((await f.req(path, { token: owner.token })).data, save);
 });
 
 test('campaign revision CAS serializes first writes and replays only the identical last mutation', async t => {
