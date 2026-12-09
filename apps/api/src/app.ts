@@ -320,6 +320,13 @@ export function createApp(o: AppOptions) {
     await o.tickets.limit('campaign-save:' + user.id, 120, 60);
     return o.store.saveCampaign(user.id, session, campaignUpdate(req.body));
   });
+  route('put', '/games/:gameId/campaign-leaderboard/participation', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user, session } = await account(req, ['mini']);
+    const joined = req.body?.joined;
+    if (typeof joined !== 'boolean') throw new ApiError(422, 'INVALID_CAMPAIGN_PARTICIPATION', '请选择是否参加战役排行榜');
+    return o.store.setCampaignLeaderboardParticipation(o.appId, user.id, session, joined);
+  });
   const feedbackStore = () => {
     if (!o.designFeedback) throw new ApiError(503, 'DESIGN_FEEDBACK_UNAVAILABLE', '留言板暂不可用，请稍后再试');
     return o.designFeedback;
@@ -409,13 +416,24 @@ export function createApp(o: AppOptions) {
     const [bestScore, board] = await Promise.all([o.store.bestScore(user.id), o.store.leaderboard(user.id, 1)]);
     return { runId, score: result.score, bestScore, rank: board.me?.rank ?? null, weekly };
   });
+  const campaignLeaderboardPeriod = (period: ReturnType<typeof periodParam>) => {
+    if (period !== 'all') throw new ApiError(422, 'INVALID_PERIOD', '战役榜仅支持总榜');
+    return period;
+  };
   route('get', '/leaderboard', async req => {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const period = periodParam(req.query.period);
     const metric = req.query.metric ?? 'score';
-    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜、点赞榜或邀请榜');
+    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites' && metric !== 'campaign') {
+      throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜、战役榜、点赞榜或邀请榜');
+    }
+    if (metric === 'campaign') campaignLeaderboardPeriod(period);
     const userId = req.headers.authorization ? (await account(req)).user.id : null;
     const limit = limitParam(req.query.limit, 50, 100);
+    if (metric === 'campaign') {
+      const board = await o.store.campaignLeaderboard(o.appId, userId, limit);
+      return { ...board, items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
+    }
     const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period) : await o.store.socialLeaderboard(userId, limit, metric, period);
     return { ...board, items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
   });
@@ -473,6 +491,14 @@ export function createApp(o: AppOptions) {
   }));
   route('post', '/admin/logout', async (req, res) => { const s = await admin(req); await o.store.revoke(s.hash); setAdminCookie(res, '', 0); return { ok: true }; });
   route('get', '/admin/overview', async req => { await admin(req); return o.store.overview(); });
+  route('get', '/admin/leaderboard', async req => {
+    await admin(req);
+    if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    if (req.query.metric !== 'campaign') throw new ApiError(422, 'INVALID_METRIC', '请选择战役榜');
+    const period = campaignLeaderboardPeriod(periodParam(req.query.period));
+    const { items } = await o.store.campaignLeaderboard(o.appId, null, limitParam(req.query.limit, 100, 100));
+    return { metric: 'campaign', period, items: items.map(row => withAvatar(row)) };
+  });
   route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...presentUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt })) }; });
   route('get', '/admin/runs', async req => {
     await admin(req); return { items: (await o.store.runs(limitParam(req.query.limit, 100, 100))).map(r => withAvatar({ id: r.id, userId: r.userId, nickname: r.nickname, score: r.score, status: r.status, createdAt: r.createdAt, avatarUrl: r.avatarUrl })) };

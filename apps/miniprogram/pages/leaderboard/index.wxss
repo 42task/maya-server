@@ -47,6 +47,7 @@
 }
 
 .board-tabs { display: flex; gap: 16px; margin-right: auto; }
+.board-caption { margin-right: auto; color: var(--home-ink); font-size: 14px; font-weight: 600; line-height: 44px; }
 
 .board-tab {
   min-height: 44px;
@@ -93,8 +94,13 @@
 .best-label { font-size: 13px; font-weight: 600; line-height: 20px; }
 .best-score { font-size: 34px; font-weight: 700; line-height: 1.12; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .best-unit { font-size: 14px; }
-.best-detail { margin-top: 4px; color: var(--home-muted); font-size: 13px; line-height: 19px; }
+.best-detail, .campaign-detail { margin-top: 4px; color: var(--home-muted); font-size: 13px; line-height: 19px; }
 .maya-programmer { width: 78px; height: 62px; flex-shrink: 0; }
+.campaign-summary { min-height: 72px; align-items: flex-start; }
+.campaign-label { font-size: 13px; font-weight: 600; line-height: 20px; }
+.campaign-rank { margin-top: 3px; color: var(--home-ink); font-size: 22px; font-weight: 700; line-height: 28px; }
+.campaign-action { padding: 0; text-align: left; }
+.campaign-error { margin-top: 4px; color: #7b392b; font-size: 13px; line-height: 19px; }
 
 .rank-row {
   display: flex;
@@ -109,6 +115,16 @@
 .rank-number { min-width: 22px; flex-shrink: 0; color: var(--home-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .rank-name { min-width: 0; overflow: hidden; flex: 1; font-size: 15px; white-space: nowrap; text-overflow: ellipsis; }
 .rank-score { flex-shrink: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.rank-campaign-progress {
+  max-width: 58%;
+  padding: 4px 0;
+  color: var(--home-ink);
+  font-size: 13px;
+  line-height: 18px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .self-row .rank-name { color: var(--home-ink); font-weight: 600; }
 .rank-unit { font-size: 12px; }
 .expand-board { text-align: left; }
