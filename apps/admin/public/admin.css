@@ -82,6 +82,7 @@
 .announcement-content { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .announcement > button { margin-top: 10px; }
 
+.header > button { white-space: nowrap; }
 .stats-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
 .stats-filter .field { margin: 0; min-width: 0; }
 .stats-filter input { height: 44px; min-width: 0; }
@@ -101,7 +102,7 @@
 .stats-section th, .stats-section td { padding: 10px 15px; font-variant-numeric: tabular-nums; }
 .stats-section .table-wrap:focus-visible { outline: 3px solid #68b98c; outline-offset: -3px; }
 .stats-section th:first-child { left: 0; z-index: 2; }
-.stats-section td:first-child { position: sticky; left: 0; background: white; max-width: 150px; overflow-wrap: anywhere; white-space: normal; }
+.stats-section td:first-child { position: sticky; left: 0; background: white; min-width: 110px; max-width: 150px; overflow-wrap: anywhere; white-space: normal; }
 .stats-section tbody tr:hover { background: #f4f8f5; }
 .stats-trend .table-wrap { max-height: 342px; }
 .stats-trend th:not(:first-child) { width: 42%; }
