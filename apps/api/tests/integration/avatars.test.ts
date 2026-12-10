@@ -27,7 +27,6 @@ after(async () => {
     if (initialized && users.length) {
       const placeholders = users.map(() => '?').join(',');
       await pool.execute('DELETE FROM game_share_like WHERE owner_id IN (' + placeholders + ') OR liker_id IN (' + placeholders + ')', [...users, ...users]);
-      await pool.execute('DELETE FROM game_referral WHERE inviter_id IN (' + placeholders + ') OR invitee_id IN (' + placeholders + ')', [...users, ...users]);
       await pool.execute('DELETE FROM game_invite_code WHERE user_id IN (' + placeholders + ')', users);
       await pool.execute('DELETE FROM game_best WHERE user_id IN (' + placeholders + ')', users);
       await pool.execute('DELETE FROM game_user WHERE id IN (' + placeholders + ')', users);
@@ -79,7 +78,7 @@ test('real MySQL parallel avatar metadata writes remain a single consistent user
   for (const digest of digests) assert.equal((await store.avatar(digest))?.objectKey ?? null, digest === row.avatar_hash ? row.avatar_object_key : null);
 });
 
-test('real MySQL score, invite and share projections carry the current avatar without exposing storage metadata', async () => {
+test('real MySQL score, social and share projections carry the current avatar without exposing storage metadata', async () => {
   const owner = await player('avatar-projection'), friend = await player('avatar-friend');
   const digest = hash('projected-' + owner.id);
   await store.saveAvatar(owner.id, digest, key(owner.id, digest));
@@ -89,9 +88,8 @@ test('real MySQL score, invite and share projections carry the current avatar wi
   const invite = await store.invites(owner.id);
   assert.equal((await store.shareCard(invite.inviteCode, null))?.avatarUrl, avatarPath(digest, owner.id));
   await store.likeShare(invite.inviteCode, friend.id);
-  await pool.execute('INSERT INTO game_referral(inviter_id,invitee_id,qualified_at) VALUES (?,?,UTC_TIMESTAMP(3))', [owner.id, friend.id]);
-  const inviteBoard = await store.inviteLeaderboard(owner.id, 100);
-  assert.equal(inviteBoard.me?.avatarUrl, avatarPath(digest, owner.id));
+  const social = await store.socialLeaderboard(owner.id, 100, 'likes');
+  assert.equal(social.me?.avatarUrl, avatarPath(digest, owner.id));
   assert.equal((await store.users(100)).find(user => user.id === owner.id)?.avatarUrl, avatarPath(digest, owner.id));
 });
 

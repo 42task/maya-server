@@ -305,6 +305,12 @@ test('leaderboard contact discloses only the selected verified number to a curre
     assert.equal(result.response.headers.get('cache-control'), 'no-store');
   }
 
+  f.store.shareLikes.set('like', { ownerId: target.user.id, likerId: root.user.id, createdAt: new Date().toISOString() });
+  const likes = await f.req('/leaderboard?metric=likes&includeSelf=true&includeContacts=true', { token: root.accessToken });
+  assert.equal(likes.data.items[0].userId, target.user.id);
+  assert.equal(likes.data.canCallPlayers, undefined);
+  assert.equal(Object.hasOwn(likes.data.items[0], 'phoneNumber'), false);
+
   await rankPlayer(f.store, root.user.id, 20);
   const publicBoard = '/leaderboard?includeSelf=true&includeContacts=true';
   const withOwnRank = await f.req(publicBoard, { token: root.accessToken });

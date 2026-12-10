@@ -36,7 +36,10 @@ async function fixture(t: TestContext) {
         expiresAt: new Date(Date.now() + 60_000).toISOString() });
       return token;
     }
-    return { user, mini: await credential('mini'), device: await credential('device'), secondDevice: await credential('device') };
+    const device = secret();
+    await store.updatePhone(user.id, '+8613800138000');
+    await store.bindDevice(user.id, hash(name), { hash: hash(device), expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    return { user, mini: await credential('mini'), device, secondDevice: await credential('device') };
   }
   async function start(token: string) {
     const response = await req(`/games/${GAME_ID}/runs`, token, {}); assert.equal(response.status, 200);
@@ -108,4 +111,308 @@ test('whole-run metric validation rejects weighted, impossible and unsafe totals
   assert.deepEqual(metrics(zeroWins), zeroWins);
   const oldInput = { score: 2, attempted: 2, cleared: 2, maxCombo: 2, perfects: 0, durationMs: 0 };
   assert.deepEqual(metrics(oldInput), { ...oldInput, bossCleared: 0 });
+});
+
+test('growth is mini-only and reflects only the owner’s valid settlements without a leaderboard limit', async t => {
+  const f = await fixture(t), owner = await f.player('growth'), other = await f.player('other');
+  const path = `/games/${GAME_ID}/growth`;
+  assert.equal((await f.req(path)).status, 401);
+  assert.equal((await f.req(path, owner.device)).status, 401);
+  assert.equal((await f.req('/games/unknown/growth', owner.mini)).status, 404);
+  const empty = { runs: 0, activeDays: 0, cleared: 0, bossCleared: 0, perfects: 0, maxCombo: 0, bestScore: 0 };
+  const initial = await f.req(path, owner.mini);
+  assert.equal(initial.status, 200);
+  assert.deepEqual(initial.data.week, empty);
+  assert.deepEqual(initial.data.all, empty);
+  await f.start(owner.device);
+  const id = await f.start(owner.device), settle = `/runs/${id}/result`;
+  for (let i = 0; i < 2; i++) assert.equal((await f.req(settle, owner.device, scoredRuns[0])).status, 200);
+  const run = f.store.attempts.get(id)!;
+  for (let i = 1; i <= 100; i++) f.store.attempts.set(String(i), { ...run, id: String(i) });
+  f.store.attempts.set('foreign', { ...run, id: 'foreign', gameId: 'different' });
+  run.status = 'void';
+  const result = await f.req(path + '?limit=1', owner.mini);
+  const expected = { runs: 100, activeDays: 1, cleared: 1200, bossCleared: 100, perfects: 1100, maxCombo: 12, bestScore: 14 };
+  assert.deepEqual(result.data.week, expected);
+  assert.deepEqual(result.data.all, expected);
+  assert.deepEqual((await f.req(path + '?userId=' + owner.user.id, other.mini)).data.all, empty);
+});
+
+test('unlinked mini owners can remove an outfit privately but cannot read or change progression', async t => {
+  const f = await fixture(t), owner = await f.player('unlink');
+  const base = '/games/' + GAME_ID, path = base + '/growth';
+  const mini = (url: string, body?: unknown) => f.req(url, owner.mini, body);
+  assert.equal('hasPublicOutfit' in (await mini('/me')).data, false);
+  const run = await f.start(owner.device);
+  await f.req('/runs/' + run + '/result', owner.device, scoredRuns[0]);
+  const worn = await mini(path + '/title', { titleId: 'debut' });
+  assert.equal(worn.data.titleId, 'debut');
+  assert.equal((await mini('/me')).data.hasPublicOutfit, true);
+  assert.equal('hasPublicOutfit' in (await f.req('/me', owner.device)).data, false);
+  await f.store.unbindDevice(owner.user.id, (await f.store.session(hash(owner.mini)))!);
+  f.store.forum.set(owner.user.id, { author: 1, neighbor: 0 });
+  assert.equal((await mini('/me')).data.hasPublicOutfit, true);
+  assert.equal((await mini(base + '/runs')).data.items.length, 1);
+  assert.equal((await f.req('/leaderboard')).data.items[0].outfit, 'debut');
+  for (const response of [
+    await mini(path), await mini(base + '/cartridges'),
+    await mini(path + '/challenge', { kind: null, weekStartsAt: worn.data.weekStartsAt }),
+    await mini(path + '/room', { room: 'home' }),
+    await mini(path + '/upgrade', { previous: '', part: 'L' }),
+    await mini(path + '/title', { titleId: 'debut' }),
+  ]) {
+    assert.equal(response.status, 403);
+    assert.equal(response.data.error.code, 'GLASSES_BINDING_REQUIRED');
+  }
+  for (let retry = 0; retry < 2; retry++)
+    assert.deepEqual((await mini(path + '/title', { titleId: null })).data, { titleId: null });
+  assert.equal('hasPublicOutfit' in (await mini('/me')).data, false);
+  assert.equal('outfit' in (await f.req('/leaderboard')).data.items[0], false);
+  assert.equal(f.store.achievements.get(owner.user.id)?.has('author'), false);
+});
+
+test('workshop progression, unlocks, title privacy, retries and void recovery', async t => {
+  const f = await fixture(t), a = await f.player('artist'), b = await f.player('other');
+  const path = '/games/' + GAME_ID + '/growth';
+  const build = (previous: string, part: string) => f.req(path + '/upgrade', a.mini, { previous, part });
+  const wear = (titleId: unknown, token = a.mini) => f.req(path + '/title', token, { titleId });
+  assert.equal((await build('', 'S')).status, 409);
+  assert.equal((await build('', 'X')).status, 422);
+  assert.equal((await wear('fake')).status, 422);
+  assert.equal((await wear('debut', a.device)).status, 401);
+  const id = await f.start(a.device);
+  await f.req('/runs/' + id + '/result', a.device, scoredRuns[0]);
+  const first = (await f.req(path, a.mini)).data;
+  assert.deepEqual(first.workshop, { builds: '', points: 19, earned: 2, nextAt: 45, level: 3, levelAt: 30 });
+  assert.deepEqual(first.newlyUnlocked, ['debut', 'combo']);
+  assert.equal(first.titleId, null);
+  assert.equal((await wear('debut', b.mini)).status, 409);
+  const publicRow = async () => (await f.req('/leaderboard?metric=score')).data.items[0];
+  assert.equal('outfit' in await publicRow(), false);
+  await wear('combo');
+  assert.equal((await publicRow()).outfit, 'combo');
+  assert.equal((await wear('debut')).data.titleId, 'debut');
+  const equipped = await publicRow();
+  assert.equal(equipped.outfit, 'debut');
+  assert.equal(equipped.title, '开机新鸭');
+  assert.equal(JSON.stringify(equipped).includes('combo'), false);
+  await wear(null);
+  assert.equal('outfit' in await publicRow(), false);
+  await wear('debut');
+  assert.equal((await build('', 'S')).data.titleId, 'debut');
+  assert.equal((await build('S', 'P')).data.workshop.builds, 'SP');
+  assert.equal((await build('', 'S')).data.workshop.builds, 'SP');
+  assert.equal((await build('SP', 'L')).status, 409);
+  f.store.attempts.get(id)!.status = 'void';
+  const later = (await wear(null)).data;
+  assert.equal(later.titleId, null);
+  assert.deepEqual(later.newlyUnlocked, []);
+  assert.equal(later.achievements[0].unlockedAt, first.achievements[0].unlockedAt);
+  assert.equal(later.workshop.points, 0);
+  assert.equal(later.workshop.nextAt, 45);
+  assert.equal(later.workshop.builds, 'SP');
+});
+
+test('cartridges require a mini session and a strict exclusive Beijing Monday cursor', async t => {
+  const f = await fixture(t), owner = await f.player('collector'), other = await f.player('other');
+  const path = `/games/${GAME_ID}/cartridges`;
+  assert.equal((await f.req(path)).status, 401);
+  assert.equal((await f.req(path, owner.device)).status, 401);
+  assert.equal((await f.req('/games/unknown/cartridges', owner.mini)).status, 404);
+  for (const cursor of ['', '2024-02-30', '2021-02-29', '2024-01-02', '2024-1-1', '2024-01-01T00:00Z', '2024-01-01&before=2024-01-01']) {
+    const response = await f.req(path + '?before=' + cursor, owner.mini);
+    assert.equal(response.status, 422);
+    assert.equal(response.data.error.code, 'INVALID_BEFORE');
+  }
+  const id = await f.start(owner.device);
+  await f.req(`/runs/${id}/result`, owner.device, scoredRuns[0]);
+  assert.equal((await f.req(path, owner.mini)).data.items.length, 1);
+  assert.deepEqual((await f.req(path + '?userId=' + owner.user.id, other.mini)).data, { items: [], nextBefore: null });
+  const run = f.store.attempts.get(id)!;
+  run.finishedAt = '2023-12-31T16:00:00.000Z';
+  f.store.attempts.set('foreign', { ...run, id: 'foreign', gameId: 'another' });
+  assert.deepEqual((await f.req(path, owner.mini)).data, {
+    items: [{ monday: '2024-01-01', runs: 1, activeDays: 1, maxCombo: 12, bossCleared: 1, bestScore: 14 }],
+    nextBefore: null,
+  });
+  assert.deepEqual((await f.req(path + '?before=2024-01-01', owner.mini)).data, { items: [], nextBefore: null });
+});
+
+test('private weekly choices validate the week and goal, survive completion, and support cancellation', async t => {
+  const f = await fixture(t), a = await f.player('challenge'), b = await f.player('other');
+  const path = `/games/${GAME_ID}/growth`, pick = (body: unknown, token = a.mini) => f.req(path + '/challenge', token, body);
+  const initial = (await f.req(path, a.mini)).data;
+  const { weekStartsAt } = initial;
+  assert.equal(initial.challenge, null);
+  const choice = { kind: 'score', goal: 14, weekStartsAt };
+  assert.equal((await pick(choice, a.device)).status, 401);
+  for (const body of [{}, { ...choice, kind: 'unknown' }, { ...choice, weekStartsAt: 'yesterday' },
+    ...[0, 1.5, '2', null, 100000].map(goal => ({ ...choice, goal }))]) {
+    const response = await pick(body);
+    assert.equal(response.status, 422);
+    assert.equal(response.data.error.code, 'INVALID_CHALLENGE');
+  }
+  assert.equal((await pick({ ...choice, goal: 99999 })).status, 200);
+  assert.deepEqual((await pick(choice)).data.challenge, { ...choice, value: 0 });
+  assert.equal((await f.req(path, b.mini)).data.challenge, null);
+  const id = await f.start(a.device), settle = `/runs/${id}/result`;
+  const reached = { ...choice, value: 14 };
+  assert.deepEqual((await f.req(settle, a.device, scoredRuns[0])).data.challenge, reached);
+  assert.deepEqual((await pick(choice)).data.challenge, reached);
+  assert.deepEqual((await f.req(path + '/title', a.mini, { titleId: 'debut' })).data.challenge, reached);
+  assert.deepEqual((await f.req(path + '/upgrade', a.mini, { previous: '', part: 'L' })).data.challenge, reached);
+  assert.deepEqual((await f.req(path + '/room', a.mini, { room: 'home' })).data.challenge, reached);
+  for (const [kind, goal] of [['score', 13], ['combo', 12], ['boss', 1]]) {
+    const response = await pick({ weekStartsAt, kind, goal });
+    assert.equal(response.status, 409);
+    assert.equal(response.data.error.code, 'CHALLENGE_GOAL_REACHED');
+  }
+  const stale = new Date(Date.parse(weekStartsAt) - 7 * 86400000).toISOString();
+  for (const body of [{ ...choice, weekStartsAt: stale }, { kind: null, weekStartsAt: stale }]) {
+    const response = await pick(body);
+    assert.equal(response.status, 409);
+    assert.equal(response.data.error.code, 'CHALLENGE_WEEK_CHANGED');
+  }
+  assert.deepEqual((await f.req(path, a.mini)).data.challenge, reached);
+  for (let i = 0; i < 2; i++) assert.equal((await pick({ weekStartsAt, kind: null })).data.challenge, null);
+  assert.equal((await f.req(settle, a.device, scoredRuns[0])).data.challenge, undefined);
+});
+
+test('optional previous guards replacement and cancellation, allowing retries without leaking the precondition', async t => {
+  const f = await fixture(t), owner = await f.player('guarded');
+  const path = `/games/${GAME_ID}/growth`, pick = (body: unknown) => f.req(path + '/challenge', owner.mini, body);
+  const { weekStartsAt } = (await f.req(path, owner.mini)).data;
+  const old = { kind: 'combo', goal: 20 }, score = { kind: 'score', goal: 14 };
+  const write = { ...score, weekStartsAt, previous: old };
+  for (const previous of [false, 'none', [], {}, { kind: null }, { ...old, kind: 'other' },
+    { ...old, goal: '20' }, { ...old, goal: 0 }, { ...old, goal: 100000 }, { ...old, value: 0 }]) {
+    const response = await pick({ ...write, previous });
+    assert.equal(response.status, 422);
+    assert.equal(response.data.error.code, 'INVALID_CHALLENGE');
+  }
+  const changed = async (body: unknown) => {
+    const response = await pick(body);
+    assert.equal(response.status, 409);
+    assert.equal(response.data.error.code, 'CHALLENGE_CHANGED');
+  };
+  await changed(write);
+  assert.equal((await pick({ ...old, weekStartsAt, previous: null })).status, 200);
+  await changed({ ...write, previous: null });
+  await changed({ ...write, previous: { ...old, goal: 21 } });
+  await changed({ ...write, previous: { ...old, kind: 'boss' } });
+  assert.deepEqual((await pick(write)).data.challenge, { ...score, weekStartsAt, value: 0 });
+  const reached = { ...score, weekStartsAt, value: 14 };
+  const id = await f.start(owner.device);
+  assert.deepEqual((await f.req(`/runs/${id}/result`, owner.device, scoredRuns[0])).data.challenge, reached);
+  assert.deepEqual((await pick(write)).data.challenge, reached);
+  const stale = new Date(Date.parse(weekStartsAt) - 7 * 86400000).toISOString();
+  assert.equal((await pick({ ...write, weekStartsAt: stale })).data.error.code, 'CHALLENGE_WEEK_CHANGED');
+  await changed({ kind: null, weekStartsAt, previous: old });
+  assert.deepEqual((await f.req(path, owner.mini)).data.challenge, reached);
+  for (let i = 0; i < 2; i++)
+    assert.equal((await pick({ kind: null, weekStartsAt, previous: score })).data.challenge, null);
+});
+
+test('optional challenge read failures and timeouts cannot fail a settled run', async t => {
+  const f = await fixture(t), a = await f.player('optional');
+  const id = await f.start(a.device), path = `/runs/${id}/result`;
+  for (const fail of [async () => { throw new Error('unavailable'); }, () => new Promise<null>(() => {})]) {
+    f.store.resultChallenge = fail;
+    const result = await f.req(path, a.device, scoredRuns[0]);
+    assert.equal(result.status, 200);
+    assert.equal(result.data.cartridgeSaved, true);
+    assert.equal(result.data.challenge, undefined);
+  }
+});
+
+test('room choices use server levels, reject devices and preserve the preferred room after a temporary drop', async t => {
+  const f = await fixture(t), a = await f.player('decorator');
+  const path = `/games/${GAME_ID}/growth`, choose = (room: string, token = a.mini) => f.req(path + '/room', token, { room });
+  const initial = (await f.req(path, a.mini)).data;
+  assert.equal(initial.room, 'home');
+  assert.deepEqual(initial.rooms, [{ id: 'home', level: 1 }, { id: 'orbit', level: 18 }, { id: 'reef', level: 25 }]);
+  assert.equal((await choose('home', a.device)).status, 401);
+  assert.equal((await choose('moon')).data.error.code, 'INVALID_ROOM');
+  const id = await f.start(a.device);
+  await f.req(`/runs/${id}/result`, a.device, scoredRuns[0]);
+  const run = f.store.attempts.get(id)!;
+  for (const [points, room] of [[765, 'orbit'], [1500, 'reef']] as const) {
+    Object.assign(run, { bossCleared: 0, cleared: points - 6 });
+    assert.equal((await choose(room)).data.error.code, 'ROOM_LOCKED');
+    run.cleared++;
+    assert.equal((await choose(room)).data.room, room);
+  }
+  run.status = 'void';
+  assert.equal((await f.req(path, a.mini)).data.room, 'home');
+  run.status = 'finished';
+  assert.equal((await f.req(path, a.mini)).data.room, 'reef');
+  await choose('home');
+  assert.equal((await f.req(path, a.mini)).data.room, 'home');
+});
+
+test('all growth responses share automatic Beijing stamps and grant the existing daily five points only once', async t => {
+  const sunday = Date.parse('2027-01-03T15:59:59.999Z');
+  t.mock.timers.enable({ apis: ['Date'], now: sunday });
+  const f = await fixture(t), owner = await f.player('daily'), other = await f.player('private');
+  const path = '/games/' + GAME_ID + '/growth';
+  const zero = { score: 0, attempted: 1, cleared: 0, bossCleared: 0, maxCombo: 0, perfects: 0, durationMs: 0 };
+  const settle = async () => {
+    const id = await f.start(owner.device);
+    assert.equal((await f.req('/runs/' + id + '/result', owner.device, zero)).status, 200);
+    return id;
+  };
+  const blank = Array(7).fill(false);
+  const stamped = { today: 6, days: [false, false, false, false, false, false, true] };
+  await settle();
+  await settle();
+  assert.deepEqual((await f.req(path, other.mini)).data.checkIn, { today: 6, days: blank });
+  for (const [suffix, body] of [
+    ['', undefined], ['/upgrade', { previous: '', part: 'S' }], ['/title', { titleId: null }],
+    ['/room', { room: 'home' }], ['/challenge', { kind: 'score', goal: 1, weekStartsAt: '2026-12-27T16:00:00.000Z' }],
+  ] as const) {
+    const response = await f.req(path + suffix, owner.mini, body);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.data.checkIn, stamped);
+    assert.equal(response.data.week.activeDays, 1);
+    assert.equal(response.data.workshop.points, 5);
+  }
+  t.mock.timers.tick(1);
+  const monday = (await f.req(path, owner.mini)).data;
+  assert.deepEqual(monday.checkIn, { today: 0, days: blank });
+  assert.equal(monday.week.activeDays, 0);
+  assert.equal(monday.workshop.points, 5);
+  await settle();
+  const fresh = (await f.req(path, owner.mini)).data;
+  assert.deepEqual(fresh.checkIn, { today: 0, days: [true, ...blank.slice(1)] });
+  assert.equal(fresh.workshop.points, 10);
+});
+
+test('forum titles use the existing unlock and explicit equip paths without adding points or public forum data', async t => {
+  const f = await fixture(t), owner = await f.player('forum-player');
+  const path = `/games/${GAME_ID}/growth`;
+  const wear = (titleId: string | null) => f.req(path + '/title', owner.mini, { titleId });
+  for (const id of ['author', 'neighbor']) assert.equal((await wear(id)).status, 409);
+  const runId = await f.start(owner.device);
+  await f.req('/runs/' + runId + '/result', owner.device, scoredRuns[0]);
+  const initial = (await f.req(path, owner.mini)).data;
+  f.store.forum.set(owner.user.id, { author: 1, neighbor: 1 });
+  const unlocked = (await f.req(path, owner.mini)).data;
+  assert.deepEqual(unlocked.newlyUnlocked, ['author', 'neighbor']);
+  assert.equal(unlocked.titleId, null);
+  assert.deepEqual(unlocked.workshop, initial.workshop);
+  assert.deepEqual(unlocked.week, initial.week);
+  f.store.forum.delete(owner.user.id);
+  for (const [id, title] of [['author', '开帖先锋'], ['neighbor', '热心邻鸭']]) {
+    const worn = await wear(id);
+    assert.equal(worn.status, 200);
+    assert.equal(worn.data.titleId, id);
+    assert.deepEqual(worn.data.newlyUnlocked, []);
+    for (const period of ['week', 'all']) {
+      const { data } = await f.req('/leaderboard?period=' + period);
+      assert.deepEqual(data.items[0], { rank: 1, userId: owner.user.id, nickname: '', avatarUrl: null,
+        score: scoredRuns[0].score, title, outfit: id });
+    }
+  }
+  await wear(null);
+  assert.equal('outfit' in (await f.req('/leaderboard')).data.items[0], false);
 });

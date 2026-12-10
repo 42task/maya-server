@@ -1,10 +1,66 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
+import type { PlayEvent } from '../../src/play-events.ts';
 import { randomBytes } from 'node:crypto';
-import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type SocialRank, type Binding, type Metrics, type Period, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
+import { ApiError, GAME_ID, cartridgePage, avatarPath, sameMetrics, weeklyCheckIn, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type Growth, type GrowthStats, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignUpdate } from '../../src/campaign.ts';
 
+import { resolveChallenge, type Choice } from '../../src/weekly-challenge.ts';
+import { album, checkTitle, equippedOutfit } from '../../src/achievements.ts';
+import { workshop, install, rooms, visibleRoom, glassesRequired, type Room, type WorkshopAction } from '../../src/workshop.ts';
 export class MemoryStore implements Store {
+  roomChoices = new Map<string, Room>();
+  titles = new Map<string, string>();
+  builds = new Map<string, string>();
+  achievements = new Map<string, Map<string, string>>();
+  forum = new Map<string, { author: number; neighbor: number }>();
+  challenges = new Map<string, Choice>();
+  async resultChallenge(id: string, runId: string, window: WeeklyResult) {
+    const run = this.attempts.get(runId), saved = this.challenges.get(id);
+    if (!saved || saved.weekStartsAt !== window.start || run?.userId !== id || run.gameId !== GAME_ID
+      || run.status !== 'finished' || !run.finishedAt || run.finishedAt < window.start || run.finishedAt >= window.end) return null;
+    return resolveChallenge(await this.growth(id), saved);
+  }
+  playEvents = new Map<string, number>();
+  async recordPlayEvent(id: string, event: PlayEvent) {
+    const now = Date.now();
+    const key = [id, new Date(now + 28800000).toISOString().slice(0, 10), event].join('/');
+    this.playEvents.set(key, Math.min(this.playEvents.get(key) ?? now, now));
+  }
+  async progress(id: string, action?: WorkshopAction) {
+    if (!this.deviceBindings.has(id) && !this.rokidBindings.has(id)) {
+      if (!action || !('titleId' in action) || action.titleId !== null) throw glassesRequired();
+      this.titles.set(id, null);
+      return { titleId: null };
+    }
+    const growth = await this.growth(id);
+    const edit = action && 'challenge' in action ? action.challenge : undefined;
+    const challenge = resolveChallenge(growth, this.challenges.get(id), edit);
+    if (edit?.kind) this.challenges.set(id, edit);
+    else if (edit) this.challenges.delete(id);
+    let builds = this.builds.get(id) ?? '';
+    if (action && 'part' in action) builds = install(workshop(growth, builds), action.previous, action.part);
+    const forum = this.forum.get(id) ?? { author: 0, neighbor: 0 };
+    const unlocked = new Map(this.achievements.get(id));
+    const newlyUnlocked = album(growth.all, builds, unlocked, forum).filter(a => !a.unlockedAt && a.value >= a.goal).map(a => a.id);
+    for (const key of newlyUnlocked) unlocked.set(key, new Date().toISOString());
+    if (action && 'titleId' in action) {
+      checkTitle(action.titleId, unlocked);
+      if (action.titleId) this.titles.set(id, action.titleId);
+      else this.titles.delete(id);
+    }
+    const state = workshop(growth, builds);
+    const requested = action && 'room' in action ? action.room : undefined;
+    const room = visibleRoom(state.level, this.roomChoices.get(id) ?? 'home', requested);
+    if (requested) this.roomChoices.set(id, requested);
+    this.achievements.set(id, unlocked);
+    this.builds.set(id, builds);
+    const recent = growth.week.runs === 0 && growth.all.runs >= 3 && !challenge
+      ? (await this.cartridges(id, growth.weekStartsAt)).items[0] : undefined;
+    const previousWeekBest = recent ? { monday: recent.monday, bestScore: recent.bestScore } : null;
+    return { ...growth, challenge, previousWeekBest, room, rooms, workshop: state, achievements: album(growth.all, builds, unlocked, forum),
+      titleId: this.titles.get(id) ?? null, newlyUnlocked };
+  }
   avatarObjects = new Map<string, string>();
   accounts = new Map<string, User>();
   identities = new Map<string, string>();
@@ -60,10 +116,12 @@ export class MemoryStore implements Store {
     return authority?.userId !== userId || (userId === viewerId && authority.active &&
       appId === includeSelfForAppId && !!this.accounts.get(userId)?.phone);
   }
-  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all', includeSelfForAppId?: string) {
+  async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: 'all' | 'week' = 'all', includeSelfForAppId?: string) {
     const window = weekWindow(), start = Date.parse(window.start), end = Date.parse(window.end);
     const counts = new Map<string, number>();
-    const events = [...this.referrals.values()].filter(referral => referral.qualifiedAt).map(referral => ({ ownerId: referral.inviterId, at: referral.qualifiedAt! }));
+    const events = metric === 'likes'
+      ? [...this.shareLikes.values()].map(like => ({ ownerId: like.ownerId, at: like.createdAt }))
+      : [...this.referrals.values()].filter(referral => referral.qualifiedAt).map(referral => ({ ownerId: referral.inviterId, at: referral.qualifiedAt! }));
     for (const event of events) {
       if (!this.canRank(event.ownerId, userId, includeSelfForAppId)) continue;
       const at = Date.parse(event.at);
@@ -80,6 +138,7 @@ export class MemoryStore implements Store {
   async personalStats(userId: string) {
     const state = this.campaigns.get(userId)?.progress.state;
     return { likeCount: [...this.shareLikes.values()].filter(like => like.ownerId === userId).length,
+      ...(equippedOutfit(this.titles.get(userId)).outfit ? { hasPublicOutfit: true as const } : {}),
       campaignProgress: state ? { loop: state.loop, chapter: state.chapter, offset: state.offset } : null };
   }
   async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
@@ -237,6 +296,43 @@ export class MemoryStore implements Store {
       rank: me?.rank ?? null, beatenUsers: me ? ranked.filter(row => row.score < me.score).length : 0,
       improved: !replayed && !!me && result.score > previousBestScore } satisfies WeeklyResult;
   }
+  async cartridges(userId: string, beforeUtc: string) {
+    if (!this.deviceBindings.has(userId) && !this.rokidBindings.has(userId)) throw glassesRequired();
+    const weeks = new Map<string, PersonalRun[]>();
+    const localDay = (iso: string) => new Date(Date.parse(iso) + 8 * 3_600_000).toISOString().slice(0, 10);
+    for (const run of await this.personalRuns(userId, Number.MAX_SAFE_INTEGER, 'all')) {
+      if (run.finishedAt >= beforeUtc) continue;
+      const monday = localDay(weekWindow(Date.parse(run.finishedAt)).start);
+      const rows = weeks.get(monday) ?? [];
+      rows.push(run);
+      weeks.set(monday, rows);
+    }
+    return cartridgePage([...weeks.keys()].sort().reverse().map(monday => {
+      const rows = weeks.get(monday)!;
+      return {
+        monday, runs: rows.length, activeDays: new Set(rows.map(r => localDay(r.finishedAt))).size,
+        maxCombo: rows.reduce((n, r) => Math.max(n, r.maxCombo), 0), bestScore: rows[0].score,
+        bossCleared: Math.min(Number.MAX_SAFE_INTEGER, rows.reduce((n, r) => n + (r.bossCleared ?? 0), 0)),
+      };
+    }));
+  }
+  async growth(userId: string): Promise<Growth> {
+    const now = Date.now(), { start, end } = weekWindow(now);
+    const runs = await this.personalRuns(userId, Number.MAX_SAFE_INTEGER, 'all');
+    const bucket = (items: PersonalRun[]): GrowthStats => {
+      const sum = (key: 'cleared' | 'bossCleared' | 'perfects') =>
+        Math.min(Number.MAX_SAFE_INTEGER, items.reduce((n, item) => n + (item[key] ?? 0), 0));
+      return {
+        runs: items.length, activeDays: new Set(items.map(item => Math.floor((Date.parse(item.finishedAt) + 28_800_000) / 86_400_000))).size,
+        cleared: sum('cleared'), bossCleared: sum('bossCleared'), perfects: sum('perfects'),
+        maxCombo: items.reduce((n, item) => Math.max(n, item.maxCombo), 0), bestScore: items[0]?.score ?? 0,
+      };
+    };
+    const week = runs.filter(r => r.finishedAt >= start && r.finishedAt < end);
+    const monday = Date.parse(start);
+    const mask = week.reduce((days, run) => days | (1 << Math.floor((Date.parse(run.finishedAt) - monday) / 86_400_000)), 0);
+    return { all: bucket(runs), week: bucket(week), weekStartsAt: start, checkIn: weeklyCheckIn(now, start, mask) };
+  }
   async personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]> {
     const { start, end } = weekWindow();
     const own = [...this.attempts.values()]
@@ -265,11 +361,13 @@ export class MemoryStore implements Store {
   }
   async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all', includeSelfForAppId?: string) {
     const window = weekWindow();
-    const ranked = this.scoreRanks(period, window, userId, includeSelfForAppId);
+    const ranked = this.scoreRanks(period, window, userId, includeSelfForAppId)
+      .map(row => ({ ...row, ...equippedOutfit(this.titles.get(row.userId)) }));
     const own = ranked.find(rank => rank.userId === userId);
     const me = own ? { ...own, ...(period === 'week' ? { beatenUsers: ranked.filter(row => row.score < own.score).length } : {}) } : null;
     const view = me && includeSelfForAppId && this.adminAuthorities.get(includeSelfForAppId)?.userId === me.userId ? { privateView: true as const } : {};
-    return { period, items: ranked.slice(0, limit), me, ...view, ...(period === 'week' ? { window } : {}) };
+    const higher = own && includeSelfForAppId ? ranked.findLast(row => row.score > own.score) : undefined;
+    return { period, items: ranked.slice(0, limit), me, ...(higher ? { nextHigherScore: higher.score } : {}), ...view, ...(period === 'week' ? { window } : {}) };
   }
   async overview() {
     const boundOwners = new Set([...this.rokidBindings.keys(), ...this.deviceBindings.keys()]);

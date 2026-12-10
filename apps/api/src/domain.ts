@@ -12,13 +12,36 @@ export class ApiError extends Error {
 export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number; avatarUrl?: string | null }
 export interface InviteStats { inviteCode: string; invitedCount: number }
 export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean; avatarUrl?: string | null }
-export interface PersonalStats { likeCount: number; campaignProgress: Pick<CampaignState, 'loop' | 'chapter' | 'offset'> | null }
+export type SocialMetric = 'likes' | 'invites';
+export interface PersonalStats { hasPublicOutfit?: true; likeCount: number; campaignProgress: Pick<CampaignState, 'loop' | 'chapter' | 'offset'> | null }
 export interface SocialRank { rank: number; userId: string; nickname: string; count: number; avatarUrl?: string | null }
 export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string; deviceBindingId?: string; deviceSigning?: boolean }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
 export interface Metrics { score: number; attempted: number; cleared: number; bossCleared?: number; maxCombo: number; perfects: number; durationMs: number }
 export interface Run extends Metrics { id: string; userId: string; sessionHash: string; gameId: string; status: 'started' | 'finished' | 'void'; createdAt: string; finishedAt?: string; nickname?: string; avatarUrl?: string | null }
 export interface PersonalRun extends Metrics { runId: string; rank: number; finishedAt: string }
+export interface GrowthStats {
+  runs: number; activeDays: number; cleared: number; bossCleared: number; perfects: number; maxCombo: number; bestScore: number;
+}
+export interface Growth {
+  all: GrowthStats; week: GrowthStats; weekStartsAt: string;
+  checkIn: { today: number; days: boolean[] };
+}
+
+export function weeklyCheckIn(now: number, start: string, dayMask: number): Growth['checkIn'] {
+  return {
+    today: Math.floor((now - Date.parse(start)) / 86_400_000),
+    days: Array.from({ length: 7 }, (_, day) => (dayMask & (1 << day)) !== 0),
+  };
+}
+export interface Cartridge extends Pick<GrowthStats, 'runs' | 'activeDays' | 'bossCleared' | 'maxCombo' | 'bestScore'> {
+  monday: string;
+}
+export const CARTRIDGE_PAGE_SIZE = 8;
+export function cartridgePage(rows: Cartridge[]) {
+  const items = rows.slice(0, CARTRIDGE_PAGE_SIZE);
+  return { items, nextBefore: rows.length > items.length ? items[items.length - 1].monday : null };
+}
 export type Period = 'all' | 'week';
 // Asia/Shanghai has a fixed UTC+08 offset. Weeks start Monday 00:00 local time.
 export function weekWindow(now = Date.now()) {
@@ -26,7 +49,7 @@ export function weekWindow(now = Date.now()) {
   const monday = Date.UTC(local.getUTCFullYear(), local.getUTCMonth(), local.getUTCDate() - (local.getUTCDay() + 6) % 7) - 8 * 3_600_000;
   return { start: new Date(monday).toISOString(), end: new Date(monday + 7 * 86_400_000).toISOString() };
 }
-export interface Rank { rank: number; userId: string; nickname: string; score: number; beatenUsers?: number; avatarUrl?: string | null }
+export interface Rank { rank: number; userId: string; nickname: string; score: number; beatenUsers?: number; title?: string; outfit?: string; avatarUrl?: string | null }
 export interface WeeklyResult {
   period: 'week'; start: string; end: string; score: number; rank: number | null;
   previousBestScore: number; improved: boolean; beatenUsers: number;
@@ -38,6 +61,17 @@ export function normalizePhone(value: string): string | null {
   const normal = /^1\d{10}$/.test(clean) ? '+86' + clean : clean;
   return /^\+[1-9]\d{6,14}$/.test(normal) ? normal : null;
 }
+// Mask historical nicknames at public display time, including forum snapshots.
+// Preserve ordinary digits, punctuation and the owner's editable profile.
+export function publicNickname(nickname: string): string {
+  const gap = String.raw`[\s().（）．\p{Pd}]*`;
+  const digit = '[0-9０-９]';
+  const international = '[+＋]' + gap + '[1-9１-９](?:' + gap + digit + '){6,14}';
+  const mobile = '[1１]' + gap + '[3-9３-９](?:' + gap + digit + '){9}';
+  return nickname.replace(new RegExp(international + '|' + mobile, 'gu'), candidate =>
+    '****' + candidate.normalize('NFKC').replace(/\D/g, '').slice(-4));
+}
+
 export function publicUser(user: User) {
   const phone = user.phone;
   return { id: user.id, nickname: user.nickname, avatarUrl: user.avatarUrl ?? null, phoneVerified: !!phone,
@@ -71,7 +105,7 @@ export interface Store {
   invites(userId: string): Promise<InviteStats>;
   shareCard(shareCode: string, viewerId: string | null): Promise<ShareCard | null>;
   likeShare(shareCode: string, userId: string): Promise<ShareCard>;
-  inviteLeaderboard(userId: string | null, limit: number, period?: Period, includeSelfForAppId?: string): Promise<{ items: SocialRank[]; me: SocialRank | null; privateView?: true }>;
+  socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period?: Period, includeSelfForAppId?: string): Promise<{ items: SocialRank[]; me: SocialRank | null; privateView?: true }>;
   user(id: string): Promise<User | null>;
   personalStats(userId: string): Promise<PersonalStats>;
   updatePhone(id: string, phone: string): Promise<User>;
@@ -94,8 +128,14 @@ export interface Store {
   createRun(userId: string, sessionHash: string, signed?: boolean): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics, signed?: boolean): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;
+  cartridges(userId: string, beforeUtc: string): Promise<ReturnType<typeof cartridgePage>>;
+  resultChallenge(userId: string, runId: string, window: WeeklyResult): Promise<import('./weekly-challenge.ts').Challenge | null>;
+  recordPlayEvent(userId: string, event: import('./play-events.ts').PlayEvent): Promise<void>;
+  growth(userId: string): Promise<Growth>;
+  progress(userId: string, action?: import('./workshop.ts').WorkshopAction): Promise<import('./workshop.ts').Progress | { titleId: null }>;
+
   bestScore(userId: string): Promise<number>;
-  leaderboard(userId: string | null, limit: number, period?: Period, includeSelfForAppId?: string): Promise<{ items: Rank[]; me: Rank | null; privateView?: true; window?: { start: string; end: string } }>;
+  leaderboard(userId: string | null, limit: number, period?: Period, includeSelfForAppId?: string): Promise<{ items: Rank[]; me: Rank | null; nextHigherScore?: number; privateView?: true; window?: { start: string; end: string } }>;
   overview(): Promise<{ users: number; verifiedUsers: number; boundDevices: number; submittedRuns: number }>;
   users(limit: number): Promise<User[]>;
   runs(limit: number): Promise<Run[]>;

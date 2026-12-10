@@ -1,7 +1,11 @@
+import { playEvent } from './play-events.ts';
+import { challengeInput } from './weekly-challenge.ts';
+import { titleInput } from './achievements.ts';
+import { roomInput, upgradeInput } from './workshop.ts';
 import express, { type Request, type Response, type NextFunction } from 'express';
 import QRCode from 'qrcode';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { ApiError, GAME_ID, AVATAR_ORIGIN, hash, secret, metrics, publicUser, stringField, type Store, type Tickets, type WeChat, type RokidVerifier, type Session, type User } from './domain.ts';
+import { ApiError, GAME_ID, weekWindow, AVATAR_ORIGIN, hash, secret, metrics, publicNickname, publicUser, stringField, type Store, type Tickets, type WeChat, type RokidVerifier, type Session, type User } from './domain.ts';
 import { registerAdminAuth, type AdminLoginOptions } from './admin-auth.ts';
 import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.ts';
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
@@ -42,6 +46,19 @@ function limitParam(value: unknown, fallback: number, max: number) {
   if (value === undefined) return fallback;
   if (typeof value !== 'string' || !/^\d{1,3}$/.test(value) || Number(value) < 1 || Number(value) > max) throw new ApiError(422, 'INVALID_LIMIT', '查询条数无效');
   return Number(value);
+}
+// Convert a Beijing Monday cursor to the exclusive UTC database boundary.
+function cartridgeBefore(value: unknown) {
+  const { end } = weekWindow();
+  if (value === undefined) return end;
+  if (typeof value === 'string' && /^[1-9]\d{3}-\d{2}-\d{2}$/.test(value)) {
+    const date = new Date(value + 'T00:00:00Z');
+    if (date.getUTCDay() === 1 && date.toISOString().slice(0, 10) === value) {
+      const boundary = new Date(value + 'T00:00:00+08:00').toISOString();
+      return boundary < end ? boundary : end;
+    }
+  }
+  throw new ApiError(422, 'INVALID_BEFORE', '请选择有效的周一日期');
 }
 function periodParam(value: unknown) {
   const period = value ?? 'all';
@@ -93,6 +110,13 @@ export function createApp(o: AppOptions) {
     res.json({ ok: true });
   });
   const isAvatarUpload = (req: Request) => req.method === 'POST' && req.path === PREFIX + '/me/avatar';
+  const eventPath = '/games/:gameId/play-events';
+  // JSON.parse collapses duplicate keys. A single allowed string field can
+  // never contain a comma, so detect additional pairs before decoding.
+  const extraEventFields = new WeakSet<object>();
+  app.post(PREFIX + eventPath, express.json({ limit: '256b', verify(req, _res, bytes) {
+    if (bytes.includes(',')) extraEventFields.add(req);
+  } }));
   const bodyDigests = new WeakMap<object, string>();
   const emptyBodyDigest = deviceBodyDigest(Buffer.alloc(0));
   const jsonBody = express.json({ limit: '12kb', verify(req, _res, raw) { bodyDigests.set(req, deviceBodyDigest(raw)); } });
@@ -168,6 +192,8 @@ export function createApp(o: AppOptions) {
   const setAdminCookie = (res: Response, value: string, maxAge: number) => res.cookie(COOKIE, value, { httpOnly: true, secure: origin.protocol === 'https:', sameSite: 'strict', path: PREFIX + '/admin', maxAge });
   const withAvatar = <T extends { avatarUrl?: string | null }>(value: T) => ({ ...value,
     avatarUrl: typeof value.avatarUrl === 'string' && /^\/avatars\/[1-9][0-9]{0,19}\/[a-f0-9]{64}\.webp$/.test(value.avatarUrl) ? AVATAR_ORIGIN + value.avatarUrl : null });
+  const publicPlayer = <T extends { nickname: string; avatarUrl?: string | null }>(value: T) =>
+    withAvatar({ ...value, nickname: publicNickname(value.nickname) });
   const presentUser = (user: User) => withAvatar(publicUser(user));
   const avatarBody = express.raw({ type: () => true, limit: AVATAR_BODY_LIMIT, inflate: false });
 
@@ -269,19 +295,19 @@ export function createApp(o: AppOptions) {
     const { inviteCode } = await o.store.invites(user.id);
     const card = await o.store.shareCard(inviteCode, user.id);
     if (!card) throw new Error('Unable to load own share card');
-    return withAvatar(card);
+    return publicPlayer(card);
   });
   route('get', '/shares/:shareCode', async req => {
     const viewerId = req.headers.authorization ? (await account(req, ['mini'])).user.id : null;
     const card = await o.store.shareCard(shareCode(req.params.shareCode), viewerId);
     if (!card) throw new ApiError(404, 'SHARE_NOT_FOUND', '分享卡片不存在');
-    return withAvatar(card);
+    return publicPlayer(card);
   });
   route('post', '/shares/:shareCode/likes', async req => {
     const { user } = await account(req, ['mini']);
     await o.tickets.limit('share-like:' + user.id, 30, 60);
     await ipLimit(req, 'share-like', 120);
-    return withAvatar(await o.store.likeShare(shareCode(req.params.shareCode), user.id));
+    return publicPlayer(await o.store.likeShare(shareCode(req.params.shareCode), user.id));
   });
   route('get', '/me', async req => {
     const { user, session } = await account(req);
@@ -501,6 +527,51 @@ export function createApp(o: AppOptions) {
     return announcementStore().list(o.appId, announcementCursor(req.query.cursor));
   });
 
+  route('post', eventPath, async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('play-events:' + user.id, 60, 60);
+    const event = playEvent(req.body, extraEventFields.has(req) || req.originalUrl.includes('?'));
+    await o.store.recordPlayEvent(user.id, event);
+    return { ok: true };
+  });
+  route('get', '/games/:gameId/cartridges', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('cartridges:' + user.id, 60, 60);
+    return o.store.cartridges(user.id, cartridgeBefore(req.query.before));
+  });
+  route('get', '/games/:gameId/growth', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('growth:' + user.id, 60, 60);
+    return o.store.progress(user.id);
+  });
+  route('post', '/games/:gameId/growth/room', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('room:' + user.id, 30, 60);
+    return o.store.progress(user.id, { room: roomInput(req.body?.room) });
+  });
+  route('post', '/games/:gameId/growth/challenge', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('challenge:' + user.id, 30, 60);
+    const challenge = challengeInput(req.body?.kind, req.body?.goal, req.body?.weekStartsAt, req.body?.previous);
+    return o.store.progress(user.id, { challenge });
+  });
+  route('post', '/games/:gameId/growth/title', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('title:' + user.id, 30, 60);
+    return o.store.progress(user.id, { titleId: titleInput(req.body?.titleId) });
+  });
+  route('post', '/games/:gameId/growth/upgrade', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req, ['mini']);
+    await o.tickets.limit('upgrade:' + user.id, 30, 60);
+    return o.store.progress(user.id, upgradeInput(req.body?.previous, req.body?.part));
+  });
   route('get', '/games/:gameId/runs', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req);
@@ -520,8 +591,17 @@ export function createApp(o: AppOptions) {
     const signed = await verifyDeviceWrite(req, session, true);
     const runId = validId(req.params.runId); const result = metrics(req.body);
     const weekly = await o.store.finishRun(runId, user.id, session.hash, result, signed);
-    const [bestScore, board] = await Promise.all([o.store.bestScore(user.id), o.store.leaderboard(user.id, 1)]);
-    return { runId, score: result.score, bestScore, rank: board.me?.rank ?? null, weekly };
+    // Settlement is committed. A slow or unavailable optional hint must not turn it into a retry.
+    const hint = async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([o.store.resultChallenge(user.id, runId, weekly),
+          new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 250); })]);
+      } catch { return null; } finally { clearTimeout(timer); }
+    };
+    const [bestScore, board, challenge] = await Promise.all([o.store.bestScore(user.id), o.store.leaderboard(user.id, 1), hint()]);
+    return { runId, score: result.score, bestScore, rank: board.me?.rank ?? null, weekly, cartridgeSaved: true,
+      ...(challenge ? { challenge } : {}) };
   });
   async function hasLeaderboardCallPermission(userId: string) {
     if (!o.adminLogin) return false;
@@ -538,26 +618,24 @@ export function createApp(o: AppOptions) {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const period = periodParam(req.query.period);
     const metric = req.query.metric ?? 'score';
-    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜或邀请榜');
+    if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜、点赞榜或邀请榜');
     const viewer = req.headers.authorization ? await account(req) : null;
     const userId = viewer?.user.id ?? null;
     const includeSelfForAppId = viewer?.session.kind === 'mini' && req.query.includeSelf === 'true' ? o.appId : undefined;
     const limit = limitParam(req.query.limit, leaderboardPageSize, 100);
-    // Older mini builds still request this option. Share likes remain available on player cards.
-    if (metric === 'likes') return { metric, period, items: [], me: null };
     const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period, includeSelfForAppId)
-      : await o.store.inviteLeaderboard(userId, limit, period, includeSelfForAppId);
-    const canCallPlayers = Boolean(userId && includeSelfForAppId && await hasLeaderboardCallPermission(userId));
+      : await o.store.socialLeaderboard(userId, limit, metric, period, includeSelfForAppId);
+    const canCallPlayers = Boolean(metric !== 'likes' && userId && includeSelfForAppId && await hasLeaderboardCallPermission(userId));
     const repository = o.adminLogin?.repository;
     const phones = repository && userId && canCallPlayers && req.query.includeContacts === 'true'
       ? await repository.leaderboardPlayerPhones(o.appId, userId, board.items.slice(0, leaderboardPageSize).map(row => row.userId))
       : null;
     const items = board.items.map(row => {
       const phoneNumber = phones?.get(row.userId);
-      return withAvatar(phoneNumber ? { ...row, phoneNumber } : row);
+      return publicPlayer(phoneNumber ? { ...row, phoneNumber } : row);
     });
     return { ...board, ...(canCallPlayers ? { canCallPlayers: true } : {}),
-      items, me: board.me ? withAvatar(board.me) : null, metric, period };
+      items, me: board.me ? publicPlayer(board.me) : null, metric, period };
   });
   route('post', '/leaderboard/players/:id/phone', async req => {
     const { user } = await account(req, ['mini']);
@@ -573,7 +651,7 @@ export function createApp(o: AppOptions) {
     const unavailable = () => new ApiError(404, 'LEADERBOARD_PLAYER_UNAVAILABLE', '当前榜单玩家暂无可拨打的号码');
     if (typeof targetId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(targetId) || targetId === user.id) throw unavailable();
     const board = metric === 'score' ? await o.store.leaderboard(user.id, leaderboardPageSize, period, o.appId)
-      : await o.store.inviteLeaderboard(user.id, leaderboardPageSize, period, o.appId);
+      : await o.store.socialLeaderboard(user.id, leaderboardPageSize, 'invites', period, o.appId);
     if (!board.items.some(item => item.userId === targetId)) throw unavailable();
     const phoneNumber = await repository.leaderboardPlayerPhone(o.appId, user.id, targetId);
     if (!phoneNumber) throw unavailable();

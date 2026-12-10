@@ -193,6 +193,32 @@ test('score submission binds to both account and device session; exact retry suc
   assert.equal((await f.req('/leaderboard')).data.me, null);
 });
 
+test('public score and social rows and share cards mask phone nicknames while owners can edit the original', async t => {
+  const f = await fixture(t), owner = await f.login('masked', true);
+  const token = owner.accessToken, eye = await f.device(token);
+  await f.run(eye.accessToken);
+  const nickname = '玩家 ＋８６ １３８-００１３-８０００';
+  const edited = await f.req('/me', { token, method: 'PATCH', body: { nickname } });
+  assert.equal(edited.data.user.nickname, nickname);
+  const card = (await f.req('/shares/me', { token })).data;
+  const path = '/shares/' + card.shareCode;
+  const friend = await f.login('friend', true, card.shareCode);
+  await f.device(friend.accessToken);
+  assert.equal(card.nickname, '玩家 ****8000');
+  assert.equal((await f.req(path)).data.nickname, card.nickname);
+  assert.equal((await f.req(path + '/likes', { token: friend.accessToken, method: 'POST', body: {} })).data.nickname, card.nickname);
+  for (const metric of ['score', 'likes', 'invites']) {
+    const board = '/leaderboard?metric=' + metric;
+    assert.equal((await f.req(board)).data.items[0].nickname, card.nickname);
+    assert.equal((await f.req(board + '&period=week', { token })).data.me.nickname, card.nickname);
+  }
+  for (const [raw, shown] of [['鸭13800138000号', '鸭****8000号'], ['duck +1 (202) 555-0123', 'duck ****0123'],
+    ['鸭队 2026-12-11', '鸭队 2026-12-11'], ['编号 12345678901', '编号 12345678901']]) {
+    await f.req('/me', { token, method: 'PATCH', body: { nickname: raw } });
+    assert.equal((await f.req(path)).data.nickname, shown);
+  }
+});
+
 test('weekly result progress counts strictly lower public users, excludes staff and ties, and survives a limited board', async t => {
   const f = await fixture(t);
   const staff = await f.login('weekly-staff', true), staffEye = await f.device(staff.accessToken);
@@ -230,6 +256,7 @@ test('weekly result progress counts strictly lower public users, excludes staff 
 test('zero-score first participation never produces an improvement congratulations', async t => {
   const f = await fixture(t); const owner = await f.login('weekly-zero', true), eye = await f.device(owner.accessToken);
   const submitted = await f.run(eye.accessToken, { score: 0, attempted: 1, cleared: 0, maxCombo: 0, perfects: 0, durationMs: 1000 });
+  assert.equal(submitted.data.cartridgeSaved, true);
   assert.equal(submitted.data.weekly.rank, 1); assert.equal(submitted.data.weekly.score, 0);
   assert.equal(submitted.data.weekly.improved, false); assert.equal(submitted.data.weekly.beatenUsers, 0);
 });
@@ -241,6 +268,9 @@ test('parallel exact submissions acknowledge a weekly improvement only once', as
     method: 'POST', token: eye.accessToken, body: RESULT,
   })));
   assert.ok(replies.every(reply => reply.status === 200));
+  assert.ok(replies.every(reply => reply.data.runId === start.data.runId && reply.data.cartridgeSaved === true));
+  const archive = await f.req('/games/leqi-manufacturing/cartridges', { token: owner.accessToken });
+  assert.equal(archive.data.items[0].runs, 1);
   assert.equal(replies.filter(reply => reply.data.weekly.improved).length, 1);
   assert.equal(f.store.attempts.size, 1);
 });

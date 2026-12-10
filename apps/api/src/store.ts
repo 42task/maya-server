@@ -1,7 +1,11 @@
+import { recordPlayEvent, type PlayEvent } from './play-events.ts';
+import { challengeStatus, resolveChallenge } from './weekly-challenge.ts';
+import { album, checkTitle, equippedOutfit } from './achievements.ts';
+import { workshop, install, rooms, visibleRoom, glassesRequired, type WorkshopAction, type Progress } from './workshop.ts';
 import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql2/promise';
 import { randomBytes } from 'node:crypto';
+import { ApiError, GAME_ID, CARTRIDGE_PAGE_SIZE, cartridgePage, avatarPath, sameMetrics, weeklyCheckIn, weekWindow, type Metrics, type Period, type Growth, type GrowthStats, type PersonalRun, type PersonalStats, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 import { signatureRequired } from './device-security.ts';
-import { ApiError, GAME_ID, avatarPath, sameMetrics, weekWindow, type Metrics, type Period, type PersonalRun, type PersonalStats, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
 
 type Row = RowDataPacket & Record<string, any>;
@@ -11,7 +15,10 @@ export const userRow = (r: Row): User => ({ id: String(r.id), nickname: r.nickna
 const metricRow = (r: Row): Metrics => ({ score: Number(r.score), attempted: Number(r.attempted), cleared: Number(r.cleared), bossCleared: Number(r.boss_cleared ?? 0), maxCombo: Number(r.max_combo), perfects: Number(r.perfects), durationMs: Number(r.duration_ms) });
 const runRow = (r: Row): Run => ({ id: r.id, userId: String(r.user_id), sessionHash: r.session_hash, gameId: r.game_id, status: r.status,
   ...metricRow(r), createdAt: iso(r.created_at), ...(r.finished_at ? { finishedAt: iso(r.finished_at) } : {}), nickname: r.nickname, avatarUrl: avatarPath(r.avatar_hash, String(r.user_id)) });
-const rankRow = (r: Row): Rank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, score: Number(r.score), avatarUrl: avatarPath(r.avatar_hash, String(r.user_id)) });
+const rankRow = (r: Row): Rank => {
+  return { rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, score: Number(r.score),
+    avatarUrl: avatarPath(r.avatar_hash, String(r.user_id)), ...equippedOutfit(r.title_id) };
+};
 const socialRankRow = (r: Row): SocialRank => ({ rank: Number(r.rank), userId: String(r.user_id), nickname: r.nickname, count: Number(r.count), avatarUrl: avatarPath(r.avatar_hash, String(r.user_id)) });
 const rokidConflict = () => new ApiError(409, 'ROKID_ALREADY_BOUND', '这个微信或乐奇账号已绑定，请先解除原绑定');
 const rokidNotBound = () => new ApiError(404, 'ROKID_NOT_BOUND', '当前账号尚未建立乐奇绑定');
@@ -52,6 +59,80 @@ export class MysqlStore implements Store {
     // MAX(score) sees a finish committed while a void operation waited for it.
     try { await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); await db.beginTransaction(); const value = await fn(db); await db.commit(); return value; }
     catch (error) { await db.rollback(); throw error; } finally { db.release(); }
+  }
+  recordPlayEvent(userId: string, event: PlayEvent) {
+    return recordPlayEvent(this.pool, userId, event);
+  }
+  async progress(userId: string, action?: WorkshopAction): Promise<Progress | { titleId: null }> {
+    return this.transaction(async db => {
+      // Serialize with result settlement, voids and other devices. Historical achievements
+      // receive their first sync time, without adding work to the glasses settlement path.
+      await this.rows('SELECT id FROM game_user WHERE id=? FOR UPDATE', [userId], db);
+      // Binding changes take this same account lock. After unlinking, the
+      // owner can still remove their public title without syncing the album.
+      if (!await this.hasGlassesBinding(userId, db)) {
+        if (!action || !('titleId' in action) || action.titleId !== null) throw glassesRequired();
+        await db.execute('UPDATE game_workshop SET title_id=NULL WHERE user_id=?', [userId]);
+        return { titleId: null };
+      }
+      // Read database time after acquiring the lock, as in finishRun. A queued
+      // Sunday edit must not overwrite Monday's selection.
+      // Start both existence checks at this account's covering index. Scanning
+      // the board or joining all replies to their parents would hold up saves.
+      const saved = (await this.rows(`SELECT UTC_TIMESTAMP(3) AS stamp,w.builds,w.title_id,w.room,c.week_start,c.kind,c.goal,
+        EXISTS (SELECT 1 FROM game_design_feedback f FORCE INDEX (ix_feedback_achievement)
+          WHERE f.user_id=u.id AND f.status='approved' AND f.deleted_at IS NULL
+            AND f.parent_id IS NULL AND f.published_at IS NOT NULL) AS has_topic,
+        EXISTS (SELECT STRAIGHT_JOIN 1 FROM game_design_feedback f FORCE INDEX (ix_feedback_achievement)
+          JOIN game_design_feedback p ON p.id=f.parent_id
+          JOIN game_user owner ON owner.id=p.user_id AND owner.appid=u.appid
+          WHERE f.user_id=u.id AND f.status='approved' AND f.deleted_at IS NULL AND f.published_at IS NOT NULL
+            AND f.parent_id IS NOT NULL AND p.user_id<>u.id AND p.parent_id IS NULL
+            AND p.status='approved' AND p.deleted_at IS NULL AND p.published_at IS NOT NULL) AS has_reply
+        FROM game_user u LEFT JOIN game_workshop w ON w.user_id=u.id
+        LEFT JOIN game_weekly_challenge c ON c.user_id=u.id WHERE u.id=?`, [userId], db))[0];
+      const forum = { author: Number(saved.has_topic), neighbor: Number(saved.has_reply) };
+      const growth = await this.growth(userId, db, Date.parse(iso(saved.stamp)));
+      const edit = action && 'challenge' in action ? action.challenge : undefined;
+      const challenge = resolveChallenge(growth, saved.kind ? {
+        kind: saved.kind, goal: Number(saved.goal), weekStartsAt: iso(saved.week_start),
+      } : undefined, edit);
+      if (edit && challenge) {
+        const values = [sqlDate(challenge.weekStartsAt), challenge.kind, challenge.goal];
+        await db.execute(
+          'INSERT INTO game_weekly_challenge(user_id,week_start,kind,goal) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE week_start=?,kind=?,goal=?',
+          [userId, ...values, ...values]);
+      } else if (edit) await db.execute('DELETE FROM game_weekly_challenge WHERE user_id=?', [userId]);
+      let builds: string = saved?.builds ?? '';
+      if (action && 'part' in action) builds = install(workshop(growth, builds), action.previous, action.part);
+      const rows = await this.rows('SELECT achievement_id,unlocked_at FROM game_achievement WHERE user_id=?', [userId], db);
+      const unlocked = new Map<string, string>(rows.map(row => [row.achievement_id, iso(row.unlocked_at)]));
+      const newlyUnlocked = album(growth.all, builds, unlocked, forum)
+        .filter(item => !item.unlockedAt && item.value >= item.goal).map(item => item.id);
+      if (newlyUnlocked.length) {
+        const now = iso((await this.rows('SELECT UTC_TIMESTAMP(3) AS stamp', [], db))[0].stamp);
+        await db.execute('INSERT INTO game_achievement(user_id,achievement_id,unlocked_at) VALUES ' +
+          newlyUnlocked.map(() => '(?,?,?)').join(','), newlyUnlocked.flatMap(id => [userId, id, sqlDate(now)]));
+        for (const id of newlyUnlocked) unlocked.set(id, now);
+      }
+      let titleId: string | null = unlocked.has(saved?.title_id) ? saved.title_id : null;
+      if (action && 'titleId' in action) {
+        checkTitle(action.titleId, unlocked);
+        titleId = action.titleId;
+      }
+      const state = workshop(growth, builds);
+      const requested = action && 'room' in action ? action.room : undefined;
+      const room = visibleRoom(state.level, saved.room ?? 'home', requested);
+      if (action && !edit) {
+        const values = [builds, titleId, requested ?? saved.room ?? 'home'];
+        await db.execute(
+          'INSERT INTO game_workshop (user_id,builds,title_id,room) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE builds=?,title_id=?,room=?',
+          [userId, ...values, ...values]);
+      }
+      const previousWeekBest = growth.week.runs === 0 && growth.all.runs >= 3 && !challenge
+        ? await this.previousWeekBest(userId, growth.weekStartsAt, db) : null;
+      return { ...growth, challenge, previousWeekBest, room, rooms, workshop: state, achievements: album(growth.all, builds, unlocked, forum), titleId, newlyUnlocked };
+    });
   }
   async ping() { await this.rows('SELECT 1'); }
   async login(appId: string, openid: string, inviteCode?: string) {
@@ -111,13 +192,15 @@ export class MysqlStore implements Store {
       (SELECT COUNT(*) FROM game_share_like l WHERE l.owner_id=u.id) AS like_count,
       JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.loop')) AS campaign_loop,
       JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.chapter')) AS campaign_chapter,
-      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.offset')) AS campaign_offset
+      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.offset')) AS campaign_offset, w.title_id
       FROM game_user u LEFT JOIN game_campaign_progress p ON p.user_id=u.id AND p.game_id=?
+      LEFT JOIN game_workshop w ON w.user_id=u.id
       WHERE u.id=?`, [GAME_ID, userId]))[0];
     const campaignProgress = row?.campaign_loop != null && row.campaign_chapter != null && row.campaign_offset != null
       ? { loop: Number(row.campaign_loop), chapter: Number(row.campaign_chapter), offset: Number(row.campaign_offset) }
       : null;
-    return { likeCount: Number(row?.like_count ?? 0), campaignProgress };
+    return { likeCount: Number(row?.like_count ?? 0), campaignProgress,
+      ...(equippedOutfit(row?.title_id).outfit ? { hasPublicOutfit: true } : {}) };
   }
   async updatePhone(id: string, phone: string) { await this.pool.execute('UPDATE game_user SET phone=?,phone_verified_at=UTC_TIMESTAMP(3) WHERE id=?', [phone, id]); return (await this.user(id))!; }
   async updateNickname(id: string, nickname: string) { await this.pool.execute('UPDATE game_user SET nickname=? WHERE id=?', [nickname, id]); return (await this.user(id))!; }
@@ -187,6 +270,12 @@ export class MysqlStore implements Store {
       await db.execute('UPDATE game_session SET revoked_at=UTC_TIMESTAMP(3) WHERE token_hash=?', [tokenHash]);
     });
   }
+  async hasGlassesBinding(userId: string, db: Pool | PoolConnection = this.pool) {
+    const [row] = await this.rows(`SELECT EXISTS (SELECT 1 FROM game_device_binding WHERE user_id=?)
+      OR EXISTS (SELECT 1 FROM game_rokid_binding WHERE user_id=?) AS bound`, [userId, userId], db);
+    return Boolean(Number(row.bound));
+  }
+
   async hasRokidBinding(userId: string) {
     return (await this.rows('SELECT 1 FROM game_rokid_binding WHERE user_id=?', [userId])).length > 0;
   }
@@ -387,6 +476,89 @@ export class MysqlStore implements Store {
       } satisfies WeeklyResult;
     });
   }
+  private async previousWeekBest(userId: string, before: string, db: PoolConnection): Promise<Progress['previousWeekBest']> {
+    // Under the account lock, seek directly to the last settlement, then scan
+    // just that week's covering-index range. Empty weeks cost no extra queries.
+    const [latest] = await this.rows(`SELECT /*+ INDEX(game_run ix_runs_growth) */ finished_at FROM game_run
+      WHERE user_id=? AND game_id=? AND status='finished' AND finished_at<?
+      ORDER BY finished_at DESC LIMIT 1`, [userId, GAME_ID, sqlDate(before)], db);
+    if (!latest) return null;
+    const { start, end } = weekWindow(Date.parse(iso(latest.finished_at)));
+    const [row] = await this.rows(`SELECT /*+ INDEX(game_run ix_runs_growth) */ MAX(score) AS best FROM game_run
+      WHERE user_id=? AND game_id=? AND status='finished' AND finished_at>=? AND finished_at<?`,
+      [userId, GAME_ID, sqlDate(start), sqlDate(end)], db);
+    const monday = new Date(Date.parse(start) + 8 * 3_600_000).toISOString().slice(0, 10);
+    return row.best === null ? null : { monday, bestScore: Number(row.best) };
+  }
+  async cartridges(userId: string, beforeUtc: string) {
+    return this.transaction(async db => {
+      await this.rows('SELECT id FROM game_user WHERE id=? FOR SHARE', [userId], db);
+      if (!await this.hasGlassesBinding(userId, db)) throw glassesRequired();
+      return this.readCartridges(db, userId, beforeUtc);
+    });
+  }
+  private async readCartridges(db: PoolConnection, userId: string, beforeUtc: string) {
+    // Filter the UTC column directly, then group Beijing dates by their actual
+    // Monday (also across New Year). One extra week signals another page.
+    const rows = await this.rows(`WITH settled AS (
+      SELECT DATE(finished_at + INTERVAL 8 HOUR) AS local_day, max_combo, boss_cleared, score
+      FROM game_run WHERE user_id=? AND game_id=? AND status='finished' AND finished_at<?
+    ) SELECT DATE_SUB(local_day, INTERVAL WEEKDAY(local_day) DAY) AS monday,
+      COUNT(*) AS runs, COUNT(DISTINCT local_day) AS active_days, MAX(max_combo) AS combo,
+      SUM(boss_cleared) AS bosses, MAX(score) AS best
+      FROM settled GROUP BY monday ORDER BY monday DESC LIMIT ?`,
+      [userId, GAME_ID, sqlDate(beforeUtc), CARTRIDGE_PAGE_SIZE + 1], db);
+    return cartridgePage(rows.map(row => ({
+      monday: row.monday, runs: Number(row.runs), activeDays: Number(row.active_days),
+      maxCombo: Number(row.combo), bossCleared: Math.min(Number.MAX_SAFE_INTEGER, Number(row.bosses)), bestScore: Number(row.best),
+    })));
+  }
+  async resultChallenge(userId: string, runId: string, window: WeeklyResult) {
+    // The choice and triggering run are primary-key lookups. Without both,
+    // no week is aggregated. A replay from a previous week cannot qualify.
+    const row = (await this.rows(`SELECT /*+ MAX_EXECUTION_TIME(200) */ c.kind,c.goal,
+        MAX(r.score) AS best, MAX(r.max_combo) AS combo, SUM(r.boss_cleared) AS bosses
+      FROM game_weekly_challenge c
+      JOIN game_run settled ON settled.id=? AND settled.user_id=c.user_id AND settled.game_id=? AND settled.status='finished'
+        AND settled.finished_at>=c.week_start AND settled.finished_at<?
+      JOIN game_run r ON r.user_id=c.user_id AND r.game_id=settled.game_id AND r.status='finished'
+        AND r.finished_at>=c.week_start AND r.finished_at<?
+      WHERE c.user_id=? AND c.week_start=? AND UTC_TIMESTAMP(3)>=c.week_start AND UTC_TIMESTAMP(3)<?
+      GROUP BY c.kind,c.goal`, [runId, GAME_ID, sqlDate(window.end), sqlDate(window.end),
+        userId, sqlDate(window.start), sqlDate(window.end)]))[0];
+    return row ? challengeStatus({ kind: row.kind, goal: Number(row.goal), weekStartsAt: window.start }, {
+      bestScore: Number(row.best), maxCombo: Number(row.combo), bossCleared: Math.min(Number.MAX_SAFE_INTEGER, Number(row.bosses)),
+    }) : null;
+  }
+  async growth(userId: string, db: Pool | PoolConnection = this.pool, now = Date.now()): Promise<Growth> {
+    const { start, end } = weekWindow(now);
+    // Both periods share a statement snapshot, including when a result is voided.
+    // finished_at is UTC. A fixed offset works without MySQL timezone tables.
+    // During the user lock, keep the lifetime scan on the covering index.
+    // MySQL may otherwise prefer ix_runs_user and fetch every full row.
+    const aggregate = `COUNT(*) AS runs,
+      SUM(cleared) AS cleared, SUM(boss_cleared) AS bosses, SUM(perfects) AS perfects,
+      MAX(max_combo) AS combo, MAX(score) AS best`;
+    const rows = await this.rows(`WITH settled AS (
+      SELECT /*+ INDEX(game_run ix_runs_growth) */ finished_at,cleared,boss_cleared,perfects,max_combo,score FROM game_run
+      WHERE user_id=? AND game_id=? AND status='finished' AND finished_at IS NOT NULL
+    ) SELECT 'all' AS period, ${aggregate}, COUNT(DISTINCT DATE(finished_at + INTERVAL 8 HOUR)) AS active_days, 0 AS day_mask
+      FROM settled
+      UNION ALL SELECT 'week' AS period, ${aggregate}, 0 AS active_days,
+        BIT_OR(1 << WEEKDAY(finished_at + INTERVAL 8 HOUR)) AS day_mask
+      FROM settled WHERE finished_at>=? AND finished_at<?`,
+      [userId, GAME_ID, sqlDate(start), sqlDate(end)], db);
+    const total = (value: unknown) => Math.min(Number.MAX_SAFE_INTEGER, Number(value ?? 0));
+    const bucket = (row: Row, activeDays: number): GrowthStats => ({
+      runs: total(row.runs), activeDays, cleared: total(row.cleared),
+      bossCleared: total(row.bosses), perfects: total(row.perfects), maxCombo: total(row.combo), bestScore: total(row.best),
+    });
+    const all = rows.find(r => r.period === 'all')!, week = rows.find(r => r.period === 'week')!;
+    // The weekly badge and stamps count the same dates, including zero-score runs.
+    const checkIn = weeklyCheckIn(now, start, Number(week.day_mask));
+    return { all: bucket(all, total(all.active_days)), week: bucket(week, checkIn.days.filter(Boolean).length),
+      weekStartsAt: start, checkIn };
+  }
   async personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]> {
     const params: (string | number)[] = [userId, GAME_ID];
     let timeFilter = '';
@@ -405,12 +577,20 @@ export class MysqlStore implements Store {
     const row = (await this.rows('SELECT score FROM game_best WHERE game_id=? AND user_id=?', [GAME_ID, userId]))[0];
     return row ? Number(row.score) : 0;
   }
-  private async leaderboardRows(ranked: string, params: (string | null)[], value: 'score' | 'count', limit: number, userId: string | null) {
-    // Read the limited list and the viewer's rank in the same snapshot.
+  private async leaderboardRows(ranked: string, params: (string | null)[], value: 'score' | 'count', limit: number, userId: string | null, withTarget = false) {
+    // Only the viewer needs a target. Search the same eligible snapshot before
+    // truncation, skipping all peers tied with the viewer.
+    const target = withTarget && value === 'score'
+      ? ', CASE WHEN r.user_id=? THEN (SELECT MIN(h.score) FROM ranked h WHERE h.score>r.score) END AS next_higher_score'
+      : '';
+    // Join cosmetics after ranking. Only the equipped catalogue label and matching outfit code are public.
+    const titleColumn = value === 'score' ? ',w.title_id' : '';
+    const titleJoin = value === 'score' ? 'LEFT JOIN game_workshop w ON w.user_id=r.user_id' : '';
+    const args = target ? [...params, userId, limit, userId] : [...params, limit, userId];
     const rows = await this.rows(`${ranked}, positioned AS (
       SELECT r.*,ROW_NUMBER() OVER (ORDER BY r.${value} DESC,r.user_id ASC) AS board_position FROM ranked r
-    ) SELECT r.*,u.nickname,u.avatar_hash FROM positioned r JOIN game_user u ON u.id=r.user_id
-      WHERE r.board_position<=? OR r.user_id=? ORDER BY r.board_position`, [...params, limit, userId]);
+    ) SELECT r.*,u.nickname,u.avatar_hash${titleColumn}${target} FROM positioned r JOIN game_user u ON u.id=r.user_id ${titleJoin}
+      WHERE r.board_position<=? OR r.user_id=? ORDER BY r.board_position`, args);
     const own = rows.find(row => String(row.user_id) === userId);
     const view = Number(own?.is_admin) === 1 ? { privateView: true as const } : {};
     return { items: rows.filter(row => Number(row.board_position) <= limit), own, view };
@@ -418,21 +598,25 @@ export class MysqlStore implements Store {
   async leaderboard(userId: string | null, limit: number, period: Period = 'all', includeSelfForAppId?: string) {
     const window = weekWindow();
     const { ranked, params } = scoreRanking(period, window, userId, includeSelfForAppId);
-    const { items, own, view } = await this.leaderboardRows(ranked, params, 'score', limit, userId);
+    const { items, own, view } = await this.leaderboardRows(ranked, params, 'score', limit, userId, Boolean(includeSelfForAppId));
     const me = own ? { ...rankRow(own), ...(period === 'week' ? { beatenUsers: Number(own.beaten_users) } : {}) } : null;
-    return { items: items.map(rankRow), me, ...view, ...(period === 'week' ? { window } : {}) };
+    const target = own?.next_higher_score != null ? { nextHigherScore: Number(own.next_higher_score) } : {};
+    return { items: items.map(rankRow), me, ...target, ...view, ...(period === 'week' ? { window } : {}) };
   }
   private async rankedMe(userId: string, period: Period, window: { start: string; end: string }, db: Pool | PoolConnection = this.pool): Promise<Rank | null> {
     const { ranked, params } = scoreRanking(period, window);
     const own = (await this.rows(ranked + 'SELECT r.*,u.nickname,u.avatar_hash FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId], db))[0];
     return own ? { ...rankRow(own), ...(period === 'week' ? { beatenUsers: Number(own.beaten_users) } : {}) } : null;
   }
-  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all', includeSelfForAppId?: string) {
+  async socialLeaderboard(userId: string | null, limit: number, metric: SocialMetric, period: Period = 'all', includeSelfForAppId?: string) {
     const window = weekWindow();
     const dates = period === 'week' ? [sqlDate(window.start), sqlDate(window.end)] : [];
     const params = [...dates, userId, includeSelfForAppId ?? null];
-    const source = 'SELECT inviter_id AS user_id,COUNT(*) AS count FROM game_referral WHERE qualified_at IS NOT NULL' +
-      (period === 'week' ? ' AND qualified_at>=? AND qualified_at<?' : '') + ' GROUP BY inviter_id';
+    const owner = metric === 'likes' ? 'owner_id' : 'inviter_id';
+    const table = metric === 'likes' ? 'game_share_like' : 'game_referral';
+    const timestamp = metric === 'likes' ? 'created_at' : 'qualified_at';
+    const source = `SELECT ${owner} AS user_id,COUNT(*) AS count FROM ${table} WHERE ${timestamp} IS NOT NULL` +
+      (period === 'week' ? ` AND ${timestamp}>=? AND ${timestamp}<?` : '') + ` GROUP BY ${owner}`;
     const ranked = 'WITH counts AS (' + source + '), eligible AS (' +
       'SELECT c.*,a.user_id IS NOT NULL AS is_admin FROM counts c JOIN game_user u ON u.id=c.user_id ' + rankEligibility +
       '), ranked AS (SELECT RANK() OVER (ORDER BY count DESC) AS `rank`,user_id,count,is_admin FROM eligible) ';

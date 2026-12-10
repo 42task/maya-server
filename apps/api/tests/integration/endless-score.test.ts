@@ -6,6 +6,7 @@ import mysql from 'mysql2/promise';
 import { createApp } from '../../src/app.ts';
 import { GAME_ID, hash, secret, type Metrics, type User } from '../../src/domain.ts';
 import { migrate } from '../../src/migrate.ts';
+import { purgePlayEvents, recordPlayEvent } from '../../src/play-events.ts';
 import { MysqlStore } from '../../src/store.ts';
 import { MemoryTickets, TestWeChat } from '../support/memory.ts';
 
@@ -36,7 +37,7 @@ after(async () => {
     if (server) { const closed = once(server, 'close'); server.close(); server.closeAllConnections(); await closed; }
     if (ids.length) {
       const placeholders = ids.map(() => '?').join(',');
-      for (const table of ['game_best', 'game_run', 'game_session'])
+      for (const table of ['game_best', 'game_run', 'game_session', 'game_device_binding', 'game_rokid_binding'])
         await pool.execute(`DELETE FROM ${table} WHERE user_id IN (${placeholders})`, ids);
       await pool.execute(`DELETE FROM game_user WHERE id IN (${placeholders})`, ids);
     }
@@ -51,13 +52,11 @@ async function req(path: string, token?: string, body?: unknown) {
 }
 async function player(label: string) {
   const user: User = await store.login(appId, label); ids.push(user.id);
-  async function credential(kind: 'mini' | 'device') {
-    const token = secret();
-    await store.createSession({ hash: hash(token), kind, userId: user.id, agentDeviceId: null,
-      expiresAt: new Date(Date.now() + 60_000).toISOString() });
-    return token;
-  }
-  return { user, mini: await credential('mini'), device: await credential('device') };
+  const mini = secret(), device = secret(), expiresAt = new Date(Date.now() + 60_000).toISOString();
+  await store.createSession({ hash: hash(mini), kind: 'mini', userId: user.id, agentDeviceId: null, expiresAt });
+  await store.updatePhone(user.id, '+8613800138000');
+  await store.bindDevice(user.id, hash(appId + label), { hash: hash(device), expiresAt });
+  return { user, mini, device };
 }
 async function start(token: string) {
   const response = await req(`/games/${GAME_ID}/runs`, token, {}); assert.equal(response.status, 200);
@@ -74,6 +73,9 @@ test('counter migration is additive and repeatable, and leaves historical twelve
   const before = await store.personalRuns(owner.user.id, 100, 'all');
   await Promise.all(Array.from({ length: 3 }, () => migrate(store)));
   assert.deepEqual(await store.personalRuns(owner.user.id, 100, 'all'), before);
+  const index = await store.rows("SHOW INDEX FROM game_run WHERE Key_name='ix_runs_growth'");
+  assert.deepEqual(index.sort((a, b) => a.Seq_in_index - b.Seq_in_index).map(row => row.Column_name),
+    ['user_id', 'game_id', 'status', 'finished_at', 'cleared', 'boss_cleared', 'perfects', 'max_combo', 'score']);
   const columns = await store.rows(`SELECT column_name AS column_name,data_type AS data_type,column_type AS column_type,column_default AS column_default FROM information_schema.columns
     WHERE table_schema=DATABASE() AND table_name='game_run' AND column_name IN ('attempted','cleared','max_combo','perfects')`);
   assert.equal(columns.length, 4);
@@ -176,4 +178,345 @@ test('real MySQL persists normal +1 and boss +3 totals, large safe counters and 
     assert.equal(response.status, 422); assert.equal(response.data.error.code, 'INVALID_SCORE');
   }
   assert.equal((await store.rows('SELECT status FROM game_run WHERE id=?', [invalidId]))[0].status, 'started');
+});
+
+test('growth counts Beijing settlement dates and changes after invalidation', async () => {
+  const owner = await player('growth-calendar');
+  const path = `/games/${GAME_ID}/growth`;
+  const initial = await req(path, owner.mini);
+  assert.equal(initial.status, 200);
+  const monday = Date.parse(initial.data.weekStartsAt);
+  assert.equal(new Date(monday + 8 * 3600000).getUTCDay(), 1);
+  assert.equal(new Date(monday).toISOString().slice(11), '16:00:00.000Z');
+  assert.equal(initial.data.all.runs, 0);
+  assert.deepEqual(initial.data.checkIn.days, Array(7).fill(false));
+  assert.ok(Number.isInteger(initial.data.checkIn.today) && initial.data.checkIn.today >= 0 && initial.data.checkIn.today <= 6);
+  const runIds: string[] = [];
+  for (const [offset, rounds] of [[-1, 36], [0, 12], [8 * 3600000, 24], [86400000, 0], [7 * 86400000, 12]]) {
+    const id = await start(owner.device);
+    runIds.push(id);
+    assert.equal((await req(`/runs/${id}/result`, owner.device, { ...wholeRun(rounds), attempted: rounds || 1 })).status, 200);
+    const date = new Date(monday + offset).toISOString().slice(0, 23).replace('T', ' ');
+    await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [date, id]);
+  }
+  const { all, week, checkIn } = (await req(path, owner.mini)).data;
+  const stamps = [true, true, false, false, false, false, false];
+  assert.deepEqual(checkIn.days, stamps);
+  // The day index uses the same clock as the week window even at midnight.
+  for (let day = 0; day < 7; day++) {
+    const snapshot = await store.growth(owner.user.id, pool, monday + day * 86400000);
+    assert.deepEqual(snapshot.checkIn, { today: day, days: stamps });
+  }
+  assert.deepEqual(all, { runs: 5, activeDays: 4, cleared: 84, bossCleared: 7, perfects: 77, maxCombo: 36, bestScore: 42 });
+  assert.deepEqual(week, { runs: 3, activeDays: 2, cleared: 36, bossCleared: 3, perfects: 33, maxCombo: 24, bestScore: 28 });
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [runIds[2]]);
+  const retained = (await req(path, owner.mini)).data;
+  assert.deepEqual(retained.week,
+    { runs: 2, activeDays: 2, cleared: 12, bossCleared: 1, perfects: 11, maxCombo: 12, bestScore: 14 });
+  assert.deepEqual(retained.checkIn.days, stamps);
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [runIds[3]]);
+  const removed = (await req(path, owner.mini)).data;
+  assert.deepEqual(removed.checkIn.days, [true, false, false, false, false, false, false]);
+  assert.equal(removed.week.activeDays, 1);
+  assert.equal(removed.workshop.points, retained.workshop.points - 5);
+});
+
+test('concurrent workshop retries spend once and a conflicting stale choice is rejected', async () => {
+  const owner = await player('growth-workshop');
+  const id = await start(owner.device);
+  assert.equal((await req(`/runs/${id}/result`, owner.device, wholeRun(12))).status, 200);
+  const results = await Promise.all([store.progress(owner.user.id, { previous: '', part: 'L' }), store.progress(owner.user.id, { previous: '', part: 'L' })]);
+  for (const result of results) assert.equal(result.workshop.builds, 'L');
+  assert.equal(results.flatMap(r => r.newlyUnlocked).filter(id => id === 'debut').length, 1);
+  const worn = await store.progress(owner.user.id, { titleId: 'debut' });
+  assert.equal(worn.titleId, 'debut');
+  assert.equal(worn.achievements[0].unlockedAt, results[0].achievements[0].unlockedAt);
+  assert.equal((await store.progress(owner.user.id)).titleId, 'debut');
+  await assert.rejects(store.progress(owner.user.id, { titleId: 'studio' }), { status: 409 });
+  assert.equal((await store.progress(owner.user.id, { titleId: null })).titleId, null);
+  await assert.rejects(store.progress(owner.user.id, { previous: '', part: 'P' }), { status: 409 });
+  assert.equal((await req(`/games/${GAME_ID}/growth`, owner.mini)).data.workshop.builds, 'L');
+});
+
+test('unlink gates growth and cartridges while preserving privacy controls and progress after Rokid rebind', async () => {
+  const owner = await player('private-workshop');
+  const base = '/games/' + GAME_ID, path = base + '/growth';
+  const mini = (url: string, body?: unknown) => req(url, owner.mini, body);
+  const run = await start(owner.device);
+  await req('/runs/' + run + '/result', owner.device, wholeRun(12));
+  const built = await mini(path + '/upgrade', { previous: '', part: 'L' });
+  assert.equal(built.data.workshop.builds, 'L');
+  await mini(path + '/title', { titleId: 'debut' });
+  const actor = (await store.session(hash(owner.mini)))!;
+  await store.unbindDevice(owner.user.id, actor);
+  assert.equal((await mini('/me')).data.hasPublicOutfit, true);
+  for (const response of [await mini(path), await mini(base + '/cartridges'),
+    await mini(path + '/upgrade', { previous: 'L', part: 'S' })]) {
+    assert.equal(response.status, 403);
+    assert.equal(response.data.error.code, 'GLASSES_BINDING_REQUIRED');
+  }
+  assert.deepEqual((await mini(path + '/title', { titleId: null })).data, { titleId: null });
+  assert.equal('hasPublicOutfit' in (await mini('/me')).data, false);
+  await store.bindRokid(owner.user.id, hash(appId + 'legacy'), {
+    hash: hash(secret()), expiresAt: new Date(Date.now() + 60000).toISOString(),
+  });
+  const restored = (await mini(path)).data;
+  assert.equal(restored.titleId, null);
+  assert.equal(restored.workshop.builds, 'L');
+  assert.equal((await mini(base + '/cartridges')).data.items[0].runs, 1);
+  assert.equal((await mini(path + '/title', { titleId: 'debut' })).data.all.runs, 1);
+  await store.unbindRokid(owner.user.id, actor);
+  assert.equal((await mini(path)).status, 403);
+});
+
+test('growth edits and archive reads queued behind unlink check the committed binding', async () => {
+  const owner = await player('unlink-race');
+  const db = await pool.getConnection();
+  try {
+    await db.beginTransaction();
+    await db.execute('SELECT id FROM game_user WHERE id=? FOR UPDATE', [owner.user.id]);
+    await db.execute('DELETE FROM game_device_binding WHERE user_id=?', [owner.user.id]);
+    const denied = Promise.all([
+      assert.rejects(store.progress(owner.user.id, { room: 'home' }), { code: 'GLASSES_BINDING_REQUIRED' }),
+      assert.rejects(store.cartridges(owner.user.id, new Date().toISOString()), { code: 'GLASSES_BINDING_REQUIRED' }),
+    ]);
+    await db.commit();
+    await denied;
+  } finally {
+    await db.rollback();
+    db.release();
+  }
+});
+
+test('retention report counts people once per Beijing day and hides incomplete windows', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const report = await readFile(new URL('../../../../scripts/workshop-retention.sql', import.meta.url), 'utf8');
+  const owner = await player('returning');
+  for (const stamp of ['2021-01-01 16:00:00', '2021-01-02 15:59:59', '2021-01-08 15:59:59']) {
+    const id = await start(owner.device);
+    await req('/runs/' + id + '/result', owner.device, wholeRun(12));
+    await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [stamp, id]);
+  }
+  await store.progress(owner.user.id, { titleId: 'debut' });
+  const recent = (await store.rows(report)).find(row => row.appid === appId);
+  assert.equal(recent?.d7_pct, null);
+  await pool.execute("UPDATE game_achievement SET unlocked_at='2021-01-01 15:00:00' WHERE user_id=?", [owner.user.id]);
+  const row = (await store.rows(report)).find(row => row.appid === appId && row.d0 === '2021-01-01');
+  assert.equal(Number(row?.players), 1);
+  assert.equal(Number(row?.wearing_now), 1);
+  assert.equal(Number(row?.d1_pct), 100);
+  assert.equal(Number(row?.d7_pct), 100);
+});
+
+test('cartridges group across New Year, skip empty weeks and paginate without overlap', async () => {
+  const owner = await player('cartridges');
+  const path = `/games/${GAME_ID}/cartridges`;
+  async function add(stamp: string, rounds: number) {
+    const id = await start(owner.device);
+    const metrics = { ...wholeRun(rounds), attempted: rounds || 1 };
+    assert.equal((await req(`/runs/${id}/result`, owner.device, metrics)).status, 200);
+    await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [stamp, id]);
+    return id;
+  }
+  await start(owner.device);
+  await add('2021-01-03 16:00:00.000', 0);
+  await add('2021-01-03 15:59:59.999', 24);
+  await add('2021-01-02 16:00:00.000', 12);
+  await add('2020-12-27 16:00:00.000', 12);
+  for (const day of ['14', '07']) await add('2020-12-' + day + ' 00:00:00', 12);
+  for (const day of ['30', '23', '16', '09']) await add('2020-11-' + day + ' 00:00:00', 12);
+  assert.equal((await req(path, owner.mini)).data.nextBefore, null);
+  const oldest = await add('2020-10-26 00:00:00', 12);
+  const first = (await req(path, owner.mini)).data;
+  assert.equal(first.items.length, 8);
+  assert.deepEqual(first.items[0], { monday: '2021-01-04', activeDays: 1, runs: 1, maxCombo: 0, bossCleared: 0, bestScore: 0 });
+  assert.deepEqual(first.items[1], { monday: '2020-12-28', activeDays: 2, runs: 3, maxCombo: 24, bossCleared: 4, bestScore: 28 });
+  assert.equal(first.nextBefore, '2020-11-09');
+  const second = (await req(path + '?before=' + first.nextBefore, owner.mini)).data;
+  assert.deepEqual(second, {
+    items: [{ monday: '2020-10-26', activeDays: 1, runs: 1, maxCombo: 12, bossCleared: 1, bestScore: 14 }],
+    nextBefore: null,
+  });
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [oldest]);
+  assert.equal((await req(path, owner.mini)).data.nextBefore, null);
+});
+
+test('growth suggests only the last active completed Beijing week, after edits and voids', async () => {
+  const owner = await player('returning-best'), other = await player('unrelated-best');
+  const path = `/games/${GAME_ID}/growth`;
+  const read = async () => (await req(path, owner.mini)).data;
+  const { weekStartsAt } = await read();
+  const pick = async (kind: 'score' | null) =>
+    (await req(path + '/challenge', owner.mini, { weekStartsAt, kind, goal: 29 })).data;
+  async function add(device: string, stamp: string, rounds: number) {
+    const id = await start(device);
+    const result = await req(`/runs/${id}/result`, device, { ...wholeRun(rounds), attempted: rounds || 1 });
+    assert.equal(result.status, 200);
+    assert.equal(Object.hasOwn(result.data, 'previousWeekBest'), false);
+    await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [stamp, id]);
+    return id;
+  }
+  await add(owner.device, '2020-12-27 15:59:59.999', 36);
+  await add(owner.device, '2020-12-27 16:00:00.000', 24);
+  await add(other.device, '2022-01-01 00:00:00', 48);
+  await add(other.device, '2020-12-29 00:00:00', 48);
+  const foreign = await add(owner.device, '2022-01-01 00:00:00', 48);
+  await pool.execute("UPDATE game_run SET game_id='another-game' WHERE id=?", [foreign]);
+  assert.equal((await read()).previousWeekBest, null);
+  await add(owner.device, '2021-01-03 15:59:59.999', 12);
+  const best = { monday: '2020-12-28', bestScore: 28 };
+  assert.deepEqual((await read()).previousWeekBest, best);
+  assert.equal((await pick('score')).previousWeekBest, null);
+  assert.equal((await read()).previousWeekBest, null);
+  assert.deepEqual((await pick(null)).previousWeekBest, best);
+  const zero = await add(owner.device, '2021-01-03 16:00:00.000', 0);
+  const room = await req(path + '/room', owner.mini, { room: 'home' });
+  assert.deepEqual(room.data.previousWeekBest, { monday: '2021-01-04', bestScore: 0 });
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [zero]);
+  assert.deepEqual((await read()).previousWeekBest, best);
+  const current = await add(owner.device, weekStartsAt.slice(0, 23).replace('T', ' '), 0);
+  assert.equal((await read()).previousWeekBest, null);
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [current]);
+  assert.deepEqual((await read()).previousWeekBest, best);
+});
+
+test('weekly challenges persist, aggregate only current valid runs, and expire without leaking onto old replays', async () => {
+  const owner = await player('weekly-choice');
+  const path = `/games/${GAME_ID}/growth`, pick = (body: unknown) => req(path + '/challenge', owner.mini, body);
+  const { weekStartsAt } = (await req(path, owner.mini)).data;
+  const boss = { weekStartsAt, kind: 'boss', goal: 3 };
+  const results = await Promise.all([pick(boss), pick(boss)]);
+  for (const response of results) assert.deepEqual(response.data.challenge, { ...boss, value: 0 });
+  const one = await start(owner.device), two = await start(owner.device);
+  const settle = (id: string, rounds: number) => req(`/runs/${id}/result`, owner.device, wholeRun(rounds));
+  assert.deepEqual((await settle(one, 12)).data.challenge, { ...boss, value: 1 });
+  assert.deepEqual((await settle(two, 24)).data.challenge, { ...boss, value: 3 });
+  assert.deepEqual((await settle(two, 24)).data.challenge, { ...boss, value: 3 });
+  assert.deepEqual((await pick(boss)).data.challenge, { ...boss, value: 3 });
+  const combo = { weekStartsAt, kind: 'combo', goal: 25 };
+  assert.deepEqual((await pick(combo)).data.challenge, { ...combo, value: 24 });
+  assert.deepEqual((await settle(one, 12)).data.challenge, { ...combo, value: 24 });
+  const score = { weekStartsAt, kind: 'score', goal: 29 };
+  await pick(score);
+  assert.deepEqual((await settle(two, 24)).data.challenge, { ...score, value: 28 });
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [two]);
+  assert.deepEqual((await req(path, owner.mini)).data.challenge, { ...score, value: 14 });
+  const previous = new Date(Date.parse(weekStartsAt) - 7 * 86400000).toISOString();
+  const stamp = previous.slice(0, 23).replace('T', ' ');
+  await pool.execute('UPDATE game_run SET finished_at=? WHERE id=?', [stamp, one]);
+  assert.equal((await settle(one, 12)).data.challenge, undefined);
+  await pool.execute('UPDATE game_weekly_challenge SET week_start=? WHERE user_id=?', [stamp, owner.user.id]);
+  assert.equal((await req(path, owner.mini)).data.challenge, null);
+  assert.equal((await pick({ ...boss, weekStartsAt: previous })).status, 409);
+  assert.deepEqual((await pick({ ...boss, previous: null })).data.challenge, { ...boss, value: 0 });
+  assert.equal((await pick({ kind: null, weekStartsAt })).data.challenge, null);
+  assert.equal((await req(path, owner.mini)).data.challenge, null);
+});
+
+test('only one competing weekly edit can replace the same choice under the account lock', async () => {
+  const owner = await player('competing-choices');
+  const path = `/games/${GAME_ID}/growth`, pick = (body: unknown) => req(path + '/challenge', owner.mini, body);
+  const { weekStartsAt } = (await req(path, owner.mini)).data;
+  const previous = { kind: 'combo', goal: 10 };
+  await pick({ ...previous, weekStartsAt });
+  const edits = [{ kind: 'score', goal: 15, weekStartsAt, previous }, { kind: null, weekStartsAt, previous }];
+  const responses = await Promise.all(edits.map(pick));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409]);
+  const winner = responses.findIndex(r => r.status === 200);
+  assert.equal(responses[1 - winner].data.error.code, 'CHALLENGE_CHANGED');
+  const expected = winner === 0 ? { kind: 'score', goal: 15, weekStartsAt, value: 0 } : null;
+  assert.deepEqual((await req(path, owner.mini)).data.challenge, expected);
+  assert.deepEqual((await pick(edits[winner])).data.challenge, expected);
+});
+
+test('room selection persists across workshop changes, migrations and level drops', async () => {
+  const owner = await player('room-preference'), other = await player('room-other');
+  const path = `/games/${GAME_ID}/growth`;
+  const id = await start(owner.device);
+  assert.equal((await req(`/runs/${id}/result`, owner.device, wholeRun(1320))).status, 200);
+  assert.equal((await req(path + '/room', owner.mini, { room: 'reef' })).data.room, 'reef');
+  assert.equal((await req(path + '/upgrade', owner.mini, { previous: '', part: 'P' })).data.room, 'reef');
+  await migrate(store);
+  assert.equal((await req(path, owner.mini)).data.room, 'reef');
+  assert.equal((await req(path, other.mini)).data.room, 'home');
+  await pool.execute("UPDATE game_run SET status='void' WHERE id=?", [id]);
+  assert.equal((await req(path + '/title', owner.mini, { titleId: 'debut' })).data.room, 'home');
+  assert.equal((await req(path + '/room', owner.mini, { room: 'orbit' })).status, 409);
+  const next = await start(owner.device);
+  await req(`/runs/${next}/result`, owner.device, wholeRun(1320));
+  assert.equal((await req(path, owner.mini)).data.room, 'reef');
+});
+
+test('weekly goal report includes nonplayers, counts owners once and reflects cancellation', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const sql = await readFile(new URL('../../../../scripts/weekly-challenges.sql', import.meta.url), 'utf8');
+  const a = await player('report-active'), b = await player('report-inactive');
+  const { weekStartsAt } = await store.progress(a.user.id);
+  const pick = (id: string, kind: 'boss' | null) => store.progress(id, {
+    challenge: kind ? { kind, goal: 2, weekStartsAt } : { kind: null, weekStartsAt },
+  });
+  await pick(a.user.id, 'boss');
+  await pick(b.user.id, 'boss');
+  for (let n = 0; n < 2; n++) {
+    const id = await start(a.device);
+    assert.equal((await req('/runs/' + id + '/result', a.device, wholeRun(12))).status, 200);
+  }
+  const summary = async () => {
+    const row = (await store.rows(sql)).find(r => r.appid === appId && r.kind === 'boss');
+    return [row?.selected, row?.no_run_this_week, row?.reached_now, row?.reached_pct].map(Number);
+  };
+  assert.deepEqual(await summary(), [2, 1, 1, 50]);
+  await pick(b.user.id, null);
+  assert.deepEqual(await summary(), [1, 0, 1, 100]);
+});
+
+test('minimal event writes are idempotent across concurrent mini calls and account deletion cascades', async () => {
+  const owner = await player('play-events'), path = `/games/${GAME_ID}/play-events`;
+  await store.unbindDevice(owner.user.id, (await store.session(hash(owner.mini)))!);
+  const responses = await Promise.all(Array.from({ length: 8 }, () => req(path, owner.mini, { event: 'board_more' })));
+  for (const response of responses) assert.deepEqual(response, { status: 200, data: { ok: true } });
+  const events = () => store.rows('SELECT * FROM game_play_event WHERE user_id=?', [owner.user.id]);
+  const rows = await events();
+  assert.equal(rows.length, 1);
+  assert.deepEqual(Object.keys(rows[0]).sort(), ['event', 'event_day', 'first_at', 'user_id']);
+  assert.equal(rows[0].event, 'board_more');
+  await pool.execute('DELETE FROM game_session WHERE user_id=?', [owner.user.id]);
+  await pool.execute('DELETE FROM game_user WHERE id=?', [owner.user.id]);
+  assert.deepEqual(await events(), []);
+});
+
+test('event day rolls at Beijing midnight, retains earliest UTC time and purges only dates older than 90 days', async () => {
+  // Shadow the real table on one dedicated connection. Cleanup must never
+  // affect unrelated records or leave the artificial clock in the pool.
+  const db = await pool.getConnection();
+  try {
+    await db.query(`CREATE TEMPORARY TABLE game_play_event (
+      user_id bigint unsigned, event_day date, event varchar(16), first_at datetime(3),
+      PRIMARY KEY (event_day,event,user_id))`);
+    await db.query("SET time_zone='-05:00'");
+    const setClock = (utc: string) => db.query('SET timestamp=?', [Date.parse(utc) / 1000]);
+    await setClock('2026-12-31T15:59:59.999Z');
+    await recordPlayEvent(db, '1', 'home_view');
+    await setClock('2026-12-31T16:00:01.000Z');
+    await recordPlayEvent(db, '1', 'home_view');
+    await setClock('2026-12-31T16:00:00.000Z');
+    await recordPlayEvent(db, '1', 'home_view');
+    await setClock('2026-12-31T16:00:02.000Z');
+    await recordPlayEvent(db, '1', 'home_view');
+    const days = () => store.rows(`SELECT event_day,LEFT(DATE_FORMAT(first_at,'%Y-%m-%d %H:%i:%s.%f'),23) AS first_at
+      FROM game_play_event ORDER BY event_day`, [], db);
+    assert.deepEqual(await days(), [
+      { event_day: '2026-12-31', first_at: '2026-12-31 15:59:59.999' },
+      { event_day: '2027-01-01', first_at: '2026-12-31 16:00:00.000' },
+    ]);
+    await db.query(`INSERT INTO game_play_event (user_id,event_day,event,first_at)
+      WITH RECURSIVE ids(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM ids WHERE n<1001)
+      SELECT n,'2026-12-31','home_view','2026-12-31 00:00:00' FROM ids`);
+    await setClock('2027-03-30T15:59:59.999Z');
+    assert.equal(await purgePlayEvents(db), 0);
+    await setClock('2027-03-30T16:00:00.000Z');
+    assert.equal(await purgePlayEvents(db), 1001);
+    assert.deepEqual(await days(), [{ event_day: '2027-01-01', first_at: '2026-12-31 16:00:00.000' }]);
+    assert.equal(await purgePlayEvents(db), 0);
+  } finally { db.destroy(); }
 });

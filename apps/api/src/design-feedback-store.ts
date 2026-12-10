@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { Pool, PoolConnection, ResultSetHeader, RowDataPacket } from 'mysql2/promise';
-import { ApiError, AVATAR_ORIGIN, avatarPath, normalizePhone } from './domain.ts';
+import { ApiError, AVATAR_ORIGIN, avatarPath, normalizePhone, publicNickname } from './domain.ts';
 import type { MysqlStore } from './store.ts';
 import { optionalCursor, TimeIdCursor } from './time-id-cursor.ts';
 
@@ -129,7 +129,7 @@ function reactionView(row: RowDataPacket) {
 function publicItem(row: RowDataPacket) {
   const { content, createdAt } = ownItem(row);
   const avatar = avatarPath(row.avatar_hash, String(row.user_id));
-  return { ...reactionView(row), nickname: row.nickname as string, avatarUrl: avatar ? AVATAR_ORIGIN + avatar : null, content, createdAt };
+  return { ...reactionView(row), nickname: publicNickname(row.nickname), avatarUrl: avatar ? AVATAR_ORIGIN + avatar : null, content, createdAt };
 }
 
 function publicReply(row: RowDataPacket, userId: string | null) {
@@ -149,12 +149,6 @@ export class DesignFeedbackStore {
     const [owner] = await this.store.rows('SELECT openid,nickname FROM game_user WHERE id=? AND appid=?' + (lock ? ' FOR UPDATE' : ''), [userId, appId], db);
     if (!owner?.openid) throw new ApiError(401, 'LOGIN_REQUIRED', '账号不存在，请重新登录');
     return owner;
-  }
-
-  private async isBound(db: Pool | PoolConnection, userId: string) {
-    const [row] = await this.store.rows(`SELECT EXISTS (SELECT 1 FROM game_device_binding WHERE user_id=?)
-      OR EXISTS (SELECT 1 FROM game_rokid_binding WHERE user_id=?) AS bound`, [userId, userId], db);
-    return Boolean(Number(row.bound));
   }
 
   async list(appId: string, userId: string | null, search?: FeedbackSearch, cursor: string | null = null, category?: FeedbackCategory) {
@@ -178,7 +172,7 @@ export class DesignFeedbackStore {
     const [visible, mine, canPost] = await Promise.all([
       this.store.rows(`WITH heads AS (
         SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' AND f.deleted_at IS NULL
+        WHERE u.appid=? AND f.parent_id IS NULL AND f.status='approved' AND f.published_at IS NOT NULL AND f.deleted_at IS NULL
           ${searchFilter} ${categoryFilter} ${boundary.sql}
         ORDER BY f.created_at DESC,f.id DESC LIMIT ${boardPageSize + 1}
       ), visible AS (
@@ -186,20 +180,20 @@ export class DesignFeedbackStore {
         UNION ALL
         SELECT preview.* FROM heads h JOIN LATERAL (
           SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-          WHERE u.appid=? AND f.parent_id=h.id AND f.status='approved' AND f.deleted_at IS NULL
+          WHERE u.appid=? AND f.parent_id=h.id AND f.status='approved' AND f.published_at IS NOT NULL AND f.deleted_at IS NULL
           ORDER BY f.created_at DESC,f.id DESC LIMIT ${replyPageSize + 1}
         ) preview ON TRUE
       )
       SELECT ${visibleColumns},${reactionColumns},
         CASE WHEN f.parent_id IS NULL THEN (
           SELECT COUNT(*) FROM game_design_feedback r JOIN game_user a ON a.id=r.user_id
-          WHERE r.parent_id=f.id AND r.status='approved' AND r.deleted_at IS NULL AND a.appid=?
+          WHERE r.parent_id=f.id AND r.status='approved' AND r.published_at IS NOT NULL AND r.deleted_at IS NULL AND a.appid=?
         ) END AS reply_count
       FROM visible f ORDER BY f.created_at DESC,f.id DESC`,
       [appId, ...searchValues, ...categoryValues, ...boundary.values, appId, userId, appId]),
       userId === null ? [] : this.store.rows(`SELECT ${itemColumns} FROM game_design_feedback f
         WHERE f.user_id=? AND f.deleted_at IS NULL ORDER BY f.created_at DESC,f.id DESC LIMIT 20`, [userId]),
-      userId === null ? false : this.isBound(this.store.pool, userId),
+      userId === null ? false : this.store.hasGlassesBinding(userId),
     ]);
     const heads = [], replies = new Map<string, ReturnType<typeof publicReply>[]>();
     for (const row of visible) {
@@ -225,12 +219,12 @@ export class DesignFeedbackStore {
     const boundary = this.cursors.condition(cursor, scope, positionColumns);
     const rows = await this.store.rows(`WITH parent AS (
       SELECT p.id FROM game_design_feedback p JOIN game_user a ON a.id=p.user_id
-      WHERE p.id=? AND a.appid=? AND p.parent_id IS NULL AND p.status='approved' AND p.deleted_at IS NULL
+      WHERE p.id=? AND a.appid=? AND p.parent_id IS NULL AND p.status='approved' AND p.published_at IS NOT NULL AND p.deleted_at IS NULL
     )
     SELECT ${visibleColumns},${reactionColumns} FROM parent p
     LEFT JOIN LATERAL (
       SELECT ${authorColumns} FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-      WHERE u.appid=? AND f.parent_id=p.id AND f.status='approved' AND f.deleted_at IS NULL ${boundary.sql}
+      WHERE u.appid=? AND f.parent_id=p.id AND f.status='approved' AND f.published_at IS NOT NULL AND f.deleted_at IS NULL ${boundary.sql}
       ORDER BY f.created_at DESC,f.id DESC LIMIT ${replyPageSize + 1}
     ) f ON TRUE
     ORDER BY f.created_at DESC,f.id DESC`, [parentId, appId, userId, appId, ...boundary.values]);
@@ -246,7 +240,7 @@ export class DesignFeedbackStore {
       // Device and legacy binding changes use the same owner lock. Submission
       // eligibility, deduplication and durable intake therefore commit together.
       const owner = await this.player(db, appId, userId, true);
-      if (!await this.isBound(db, userId)) throw new ApiError(403, 'DESIGN_FEEDBACK_BINDING_REQUIRED', '绑定眼镜后即可参与游戏设计');
+      if (!await this.store.hasGlassesBinding(userId, db)) throw new ApiError(403, 'DESIGN_FEEDBACK_BINDING_REQUIRED', '绑定眼镜后即可参与游戏设计');
       const [existing] = await this.store.rows(`SELECT ${itemColumns},f.deleted_at FROM game_design_feedback f
         WHERE user_id=? AND submission_id=?`, [userId, submissionId], db);
       if (existing) {
@@ -259,7 +253,7 @@ export class DesignFeedbackStore {
       }
       if (parentId !== null) {
         const [parent] = await this.store.rows(`SELECT f.id FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-          WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.parent_id IS NULL AND f.deleted_at IS NULL
+          WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.published_at IS NOT NULL AND f.parent_id IS NULL AND f.deleted_at IS NULL
           FOR SHARE OF f`, [parentId, appId], db);
         if (!parent) throw new ApiError(404, 'DESIGN_FEEDBACK_PARENT_NOT_FOUND', '可回复的留言不存在');
       }
@@ -312,10 +306,10 @@ export class DesignFeedbackStore {
       // Serialize responses for the same post so returned counts include the
       // committed choices from parallel voters as well as this transaction.
       const [target] = await this.store.rows(`SELECT f.id FROM game_design_feedback f JOIN game_user u ON u.id=f.user_id
-        WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.deleted_at IS NULL
+        WHERE f.id=? AND u.appid=? AND f.status='approved' AND f.published_at IS NOT NULL AND f.deleted_at IS NULL
           AND (f.parent_id IS NULL OR EXISTS (
             SELECT 1 FROM game_design_feedback p JOIN game_user a ON a.id=p.user_id
-            WHERE p.id=f.parent_id AND a.appid=u.appid AND p.parent_id IS NULL AND p.status='approved' AND p.deleted_at IS NULL
+            WHERE p.id=f.parent_id AND a.appid=u.appid AND p.parent_id IS NULL AND p.status='approved' AND p.published_at IS NOT NULL AND p.deleted_at IS NULL
           )) FOR UPDATE OF f`, [id, appId], db);
       if (!target) throw notFound();
       if (reaction === null) {

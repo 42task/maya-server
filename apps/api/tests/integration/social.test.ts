@@ -66,11 +66,11 @@ test('real MySQL likes are immutable single friend events under concurrent retry
   const preserved = await store.rows('SELECT created_at FROM game_share_like WHERE owner_id=? AND liker_id=?', [owner.id, friend.id]);
   assert.deepEqual(preserved, first);
   assert.equal((await store.invites(owner.id)).inviteCode, shareCode);
-  assert.equal((await store.personalStats(owner.id)).likeCount, 1);
-  assert.equal((await store.inviteLeaderboard(owner.id, 100)).me, null);
+  assert.equal((await store.socialLeaderboard(owner.id, 100, 'likes')).me?.count, 1);
+  assert.equal((await store.socialLeaderboard(owner.id, 100, 'invites')).me, null);
 });
 
-test('real MySQL invite periods use Beijing boundaries and personal likes are cumulative', async t => {
+test('real MySQL social periods use Beijing start-inclusive end-exclusive event timestamps', async t => {
   const owner = await player('boundary-owner'), shareCode = await code(owner);
   const anchor = Date.parse('2026-12-09T04:00:00Z'), window = weekWindow(anchor);
   const start = Date.parse(window.start), end = Date.parse(window.end);
@@ -84,14 +84,16 @@ test('real MySQL invite periods use Beijing boundaries and personal likes are cu
     await pool.execute('UPDATE game_referral SET qualified_at=? WHERE invitee_id=?', [timestamp(at), friend.id]);
   }
   t.mock.method(Date, 'now', () => anchor);
-  assert.equal((await store.inviteLeaderboard(owner.id, 100, 'all')).me?.count, 4);
-  assert.equal((await store.inviteLeaderboard(owner.id, 100, 'week')).me?.count, 2);
+  for (const metric of ['likes', 'invites'] as const) {
+    assert.equal((await store.socialLeaderboard(owner.id, 100, metric, 'all')).me?.count, 4);
+    assert.equal((await store.socialLeaderboard(owner.id, 100, metric, 'week')).me?.count, 2);
+  }
   await store.likeShare(shareCode, friends[0].id);
-  assert.equal((await store.personalStats(owner.id)).likeCount, 4);
+  assert.equal((await store.socialLeaderboard(owner.id, 100, 'likes', 'week')).me?.count, 2);
   assert.equal((await store.shareCard(shareCode, friends[0].id))?.likeCount, 4);
 });
 
-test('real MySQL invite ranking excludes permanent admin identities before ranks and limits, including after revocation', async t => {
+test('real MySQL social ranking excludes permanent admin identities before ranks and limits, including after revocation', async t => {
   const anchor = Date.now(); t.mock.method(Date, 'now', () => anchor);
   const administrator = await player('social-root'), first = await player('social-first'), tied = await player('social-tie'), lower = await player('social-lower');
   const owners = [administrator, first, tied, lower];
@@ -107,26 +109,25 @@ test('real MySQL invite ranking excludes permanent admin identities before ranks
   assert.equal((await admins.bootstrap(appId, rootPhone))?.userId, administrator.id);
   const expected = [[first.id, 1, 7], [tied.id, 1, 7], [lower.id, 3, 6]];
   async function check() {
-    for (const period of ['all', 'week'] as const) {
-      const full = await store.inviteLeaderboard(administrator.id, 3, period);
+    for (const metric of ['likes', 'invites'] as const) for (const period of ['all', 'week'] as const) {
+      const full = await store.socialLeaderboard(administrator.id, 3, metric, period);
       assert.deepEqual(full.items.map(row => [row.userId, row.rank, row.count]), expected); assert.equal(full.me, null);
-      const limited = await store.inviteLeaderboard(lower.id, 1, period);
+      const limited = await store.socialLeaderboard(lower.id, 1, metric, period);
       assert.deepEqual(limited.items.map(row => [row.userId, row.rank, row.count]), expected.slice(0, 1));
       assert.equal(limited.me?.rank, 3); assert.equal(limited.me?.count, 6);
     }
   }
   await check();
-  for (const period of ['all', 'week'] as const) {
-    const board = await store.inviteLeaderboard(administrator.id, 3, period, appId);
+  for (const metric of ['likes', 'invites'] as const) for (const period of ['all', 'week'] as const) {
+    const board = await store.socialLeaderboard(administrator.id, 3, metric, period, appId);
     assert.equal(board.privateView, true);
     assert.deepEqual(board.items.map(row => [row.userId, row.rank, row.count]), [[administrator.id, 1, 8], [first.id, 2, 7], [tied.id, 2, 7]]);
     assert.equal(board.me?.userId, administrator.id);
   }
   await admins.revokeAdmin(appId, administrator.id); await store.updatePhone(administrator.id, '+8613500135000');
   await check();
-  assert.deepEqual(await store.inviteLeaderboard(administrator.id, 3, 'all', appId),
-    await store.inviteLeaderboard(administrator.id, 3, 'all'));
+  assert.deepEqual(await store.socialLeaderboard(administrator.id, 3, 'likes', 'all', appId),
+    await store.socialLeaderboard(administrator.id, 3, 'likes', 'all'));
   assert.equal((await store.shareCard(await code(administrator), null))?.likeCount, 8);
-  assert.equal((await store.personalStats(administrator.id)).likeCount, 8);
   assert.equal((await store.invites(administrator.id)).invitedCount, 8);
 });

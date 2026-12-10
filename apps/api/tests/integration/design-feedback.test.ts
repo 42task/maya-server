@@ -121,8 +121,8 @@ test('MySQL category filters include all statuses in newest order and keep legac
   assert.equal(reply.item.category, null);
 
   const legacyId = feedbackId();
-  await pool.execute(`INSERT INTO game_design_feedback (id,user_id,submission_id,nickname,title,content,category,status)
-    VALUES (?,?,?,?,?,?,NULL,'approved')`, [legacyId, author.id, feedbackId(), '分类发帖玩家', '旧留言', '归类为综合讨论']);
+  await pool.execute(`INSERT INTO game_design_feedback (id,user_id,submission_id,nickname,title,content,category,status,published_at)
+    VALUES (?,?,?,?,?,?,NULL,'approved',UTC_TIMESTAMP(3))`, [legacyId, author.id, feedbackId(), '分类发帖玩家', '旧留言', '归类为综合讨论']);
   const defaultKey = feedbackId();
   const discussion = await feedback.start(categoryApp, author.id, '普通留言不必指定分类', defaultKey, null, '默认分类');
   assert.equal(discussion.item.category, 'discussion');
@@ -222,6 +222,19 @@ test('MySQL replies are one-level, AppID-scoped and invisible until moderation a
   assert.equal(anonymous.canPost, false);
   await migrate(store);
   assert.equal((await publicThread())?.replies[0]?.id, reply.item.id);
+});
+
+test('public thread and reply snapshots mask phone nicknames even after profile changes', async () => {
+  const owner = await player('玩家13800138000');
+  const head = await feedback.start(appId, owner.id, '试试小游戏', feedbackId());
+  await feedback.finish(head.attempt!, 'approved');
+  const reply = await feedback.start(appId, owner.id, '已体验', feedbackId(), head.item.id);
+  await feedback.finish(reply.attempt!, 'approved');
+  await store.updateNickname(owner.id, '新昵称');
+  const thread = (await feedback.list(appId, null)).items.find(item => item.id === head.item.id)!;
+  assert.equal(thread.nickname, '玩家****8000');
+  assert.equal(thread.replies[0].nickname, '玩家****8000');
+  assert.equal((await feedback.replies(appId, null, head.item.id)).items[0].nickname, '玩家****8000');
 });
 
 test('MySQL reactions work for unbound users, switch or cancel without duplicate votes and isolate AppIDs', async () => {
@@ -755,4 +768,69 @@ test('HTTP reply deletion preserves the parent and siblings and hides the target
   assert.deepEqual((await feedback.replies(replyApp, null, parentId)).items.map(item => item.id), [sibling.item.id]);
   assert.deepEqual((await feedback.list(replyApp, responder.id)).mine, []);
   await assert.rejects(feedback.react(replyApp, author.id, own.item.id, 'like'), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+});
+
+test('forum cosmetics unlock on the first qualifying sync, survive removal and never add growth or rank', async () => {
+  const author = await player('开帖者'), neighbor = await player('邻居'), foreign = await player('跨应用', otherApp);
+  const post = async (id: string, parentId: string | null = null, app = appId) => {
+    const { attempt } = await feedback.start(app, id, '给码鸭的游戏建议', feedbackId(), parentId);
+    assert.ok(attempt);
+    return attempt;
+  };
+  const head = await post(author.id);
+  await feedback.finish(head, 'review');
+  assert.deepEqual((await store.progress(author.id)).newlyUnlocked, []);
+  await feedback.decide(appId, head.item.id, 'approve', adminSession);
+  const opens = await Promise.all([store.progress(author.id), store.progress(author.id)]);
+  assert.deepEqual(opens.flatMap(result => result.newlyUnlocked), ['author']);
+  assert.equal(opens[0].workshop.points, 0);
+  assert.equal(opens[0].titleId, null);
+  const selfReply = await post(author.id, head.item.id);
+  await feedback.finish(selfReply, 'approved');
+  await assert.rejects(store.progress(author.id, { titleId: 'neighbor' }), { code: 'TITLE_LOCKED' });
+
+  for (const state of ['review', 'error', 'rejected'] as const)
+    await feedback.finish(await post(neighbor.id, head.item.id), state);
+  const reply = await post(neighbor.id, head.item.id);
+  assert.deepEqual((await store.progress(neighbor.id)).newlyUnlocked, []);
+  await feedback.finish(reply, 'approved');
+  const foreignHead = await post(foreign.id, null, otherApp);
+  await feedback.finish(foreignHead, 'approved');
+  const noUnlock = async () => {
+    const result = await store.progress(neighbor.id);
+    assert.deepEqual(result.newlyUnlocked, []);
+    assert.equal(result.achievements.find(a => a.id === 'neighbor')?.value, 0);
+  };
+  await pool.execute('UPDATE game_design_feedback SET parent_id=? WHERE id=?', [selfReply.item.id, reply.item.id]);
+  await noUnlock();
+  await pool.execute('UPDATE game_design_feedback SET parent_id=? WHERE id=?', [foreignHead.item.id, reply.item.id]);
+  await noUnlock();
+  await pool.execute('UPDATE game_design_feedback SET parent_id=?,deleted_at=UTC_TIMESTAMP(3) WHERE id=?', [head.item.id, reply.item.id]);
+  await noUnlock();
+  await pool.execute('UPDATE game_design_feedback SET deleted_at=NULL WHERE id=?', [reply.item.id]);
+  await pool.execute('UPDATE game_design_feedback SET deleted_at=UTC_TIMESTAMP(3) WHERE id=?', [head.item.id]);
+  await noUnlock();
+  assert.ok(!(await feedback.list(appId, null)).items.some(item => item.id === head.item.id));
+  await assert.rejects(feedback.react(appId, neighbor.id, reply.item.id, 'like'), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+  await pool.execute("UPDATE game_design_feedback SET deleted_at=NULL,status='rejected' WHERE id=?", [head.item.id]);
+  await noUnlock();
+  await pool.execute("UPDATE game_design_feedback SET status='approved',published_at=NULL WHERE id=?", [head.item.id]);
+  await noUnlock();
+  assert.ok(!(await feedback.list(appId, null)).items.some(item => item.id === head.item.id));
+  await assert.rejects(feedback.replies(appId, null, head.item.id), { code: 'DESIGN_FEEDBACK_NOT_FOUND' });
+  await pool.execute('UPDATE game_design_feedback SET published_at=UTC_TIMESTAMP(3) WHERE id=?', [head.item.id]);
+  const unlocked = await store.progress(neighbor.id);
+  assert.deepEqual(unlocked.newlyUnlocked, ['neighbor']);
+  const stamp = unlocked.achievements.find(a => a.id === 'neighbor')?.unlockedAt;
+  assert.ok(stamp);
+  assert.equal(unlocked.workshop.points, 0);
+  assert.equal((await store.leaderboard(neighbor.id, 1)).me, null);
+  await pool.execute('UPDATE game_design_feedback SET deleted_at=UTC_TIMESTAMP(3) WHERE id=?', [head.item.id]);
+  const worn = await store.progress(neighbor.id, { titleId: 'neighbor' });
+  assert.equal(worn.titleId, 'neighbor');
+  assert.equal(worn.achievements.find(a => a.id === 'neighbor')?.value, 0);
+  assert.equal(worn.achievements.find(a => a.id === 'neighbor')?.unlockedAt, stamp);
+  assert.deepEqual(worn.newlyUnlocked, []);
+  assert.equal((await store.progress(author.id, { titleId: 'author' })).titleId, 'author');
+  await migrate(store);
 });

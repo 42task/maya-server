@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { schedulePlayEventCleanup } from './play-events.ts';
 import { createApp, proxyHops } from './app.ts';
 import { MysqlStore } from './store.ts';
 import { DevicePairingStore } from './device-pairing-store.ts';
@@ -10,9 +11,9 @@ import { AdminLoginStore } from './admin-login-store.ts';
 import { adminLoginEnv, rootPhone } from './admin-auth.ts';
 import { AvatarUploadStore } from './avatar-upload-store.ts';
 import { createCosAvatarStorageFromEnv } from './cos-avatar-storage.ts';
-import { DesignFeedbackStore } from './design-feedback-store.ts';
 import { AnnouncementStore } from './announcement-store.ts';
 import { GameplayTelemetryStore } from './gameplay-telemetry.ts';
+import { DesignFeedbackStore } from './design-feedback-store.ts';
 const appId = process.env.WECHAT_APP_ID || '';
 const appSecret = process.env.WECHAT_APP_SECRET || '';
 const trustedProxyHops = proxyHops(process.env.TRUST_PROXY);
@@ -37,6 +38,7 @@ const app = createApp({ store, tickets, wechat, rokid: developerSk ? new RokidHt
   adminLogin: { repository: admins, codeProvider: wechat, rootPhone: configuredRootPhone, envVersion: loginEnv },
   production: process.env.NODE_ENV === 'production', trustProxy: trustedProxyHops, gitCommit });
 const server = app.listen(Number(process.env.PORT || 8080), process.env.HOST || '0.0.0.0', () => console.log('Maya API listening'));
+const stopPlayCleanup = schedulePlayEventCleanup(store.pool);
 let telemetryCleanup: Promise<unknown> | undefined;
 const pruneTelemetry = () => {
   telemetryCleanup ??= gameplayTelemetry.pruneExpired(appId)
@@ -46,6 +48,7 @@ const pruneTelemetry = () => {
 pruneTelemetry();
 const telemetryCleanupTimer = setInterval(pruneTelemetry, 60_000).unref();
 const stop = () => {
+  stopPlayCleanup();
   clearInterval(telemetryCleanupTimer);
   server.close(async () => {
     await telemetryCleanup;

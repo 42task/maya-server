@@ -89,11 +89,17 @@ test('real MySQL excludes permanent admin identities before public ranking and l
   await finish(tiedFirst, firstDevice, 2500, inThisWeek);
   await finish(tiedSecond, secondDevice, 2500, inThisWeek);
   await finish(lower, lowerDevice, 2000, inThisWeek);
+  await pool.execute('INSERT INTO game_workshop (user_id,builds,title_id) VALUES (?,?,?),(?,?,?)',
+    [lower.id, '', 'debut', tiedSecond.id, '', 'unknown_title']);
   for (const period of ['all', 'week'] as const) {
     const beforeGrant = await store.leaderboard(administrator.id, 4, period);
     assert.equal(beforeGrant.items[0].userId, administrator.id);
     assert.equal(beforeGrant.me?.rank, 1);
     assert.deepEqual(beforeGrant.items.map(row => row.rank), [1, 2, 2, 4]);
+    // Limit hides both the viewer and their closest higher score.
+    assert.equal((await store.leaderboard(lower.id, 1, period, appId)).nextHigherScore, 2500);
+    assert.equal((await store.leaderboard(tiedSecond.id, 1, period, appId)).nextHigherScore,
+      period === 'week' ? 2800 : 2875);
   }
 
   const authority = await admins.bootstrap(appId, rootPhone);
@@ -117,8 +123,16 @@ test('real MySQL excludes permanent admin identities before public ranking and l
     }
     const visible = await store.leaderboard(null, 100, period);
     assert.ok(!visible.items.some(row => row.userId === administrator.id));
+    assert.equal(visible.items.find(row => row.userId === lower.id)?.title, '开机新鸭');
+    assert.equal(visible.items.find(row => row.userId === lower.id)?.outfit, 'debut');
+    assert.ok(visible.items.filter(row => row.userId !== lower.id).every(row => !('title' in row) && !('outfit' in row)));
+    const own = (await store.leaderboard(lower.id, 1, period, appId)).me;
+    assert.equal(own?.title, '开机新鸭');
+    assert.equal(own?.outfit, 'debut');
     assert.equal((await store.leaderboard(tiedFirst.id, 1, period)).me?.rank, 1);
     assert.equal((await store.leaderboard(lower.id, 1, period)).me?.rank, 3);
+    assert.equal((await store.leaderboard(tiedSecond.id, 1, period, appId)).nextHigherScore, undefined);
+    assert.equal((await store.leaderboard(lower.id, 1, period, appId)).nextHigherScore, 2500);
   }
   await publicBoard('all');
   await publicBoard('week');

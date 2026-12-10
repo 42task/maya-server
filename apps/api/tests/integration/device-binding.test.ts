@@ -188,8 +188,34 @@ test('secure QR confirms one claimant and signs writes, then an existing binding
   assert.equal(updated.data.bindingId, original.deviceBindingId);
   const resultPath = '/runs/' + oldRun.data.runId + '/result';
   const result = JSON.stringify({ score: 1, attempted: 1, cleared: 1, maxCombo: 1, perfects: 1, durationMs: 1 });
+  const game = '/games/' + GAME_ID;
+  const campaign = game + '/campaign';
+  const state = { version: 1, seed: 0, loop: 1, chapter: 0, offset: 0, lives: 4, score: 0,
+    scoreRule: 'cleared-boss-v1', scoring: { points: 0, combo: 0, maxCombo: 0, perfects: 0, cleared: 0, bossCleared: 0, attempted: 0 } };
+  const save = JSON.stringify({ revision: 0, mutationId: secret().slice(0, 32), state });
+  assert.equal((await submit(campaign, upgradingBearer, save, {}, 'PUT')).data.error.code, 'DEVICE_SIGNATURE_REQUIRED');
+  assert.equal((await submit(campaign, upgradingBearer, save, signature(updated.data, campaign, save, 'PUT'), 'PUT')).data.revision, 1);
+  // An API restart reapplies all migration families while the signed run is open.
+  await migrate(store);
+  assert.equal((await store.session(hash(upgradingBearer)))?.deviceSigning, true);
+  assert.deepEqual((await submit(campaign, upgradingBearer, undefined, {}, 'GET')).data.state, state);
+  assert.deepEqual((await submit('/me', upgradingMini, undefined, {}, 'GET')).data.campaignProgress, { loop: 1, chapter: 0, offset: 0 });
+
+  const growth = async () => (await submit(game + '/growth', upgradingMini, undefined, {}, 'GET')).data;
+  const before = await growth();
+  assert.equal(before.all.runs, 0);
+  const choice = { kind: 'score', goal: 2, weekStartsAt: before.weekStartsAt };
+  assert.equal((await submit(game + '/growth/challenge', upgradingMini, choice)).status, 200);
+  assert.equal((await submit(resultPath, upgradingBearer, result)).data.error.code, 'DEVICE_SIGNATURE_REQUIRED');
+  const receipt = await submit(resultPath, upgradingBearer, result, signature(updated.data, resultPath, result));
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.data.cartridgeSaved, true);
+  assert.deepEqual(receipt.data.challenge, { ...choice, value: 1 });
   assert.equal((await submit(resultPath, upgradingBearer, result, signature(updated.data, resultPath, result))).status, 200);
-  assert.equal((await submit(resultPath, upgradingBearer, result, signature(updated.data, resultPath, result))).status, 200);
+  const afterRetry = await growth();
+  assert.equal(afterRetry.all.runs, 1);
+  assert.equal(afterRetry.week.bestScore, 1);
+  assert.equal(afterRetry.checkIn.days[afterRetry.checkIn.today], true);
   const unlink = '/bindings/device';
   assert.equal((await submit(unlink, upgradingBearer, undefined, {}, 'DELETE')).data.error.code, 'DEVICE_SIGNATURE_REQUIRED');
   assert.equal((await submit(unlink, upgradingBearer, undefined, signature(updated.data, unlink, '', 'DELETE'), 'DELETE')).status, 200);
