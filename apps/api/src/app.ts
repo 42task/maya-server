@@ -7,6 +7,7 @@ import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { campaignUpdate } from './campaign.ts';
+import { telemetryBatch, type GameplayTelemetryStore } from './gameplay-telemetry.ts';
 import { DEVICE_PAIRING_TTL, deviceBodyDigest, deviceHash, deviceKey, devicePairingToken, signatureRequired, verifyDeviceSignature, type DeviceSecurityOptions } from './device-security.ts';
 import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, optionalFeedbackCategory, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
@@ -14,7 +15,7 @@ export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' 
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
 export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'remove' | 'react' | 'queue' | 'retry' | 'decide'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions; gameplayTelemetry?: Pick<GameplayTelemetryStore, 'save'> }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -74,6 +75,23 @@ export function createApp(o: AppOptions) {
   if (typeof o.trustProxy === 'number' && ![0, 1, 2].includes(o.trustProxy)) throw new Error('Only 0, 1 or 2 trusted proxy hops are supported');
   app.set('trust proxy', o.trustProxy === true ? 1 : o.trustProxy || false);
   app.use((_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }); next(); });
+  const ipLimit = (req: Request, scope: string, count: number) => o.tickets.limit(scope + ':' + hash(req.ip || 'unknown'), count, 60);
+  const telemetryJson = express.json({ limit: '12kb' });
+  app.post(PREFIX + '/games/:gameId/telemetry/batches', async (req, _res, next) => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    await ipLimit(req, 'gameplay-telemetry-ingest', 60);
+    if (!req.is('application/json')) throw new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象');
+    next();
+  }, (req, res, next) => telemetryJson(req, res, error => {
+    if (error?.status === 400) return next(new ApiError(400, 'INVALID_JSON', 'JSON 格式无效'));
+    if (error?.status === 415) return next(new ApiError(415, 'INVALID_JSON', 'JSON 编码格式不支持'));
+    next(error);
+  }), async (req, res) => {
+    const batch = telemetryBatch(req.body);
+    if (!o.gameplayTelemetry) throw new ApiError(503, 'TELEMETRY_UNAVAILABLE', '玩法统计暂不可用');
+    await o.gameplayTelemetry.save(o.appId, batch);
+    res.json({ ok: true });
+  });
   const isAvatarUpload = (req: Request) => req.method === 'POST' && req.path === PREFIX + '/me/avatar';
   const bodyDigests = new WeakMap<object, string>();
   const emptyBodyDigest = deviceBodyDigest(Buffer.alloc(0));
@@ -148,7 +166,6 @@ export function createApp(o: AppOptions) {
     return session;
   };
   const setAdminCookie = (res: Response, value: string, maxAge: number) => res.cookie(COOKIE, value, { httpOnly: true, secure: origin.protocol === 'https:', sameSite: 'strict', path: PREFIX + '/admin', maxAge });
-  const ipLimit = (req: Request, scope: string, count: number) => o.tickets.limit(scope + ':' + hash(req.ip || 'unknown'), count, 60);
   const withAvatar = <T extends { avatarUrl?: string | null }>(value: T) => ({ ...value,
     avatarUrl: typeof value.avatarUrl === 'string' && /^\/avatars\/[1-9][0-9]{0,19}\/[a-f0-9]{64}\.webp$/.test(value.avatarUrl) ? AVATAR_ORIGIN + value.avatarUrl : null });
   const presentUser = (user: User) => withAvatar(publicUser(user));

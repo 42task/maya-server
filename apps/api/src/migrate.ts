@@ -115,6 +115,7 @@ export async function migrate(store: MysqlStore) {
     if (!feedbackCategory.length) {
       await db.query(await readFile(new URL('../database/020-design-feedback-category.sql', import.meta.url), 'utf8'));
     }
+    await db.query(await readFile(new URL('../database/024-game-telemetry.sql', import.meta.url), 'utf8'));
   } catch (error) {
     failed = true;
     migrationError = error;

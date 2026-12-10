@@ -12,6 +12,7 @@ import { AvatarUploadStore } from './avatar-upload-store.ts';
 import { createCosAvatarStorageFromEnv } from './cos-avatar-storage.ts';
 import { DesignFeedbackStore } from './design-feedback-store.ts';
 import { AnnouncementStore } from './announcement-store.ts';
+import { GameplayTelemetryStore } from './gameplay-telemetry.ts';
 const appId = process.env.WECHAT_APP_ID || '';
 const appSecret = process.env.WECHAT_APP_SECRET || '';
 const trustedProxyHops = proxyHops(process.env.TRUST_PROXY);
@@ -25,14 +26,32 @@ const store = new MysqlStore(); const tickets = new RedisTickets(process.env.RED
 await store.ping(); await tickets.connect();
 const wechat = new WeChatHttp(appId, appSecret);
 const admins = new AdminLoginStore(store.pool);
+const gameplayTelemetry = new GameplayTelemetryStore(store);
 const app = createApp({ store, tickets, wechat, rokid: developerSk ? new RokidHttp(developerSk) : undefined, appId, publicOrigin: process.env.PUBLIC_ORIGIN || '',
   deviceSecurity: { ...deviceSecurityConfig(process.env, appSecret),
     repository: new DevicePairingStore(store), reserveNonce: tickets.reserveDeviceNonce.bind(tickets) },
   avatarStorage: createCosAvatarStorageFromEnv(process.env), avatarUploads: new AvatarUploadStore(store),
   designFeedback: new DesignFeedbackStore(store, appSecret),
   announcements: new AnnouncementStore(store, admins, appSecret),
+  gameplayTelemetry,
   adminLogin: { repository: admins, codeProvider: wechat, rootPhone: configuredRootPhone, envVersion: loginEnv },
   production: process.env.NODE_ENV === 'production', trustProxy: trustedProxyHops, gitCommit });
 const server = app.listen(Number(process.env.PORT || 8080), process.env.HOST || '0.0.0.0', () => console.log('Maya API listening'));
-const stop = () => { server.close(() => { Promise.allSettled([store.pool.end(), tickets.client.close()]).then(() => process.exit(0)); }); setTimeout(() => process.exit(1), 10_000).unref(); };
+let telemetryCleanup: Promise<unknown> | undefined;
+const pruneTelemetry = () => {
+  telemetryCleanup ??= gameplayTelemetry.pruneExpired(appId)
+    .catch(() => console.warn('Gameplay telemetry cleanup did not complete.'))
+    .finally(() => { telemetryCleanup = undefined; });
+};
+pruneTelemetry();
+const telemetryCleanupTimer = setInterval(pruneTelemetry, 60_000).unref();
+const stop = () => {
+  clearInterval(telemetryCleanupTimer);
+  server.close(async () => {
+    await telemetryCleanup;
+    await Promise.allSettled([store.pool.end(), tickets.client.close()]);
+    process.exit(0);
+  });
+  setTimeout(() => process.exit(1), 10_000).unref();
+};
 process.on('SIGTERM', stop); process.on('SIGINT', stop);
