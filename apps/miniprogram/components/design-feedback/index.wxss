@@ -134,8 +134,19 @@
   white-space: nowrap;
 }
 .category-choice-selected { border-color: currentColor; }
-.browse-categories { margin-top: 0; padding: 8px 0; border-bottom: 1px solid var(--board-line); }
-.browse-categories .category-choice { padding: 0 7px; font-size: 12px; }
+.browse-categories {
+  margin-top: 0;
+  padding: 6px 0;
+  gap: 4px 6px;
+  border-bottom: 1px solid var(--board-line);
+}
+.browse-categories .category-choice {
+  min-height: 30px;
+  padding: 0 7px;
+  border-radius: 15px;
+  font-size: 12px;
+  line-height: 28px;
+}
 .category-all { background: #e5eee1; color: #285742; }
 .category-discussion { background: #f1f5f9; color: #475569; }
 .category-gameplay { background: #dbeafe; color: #1d4ed8; }

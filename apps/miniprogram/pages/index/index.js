@@ -65,6 +65,7 @@ Page({
     boardPeriod: "week",
     boardMetric: "score",
     singlePage: false,
+    fCodeOpen: false,
     rankPreview: null,
     receivedShareCode: "",
     receivedCard: null,
@@ -134,7 +135,7 @@ Page({
       this._receivedRevision++;
       this.clearPersonalBest();
       this._rankPreviewRequest = null;
-      this.setData({ singlePage, rankPreview: null });
+      this.setData({ singlePage, fCodeOpen: false, rankPreview: null });
       if (singlePage) {
         this._revision++;
         this.clearBinding(false);
@@ -180,7 +181,13 @@ Page({
     this.clearPersonalBest();
     this.clearBinding(false);
     this.clearProfile();
-    if (!this._destroyed) this.setData({ bindingComicVisible: false, bindingStatusKnown: false, profileStats: null });
+    if (!this._destroyed) this.setData({ bindingComicVisible: false, bindingStatusKnown: false, profileStats: null, fCodeOpen: false });
+  },
+  openFCode() {
+    if (this._active && !this.data.singlePage) this.setData({ fCodeOpen: true });
+  },
+  closeFCode() {
+    if (this.data.fCodeOpen) this.setData({ fCodeOpen: false });
   },
   syncIdentity() {
     const user = this.data.singlePage ? null : session.load()?.user || null;

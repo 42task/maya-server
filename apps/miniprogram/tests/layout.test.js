@@ -29,6 +29,22 @@ test("leaving the home page invalidates a pending binding QR and removes the fil
   assert.deepEqual(removed, ["/temporary/qr.png"]);
 });
 
+test("the F-code offer opens and closes on Home and cannot open in Moments preview", () => {
+  const { p } = fixture();
+  p.openFCode();
+  assert.equal(p.data.fCodeOpen, true);
+  p.closeFCode();
+  assert.equal(p.data.fCodeOpen, false);
+  p.openFCode();
+  p.onHide();
+  assert.equal(p.data.fCodeOpen, false);
+
+  p._active = true;
+  p.data.singlePage = true;
+  p.openFCode();
+  assert.equal(p.data.fCodeOpen, false);
+});
+
 test("the ranking tab keeps three real ranks while the full leaderboard remains accessible", () => {
   const p = page({ "../../utils/api": {}, "../../utils/session": { load: () => null } }, undefined, "leaderboard");
   p.data.items = Array.from({ length: 10 }, (_, index) => ({ userId: String(index), rank: index + 1, score: 1000 - index }));

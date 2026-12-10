@@ -1,0 +1,32 @@
+<view class="campaign-overlay">
+  <view class="campaign-backdrop" bindtap="close" catchtouchmove="blockBackdropScroll" aria-hidden="{{true}}"></view>
+  <view class="campaign-dialog" aria-role="dialog" aria-label="每周榜一赢 F 码">
+    <view class="campaign-hero">
+      <view class="campaign-hero-top">
+        <view class="campaign-title" aria-role="heading">每周榜一赢 F 码</view>
+        <button class="campaign-close" bindtap="close" aria-label="关闭 F 码介绍">关闭</button>
+      </view>
+      <view class="campaign-product">Rokid Color 购机可抵 <text class="campaign-value">¥300</text></view>
+    </view>
+
+    <view class="campaign-details">
+      <view class="campaign-section">
+        <view class="campaign-heading" aria-role="heading">怎么参赛</view>
+        <view class="campaign-copy">绑定眼镜后玩「码鸭制造」联网冲分。每周按最高有效单局成绩排名，统计周期为北京时间周一 00:00 至下周一 00:00。</view>
+      </view>
+      <view class="campaign-section">
+        <view class="campaign-heading" aria-role="heading">怎么领码</view>
+        <view class="campaign-copy">每周公开成绩榜第 1 名可赢 F 码。获奖名单、并列第一的处理和领取方式以首页活动通告为准。</view>
+      </view>
+      <view class="campaign-section">
+        <view class="campaign-heading" aria-role="heading">怎么用码</view>
+        <view class="campaign-copy">购买 Rokid Color 全彩 AI 眼镜时使用。适用条件、兑换步骤和有效期以 Rokid 官方渠道的规则为准。</view>
+      </view>
+    </view>
+
+    <view class="campaign-footer">
+      <button class="campaign-action" bindtap="openWeeklyBoard" hover-class="campaign-action-pressed" loading="{{boardOpening}}" disabled="{{boardOpening}}">查看成绩周榜</button>
+      <view wx:if="{{boardError}}" class="campaign-error" aria-role="alert">{{boardError}}</view>
+    </view>
+  </view>
+</view>
