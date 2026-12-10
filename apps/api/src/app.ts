@@ -510,11 +510,14 @@ export function createApp(o: AppOptions) {
     const period = periodParam(req.query.period);
     const metric = req.query.metric ?? 'score';
     if (metric !== 'score' && metric !== 'likes' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜或邀请榜');
-    const userId = req.headers.authorization ? (await account(req)).user.id : null;
+    const viewer = req.headers.authorization ? await account(req) : null;
+    const userId = viewer?.user.id ?? null;
+    const includeSelfForAppId = viewer?.session.kind === 'mini' && req.query.includeSelf === 'true' ? o.appId : undefined;
     const limit = limitParam(req.query.limit, 50, 100);
     // Older mini builds still request this option. Share likes remain available on player cards.
     if (metric === 'likes') return { metric, period, items: [], me: null };
-    const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period) : await o.store.inviteLeaderboard(userId, limit, period);
+    const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period, includeSelfForAppId)
+      : await o.store.inviteLeaderboard(userId, limit, period, includeSelfForAppId);
     return { ...board, items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
   });
   route('post', '/admin/login', async (req, res) => {

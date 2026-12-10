@@ -116,8 +116,16 @@ test('real MySQL invite ranking excludes permanent admin identities before ranks
     }
   }
   await check();
+  for (const period of ['all', 'week'] as const) {
+    const board = await store.inviteLeaderboard(administrator.id, 3, period, appId);
+    assert.equal(board.privateView, true);
+    assert.deepEqual(board.items.map(row => [row.userId, row.rank, row.count]), [[administrator.id, 1, 8], [first.id, 2, 7], [tied.id, 2, 7]]);
+    assert.equal(board.me?.userId, administrator.id);
+  }
   await admins.revokeAdmin(appId, administrator.id); await store.updatePhone(administrator.id, '+8613500135000');
   await check();
+  assert.deepEqual(await store.inviteLeaderboard(administrator.id, 3, 'all', appId),
+    await store.inviteLeaderboard(administrator.id, 3, 'all'));
   assert.equal((await store.shareCard(await code(administrator), null))?.likeCount, 8);
   assert.equal((await store.personalStats(administrator.id)).likeCount, 8);
   assert.equal((await store.invites(administrator.id)).invitedCount, 8);

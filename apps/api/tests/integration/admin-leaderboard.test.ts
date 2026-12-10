@@ -122,6 +122,17 @@ test('real MySQL excludes permanent admin identities before public ranking and l
   }
   await publicBoard('all');
   await publicBoard('week');
+  for (const period of ['all', 'week'] as const) {
+    const privateBoard = await store.leaderboard(administrator.id, 4, period, appId);
+    assert.equal(privateBoard.privateView, true);
+    assert.deepEqual(privateBoard.items.map(row => [row.userId, row.rank]), [[administrator.id, 1],
+      [tiedFirst.id, 2], [tiedSecond.id, 2], [lower.id, 4]]);
+    assert.equal(privateBoard.me?.score, period === 'week' ? 2800 : 2875);
+    assert.equal(privateBoard.me?.beatenUsers, period === 'week' ? 3 : undefined);
+    const otherApp = await store.leaderboard(administrator.id, 1, period, appId + 'other');
+    assert.equal(otherApp.privateView, undefined);
+    assert.equal(otherApp.me, null);
+  }
   assert.equal(await store.bestScore(administrator.id), 2875);
 
   // A result submitted after becoming admin is still accepted and raises their
@@ -148,6 +159,7 @@ test('real MySQL excludes permanent admin identities before public ranking and l
   assert.equal((await admins.authority(appId))?.active, false);
   await publicBoard('all');
   await publicBoard('week');
+  assert.deepEqual(await store.leaderboard(administrator.id, 100, 'all', appId), await store.leaderboard(administrator.id, 100, 'all'));
   assert.equal(await store.bestScore(administrator.id), 2880);
   assert.deepEqual(await store.personalRuns(administrator.id, 10, 'all'), privateAll);
   assert.equal((await store.runs(100)).filter(row => row.userId === administrator.id).length, 3);

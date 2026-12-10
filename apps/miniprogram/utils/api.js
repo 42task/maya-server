@@ -31,7 +31,10 @@ module.exports = {
   ownShareCard: options => request.get("/shares/me", options),
   shareCard: (code, options) => request.get("/shares/" + encodeURIComponent(code), Object.assign({ auth: "optional", recoverSession: false }, options)),
   likeShare: (code, options) => request.post("/shares/" + encodeURIComponent(code) + "/likes", {}, options),
-  leaderboard: (period = "all", metric = "score", options) => request.get("/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" + encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric), Object.assign({ auth: "optional" }, options)),
+  leaderboard: (period = "all", metric = "score", { includeSelf = false, ...options } = {}) => request.get(
+    "/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" + encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric) + (includeSelf ? "&includeSelf=true" : ""),
+    { auth: "optional", ...options }
+  ),
   personalBest: (period = "all") => request.get(gamePath + "/runs?period=" + encodeURIComponent(period) + "&limit=1", { auth: "optional", recoverSession: false }),
   announcements: cursor => request.get(gamePath + "/announcements" + boardQuery(cursor), { auth: "none" }),
   designFeedback: ({ anonymous = false, cursor, category } = {}) =>

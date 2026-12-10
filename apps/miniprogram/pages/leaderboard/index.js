@@ -6,6 +6,7 @@ const homeTab = require("../../utils/home-tab");
 
 const periods = ["week", "all"];
 const signedInRead = { auth: "optional", recoverSession: false };
+const privateBoardRead = { ...signedInRead, includeSelf: true };
 const anonymousRead = { auth: "none" };
 const preview = options => typeof invites.isPreview === "function" && invites.isPreview(options);
 
@@ -26,6 +27,7 @@ Page({
     items: [],
     rankItems: [],
     me: null,
+    privateView: false,
     boardExpanded: false,
     boardLoading: false,
     boardError: ""
@@ -51,7 +53,8 @@ Page({
 
   onHide() {
     this.stop();
-    this.setData({ user: null, selfUserId: "", me: null, bindingStatusKnown: false, glassesBound: false, boardLoading: false });
+    this.setData({ user: null, selfUserId: "", me: null, bindingStatusKnown: false, glassesBound: false,
+      items: [], rankItems: [], privateView: false, boardLoading: false });
   },
 
   onUnload() { this.stop(); },
@@ -89,7 +92,8 @@ Page({
     const boardMetric = homeTab.isBoardMetric(selection?.metric) ? selection.metric : this.data.boardMetric;
     const boardPeriod = periods.includes(selection?.period) ? selection.period : this.data.boardPeriod;
     if (boardMetric === this.data.boardMetric && boardPeriod === this.data.boardPeriod) return false;
-    this.setData({ boardMetric, boardPeriod, items: [], rankItems: [], boardExpanded: false, me: null, boardError: "" });
+    this.setData({ boardMetric, boardPeriod, items: [], rankItems: [], boardExpanded: false,
+      selfUserId: "", me: null, privateView: false, boardError: "" });
     return true;
   },
 
@@ -114,11 +118,11 @@ Page({
     const sameView = () => this._active && revision === this._boardRevision && boardPeriod === this.data.boardPeriod &&
       boardMetric === this.data.boardMetric && singlePage === this.data.singlePage;
     const current = () => sameView() && (singlePage || matchesIdentity(identity));
-    this.setData({ boardLoading: true, boardError: "", me: null, selfUserId: "" });
+    this.setData({ boardLoading: true, boardError: "", items: [], rankItems: [], me: null, privateView: false, selfUserId: "" });
     try {
       let result;
       let selfUserId = identity?.user.id || "";
-      try { result = await api.leaderboard(boardPeriod, boardMetric, identity ? signedInRead : anonymousRead); }
+      try { result = await api.leaderboard(boardPeriod, boardMetric, identity ? privateBoardRead : anonymousRead); }
       catch (error) {
         if (!identity || error.status !== 401 || !current()) throw error;
         selfUserId = "";
@@ -129,7 +133,8 @@ Page({
           !Array.isArray(result.items)) throw new Error("排行榜响应无效，请重试");
       const items = result.items.map(item => ({ ...item, avatarSrc: profile.avatarSrc(item.avatarUrl) }));
       this.setData({ items, rankItems: this.data.boardExpanded ? items : items.slice(0, 3), selfUserId,
-        me: selfUserId && result.me?.userId === selfUserId ? result.me : null });
+        me: selfUserId && result.me?.userId === selfUserId ? result.me : null,
+        privateView: Boolean(selfUserId && result.privateView === true) });
     } catch (error) {
       if (current()) this.setData({ boardError: error.message || "排行榜暂时不可用" });
     } finally {

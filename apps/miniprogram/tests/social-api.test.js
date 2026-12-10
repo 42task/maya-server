@@ -71,5 +71,11 @@ test("分享接口保留公开预览的匿名模式，点赞提交空正文并�
   const query = new URL("https://example.test" + calls[2].path).searchParams;
   assert.equal(query.get("metric"), "invites");
   assert.equal(query.get("period"), "week");
+  assert.equal(query.has("includeSelf"), false);
   assert.equal(calls[2].options.auth, "none");
+  await api.leaderboard("week", "invites", { includeSelf: true, auth: "optional", recoverSession: false });
+  const signedInQuery = new URL("https://example.test" + calls[3].path).searchParams;
+  assert.equal(signedInQuery.get("includeSelf"), "true");
+  assert.equal(calls[3].options.auth, "optional");
+  assert.equal(calls[3].options.recoverSession, false);
 });

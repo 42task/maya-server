@@ -4,12 +4,17 @@
   --home-line: #d8ded1;
   --home-ink: #173f31;
   --home-muted: #4f6755;
+  --self-surface: #fff1cb;
+  --self-line: #d9b970;
+  --self-ink: #60400c;
   box-sizing: border-box;
   width: 100%;
   max-width: 480px;
   margin: 0 auto;
   padding: 16px 20px 24px;
 }
+
+.leaderboard-with-my-rank { padding-bottom: 108px; }
 
 .metric-tabs {
   display: flex;
@@ -96,20 +101,43 @@
 .best-detail { margin-top: 4px; color: var(--home-muted); font-size: 13px; line-height: 19px; }
 .maya-programmer { width: 78px; height: 62px; flex-shrink: 0; }
 
+.my-rank-panel {
+  position: fixed;
+  z-index: 2;
+  right: 20px;
+  bottom: 12px;
+  left: 20px;
+  max-width: 440px;
+  min-height: 0;
+  margin: 0 auto;
+  padding: 10px 14px;
+  border: 1px solid var(--self-line);
+  background: var(--self-surface);
+  color: var(--self-ink);
+  box-shadow: 0 4px 12px rgba(58, 41, 15, .15);
+}
+
+.my-rank-panel .best-score { font-size: 22px; }
+.my-rank { flex-shrink: 0; font-size: 18px; font-weight: 700; font-variant-numeric: tabular-nums; }
+
 .rank-row {
   display: flex;
   align-items: center;
   gap: 9px;
   min-height: 45px;
-  padding: 0 2px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--home-line);
 }
 
 .rank-avatar { width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; }
 .rank-number { min-width: 22px; flex-shrink: 0; color: var(--home-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
-.rank-name { min-width: 0; overflow: hidden; flex: 1; font-size: 15px; white-space: nowrap; text-overflow: ellipsis; }
+.rank-player { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; }
+.rank-name { min-width: 0; overflow: hidden; font-size: 15px; white-space: nowrap; text-overflow: ellipsis; }
 .rank-score { flex-shrink: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.self-row .rank-name { color: var(--home-ink); font-weight: 600; }
+.self-row { border-bottom-color: var(--self-line); border-radius: 8px; background: var(--self-surface); color: var(--self-ink); }
+.self-row .rank-number { color: inherit; }
+.self-row .rank-name { font-weight: 600; }
+.rank-self-badge { flex-shrink: 0; padding: 0 5px; border: 1px solid var(--self-line); border-radius: 4px; font-size: 12px; line-height: 18px; }
 .rank-unit { font-size: 12px; }
 .expand-board { text-align: left; }
 .board-status { padding: 14px 0 8px; color: var(--home-muted); font-size: 14px; line-height: 22px; }

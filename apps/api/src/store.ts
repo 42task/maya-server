@@ -21,18 +21,21 @@ const campaignRow = (row: Row): CampaignProgress => ({ revision: Number(row.revi
   state: (typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot) as CampaignState,
   mutationId: row.last_mutation_id, updatedAt: iso(row.updated_at) });
 
-function scoreRanking(period: Period, window: { start: string; end: string }) {
-  const params: any[] = period === 'week' ? [GAME_ID, sqlDate(window.start), sqlDate(window.end)] : [GAME_ID];
+// The public exclusion survives revocation. A private mini view may add only
+// its own active, phone-verified authority in the current AppID.
+const rankEligibility = `LEFT JOIN game_admin_authority a ON a.user_id=u.id AND a.appid=u.appid
+  WHERE a.user_id IS NULL OR (a.user_id=? AND a.appid=? AND a.active=1 AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL)`;
+
+function scoreRanking(period: Period, window: { start: string; end: string }, userId: string | null = null, includeSelfForAppId?: string) {
+  const dates = period === 'week' ? [sqlDate(window.start), sqlDate(window.end)] : [];
+  const params = [GAME_ID, ...dates, userId, includeSelfForAppId ?? null];
   const source = period === 'week'
     ? "SELECT user_id,MAX(score) AS score FROM game_run WHERE game_id=? AND status='finished' AND finished_at>=? AND finished_at<? GROUP BY user_id"
     : 'SELECT user_id,score FROM game_best WHERE game_id=?';
-  // Filter staff before ranking/counting. Revoked authority rows intentionally
-  // remain ineligible, matching the public leaderboard's existing contract.
   const beaten = period === 'week' ? ',RANK() OVER (ORDER BY score ASC)-1 AS beaten_users' : '';
   const ranked = 'WITH scores AS (' + source + '), eligible AS (' +
-    'SELECT s.* FROM scores s JOIN game_user u ON u.id=s.user_id ' +
-    'WHERE NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.user_id=s.user_id AND a.appid=u.appid)' +
-    '), ranked AS (SELECT RANK() OVER (ORDER BY score DESC) AS `rank`,user_id,score' + beaten + ' FROM eligible) ';
+    'SELECT s.*,a.user_id IS NOT NULL AS is_admin FROM scores s JOIN game_user u ON u.id=s.user_id ' + rankEligibility +
+    '), ranked AS (SELECT RANK() OVER (ORDER BY score DESC) AS `rank`,user_id,score,is_admin' + beaten + ' FROM eligible) ';
   return { ranked, params };
 }
 
@@ -402,32 +405,39 @@ export class MysqlStore implements Store {
     const row = (await this.rows('SELECT score FROM game_best WHERE game_id=? AND user_id=?', [GAME_ID, userId]))[0];
     return row ? Number(row.score) : 0;
   }
-  async leaderboard(userId: string | null, limit: number, period: Period = 'all') {
+  private async leaderboardRows(ranked: string, params: (string | null)[], value: 'score' | 'count', limit: number, userId: string | null) {
+    // Read the limited list and the viewer's rank in the same snapshot.
+    const rows = await this.rows(`${ranked}, positioned AS (
+      SELECT r.*,ROW_NUMBER() OVER (ORDER BY r.${value} DESC,r.user_id ASC) AS board_position FROM ranked r
+    ) SELECT r.*,u.nickname,u.avatar_hash FROM positioned r JOIN game_user u ON u.id=r.user_id
+      WHERE r.board_position<=? OR r.user_id=? ORDER BY r.board_position`, [...params, limit, userId]);
+    const own = rows.find(row => String(row.user_id) === userId);
+    const view = Number(own?.is_admin) === 1 ? { privateView: true as const } : {};
+    return { items: rows.filter(row => Number(row.board_position) <= limit), own, view };
+  }
+  async leaderboard(userId: string | null, limit: number, period: Period = 'all', includeSelfForAppId?: string) {
     const window = weekWindow();
-    const { ranked, params } = scoreRanking(period, window);
-    const rows = await this.rows(ranked + 'SELECT r.*,u.nickname,u.avatar_hash FROM ranked r JOIN game_user u ON u.id=r.user_id ORDER BY r.score DESC,r.user_id ASC LIMIT ' + limit, params);
-    const me = userId ? await this.rankedMe(userId, period, window) : null;
-    return { items: rows.map(rankRow), me, ...(period === 'week' ? { window } : {}) };
+    const { ranked, params } = scoreRanking(period, window, userId, includeSelfForAppId);
+    const { items, own, view } = await this.leaderboardRows(ranked, params, 'score', limit, userId);
+    const me = own ? { ...rankRow(own), ...(period === 'week' ? { beatenUsers: Number(own.beaten_users) } : {}) } : null;
+    return { items: items.map(rankRow), me, ...view, ...(period === 'week' ? { window } : {}) };
   }
   private async rankedMe(userId: string, period: Period, window: { start: string; end: string }, db: Pool | PoolConnection = this.pool): Promise<Rank | null> {
     const { ranked, params } = scoreRanking(period, window);
     const own = (await this.rows(ranked + 'SELECT r.*,u.nickname,u.avatar_hash FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId], db))[0];
     return own ? { ...rankRow(own), ...(period === 'week' ? { beatenUsers: Number(own.beaten_users) } : {}) } : null;
   }
-  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all') {
+  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all', includeSelfForAppId?: string) {
     const window = weekWindow();
-    const params: any[] = period === 'week' ? [sqlDate(window.start), sqlDate(window.end)] : [];
+    const dates = period === 'week' ? [sqlDate(window.start), sqlDate(window.end)] : [];
+    const params = [...dates, userId, includeSelfForAppId ?? null];
     const source = 'SELECT inviter_id AS user_id,COUNT(*) AS count FROM game_referral WHERE qualified_at IS NOT NULL' +
       (period === 'week' ? ' AND qualified_at>=? AND qualified_at<?' : '') + ' GROUP BY inviter_id';
-    // The same permanent staff exclusion applies to all public competition.
-    // Zero-count users have no entry; ties share a competition rank.
     const ranked = 'WITH counts AS (' + source + '), eligible AS (' +
-      'SELECT c.* FROM counts c JOIN game_user u ON u.id=c.user_id ' +
-      'WHERE NOT EXISTS (SELECT 1 FROM game_admin_authority a WHERE a.user_id=c.user_id AND a.appid=u.appid)' +
-      '), ranked AS (SELECT RANK() OVER (ORDER BY count DESC) AS `rank`,user_id,count FROM eligible) ';
-    const rows = await this.rows(ranked + 'SELECT r.*,u.nickname,u.avatar_hash FROM ranked r JOIN game_user u ON u.id=r.user_id ORDER BY r.count DESC,r.user_id ASC LIMIT ' + limit, params);
-    const own = userId ? (await this.rows(ranked + 'SELECT r.*,u.nickname,u.avatar_hash FROM ranked r JOIN game_user u ON u.id=r.user_id WHERE r.user_id=?', [...params, userId]))[0] : null;
-    return { items: rows.map(socialRankRow), me: own ? socialRankRow(own) : null };
+      'SELECT c.*,a.user_id IS NOT NULL AS is_admin FROM counts c JOIN game_user u ON u.id=c.user_id ' + rankEligibility +
+      '), ranked AS (SELECT RANK() OVER (ORDER BY count DESC) AS `rank`,user_id,count,is_admin FROM eligible) ';
+    const { items, own, view } = await this.leaderboardRows(ranked, params, 'count', limit, userId);
+    return { items: items.map(socialRankRow), me: own ? socialRankRow(own) : null, ...view };
   }
   async overview() {
     const r = (await this.rows(`SELECT

@@ -71,7 +71,7 @@ export interface Store {
   invites(userId: string): Promise<InviteStats>;
   shareCard(shareCode: string, viewerId: string | null): Promise<ShareCard | null>;
   likeShare(shareCode: string, userId: string): Promise<ShareCard>;
-  inviteLeaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: SocialRank[]; me: SocialRank | null }>;
+  inviteLeaderboard(userId: string | null, limit: number, period?: Period, includeSelfForAppId?: string): Promise<{ items: SocialRank[]; me: SocialRank | null; privateView?: true }>;
   user(id: string): Promise<User | null>;
   personalStats(userId: string): Promise<PersonalStats>;
   updatePhone(id: string, phone: string): Promise<User>;
@@ -95,7 +95,7 @@ export interface Store {
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics, signed?: boolean): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;
   bestScore(userId: string): Promise<number>;
-  leaderboard(userId: string | null, limit: number, period?: Period): Promise<{ items: Rank[]; me: Rank | null; window?: { start: string; end: string } }>;
+  leaderboard(userId: string | null, limit: number, period?: Period, includeSelfForAppId?: string): Promise<{ items: Rank[]; me: Rank | null; privateView?: true; window?: { start: string; end: string } }>;
   overview(): Promise<{ users: number; verifiedUsers: number; boundDevices: number; submittedRuns: number }>;
   users(limit: number): Promise<User[]>;
   runs(limit: number): Promise<Run[]>;

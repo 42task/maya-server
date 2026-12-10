@@ -217,7 +217,7 @@ test("the ranking summary displays the appropriate public score or social count 
   await score;
   assert.equal(displayed(p, "best-label"), "我的本周榜最高分");
   assert.equal(displayed(p, "best-score"), 0);
-  assert.match(displayed(p, "best-detail"), /第 1 名/);
+  assert.equal(displayed(p, "my-rank"), "第 1 名");
 
   const invites = p.selectBoardMetric(metricChange("invites"));
   pending[1].resolve(socialResponse("invites", "week", 8));
@@ -231,12 +231,61 @@ test("the ranking summary displays the appropriate public score or social count 
   assert.equal(displayed(p, "best-score"), 19);
 });
 
+test("the floating rank survives list truncation and only the viewer's visible row is highlighted", async () => {
+  const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
+  const panelClass = template.match(/class="board-summary {{([^}]+)}}"/)[1];
+  const rowClass = template.match(/class="rank-row {{([^}]+)}}"/)[1];
+  const { p, pending } = fixture();
+  const loading = p.loadLeaderboard();
+  assert.equal(runInNewContext(panelClass, p.data), "");
+  const top = [1, 2, 3].map(rank => ({ rank, userId: `other-${rank}`, score: 20 - rank }));
+  const self = { rank: 4, userId: "u1", score: 11 };
+  pending[0].resolve({ period: "week", items: [...top, self], me: self, privateView: true });
+  await loading;
+  assert.equal(p.data.privateView, true);
+  assert.equal(runInNewContext(panelClass, p.data), "my-rank-panel");
+  assert.equal(p.data.me.rank, 4);
+  assert.equal(p.data.rankItems.length, 3);
+  p.toggleBoardExpanded();
+  assert.deepEqual(Array.from(p.data.rankItems, item => runInNewContext(rowClass, { ...p.data, item })),
+    ["", "", "", "self-row"]);
+
+  const refreshed = p.loadLeaderboard();
+  assert.equal(p.data.items.length, 0);
+  assert.equal(p.data.privateView, false);
+  pending[1].resolve({ period: "week", items: top, me: { ...self, rank: 51 } });
+  await refreshed;
+  assert.equal(p.data.me.rank, 51);
+  assert.equal(runInNewContext(panelClass, p.data), "my-rank-panel");
+});
+
+test("hiding the ranking tab discards previously rendered private rows before another viewer opens it", async () => {
+  const { p, pending, changeIdentity } = fixture();
+  const opening = p.onShow();
+  pending[0].resolve({ ...response("week", 20), privateView: true });
+  await opening;
+  assert.equal(p.data.rankItems[0].userId, "u1");
+  p.onHide();
+  assert.equal(p.data.items.length, 0);
+  assert.equal(p.data.rankItems.length, 0);
+  assert.equal(p.data.me, null);
+  assert.equal(p.data.privateView, false);
+
+  changeIdentity(null);
+  const anonymous = p.onShow();
+  pending[1].reject(new Error("unavailable"));
+  await anonymous;
+  assert.equal(p.data.rankItems.length, 0);
+  assert.equal(p.data.me, null);
+});
+
 test("a visitor or Moments viewer reads only the anonymous board without a personal row", async () => {
   for (const preview of [false, true]) {
     const { p, pending } = fixture("all", { identity: null, preview });
     const opening = p.onShow();
     assert.equal(pending.length, 1);
     assert.equal(pending[0].options.auth, "none");
+    assert.equal(pending[0].options.includeSelf, undefined);
     pending[0].resolve(response("all", 42));
     await opening;
     assert.equal(p.data.me, null);
@@ -250,9 +299,11 @@ test("an expired bearer falls back to anonymous ranks without exposing the previ
   const loading = p.loadLeaderboard();
   assert.equal(pending[0].options.auth, "optional");
   assert.equal(pending[0].options.recoverSession, false);
+  assert.equal(pending[0].options.includeSelf, true);
   pending[0].reject(Object.assign(new Error("expired"), { status: 401 }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pending[1].options.auth, "none");
+  assert.equal(pending[1].options.includeSelf, undefined);
   pending[1].resolve(response("week", 66));
   await loading;
   assert.equal(p.data.me, null);

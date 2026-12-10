@@ -54,19 +54,27 @@ export class MemoryStore implements Store {
     if (!this.shareLikes.has(key)) this.shareLikes.set(key, { ownerId: card.userId, likerId: userId, createdAt: new Date().toISOString() });
     return (await this.shareCard(shareCode, userId))!;
   }
-  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all') {
+  private canRank(userId: string, viewerId: string | null, includeSelfForAppId?: string) {
+    const appId = this.accountApps.get(userId);
+    const authority = appId ? this.adminAuthorities.get(appId) : undefined;
+    return authority?.userId !== userId || (userId === viewerId && authority.active &&
+      appId === includeSelfForAppId && !!this.accounts.get(userId)?.phone);
+  }
+  async inviteLeaderboard(userId: string | null, limit: number, period: Period = 'all', includeSelfForAppId?: string) {
     const window = weekWindow(), start = Date.parse(window.start), end = Date.parse(window.end);
     const counts = new Map<string, number>();
     const events = [...this.referrals.values()].filter(referral => referral.qualifiedAt).map(referral => ({ ownerId: referral.inviterId, at: referral.qualifiedAt! }));
     for (const event of events) {
-      if ([...this.adminAuthorities.values()].some(authority => authority.userId === event.ownerId && authority.appId === this.accountApps.get(event.ownerId))) continue;
+      if (!this.canRank(event.ownerId, userId, includeSelfForAppId)) continue;
       const at = Date.parse(event.at);
       if (period === 'all' || (at >= start && at < end)) counts.set(event.ownerId, (counts.get(event.ownerId) ?? 0) + 1);
     }
     const sorted = [...counts].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
     const ranked: SocialRank[] = sorted.map(([id, count]) => ({ rank: sorted.filter(([, value]) => value > count).length + 1,
       userId: id, nickname: this.accounts.get(id)!.nickname, avatarUrl: this.accounts.get(id)!.avatarUrl ?? null, count }));
-    return { items: ranked.slice(0, limit), me: ranked.find(row => row.userId === userId) ?? null };
+    const me = ranked.find(row => row.userId === userId) ?? null;
+    const view = me && includeSelfForAppId && this.adminAuthorities.get(includeSelfForAppId)?.userId === me.userId ? { privateView: true as const } : {};
+    return { items: ranked.slice(0, limit), me, ...view };
   }
   async user(id: string) { return this.accounts.get(id) ?? null; }
   async personalStats(userId: string) {
@@ -244,23 +252,24 @@ export class MemoryStore implements Store {
   async bestScore(userId: string) {
     return Math.max(0, ...[...this.attempts.values()].filter(run => run.userId === userId && run.status === 'finished').map(run => run.score));
   }
-  private scoreRanks(period: Period, window: { start: string; end: string }): Rank[] {
+  private scoreRanks(period: Period, window: { start: string; end: string }, userId: string | null = null, includeSelfForAppId?: string): Rank[] {
     const monday = Date.parse(window.start), nextMonday = Date.parse(window.end);
     const best = new Map<string, number>();
     for (const run of this.attempts.values()) {
-      if ([...this.adminAuthorities.values()].some(authority => authority.userId === run.userId && authority.appId === this.accountApps.get(run.userId))) continue;
+      if (!this.canRank(run.userId, userId, includeSelfForAppId)) continue;
       const finishedAt = run.finishedAt ? Date.parse(run.finishedAt) : NaN;
       if (run.gameId === GAME_ID && run.status === 'finished' && (period === 'all' || (finishedAt >= monday && finishedAt < nextMonday))) best.set(run.userId, Math.max(best.get(run.userId) ?? 0, run.score));
     }
     const sorted = [...best].sort((a, b) => b[1] - a[1] || Number(a[0]) - Number(b[0]));
     return sorted.map(([id, score]) => ({ rank: sorted.filter(([, value]) => value > score).length + 1, userId: id, nickname: this.accounts.get(id)!.nickname, avatarUrl: this.accounts.get(id)!.avatarUrl ?? null, score }));
   }
-  async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all') {
+  async leaderboard(userId: string | null, limit: number, period: 'all' | 'week' = 'all', includeSelfForAppId?: string) {
     const window = weekWindow();
-    const ranked = this.scoreRanks(period, window);
+    const ranked = this.scoreRanks(period, window, userId, includeSelfForAppId);
     const own = ranked.find(rank => rank.userId === userId);
     const me = own ? { ...own, ...(period === 'week' ? { beatenUsers: ranked.filter(row => row.score < own.score).length } : {}) } : null;
-    return { period, items: ranked.slice(0, limit), me, ...(period === 'week' ? { window } : {}) };
+    const view = me && includeSelfForAppId && this.adminAuthorities.get(includeSelfForAppId)?.userId === me.userId ? { privateView: true as const } : {};
+    return { period, items: ranked.slice(0, limit), me, ...view, ...(period === 'week' ? { window } : {}) };
   }
   async overview() {
     const boundOwners = new Set([...this.rokidBindings.keys(), ...this.deviceBindings.keys()]);
