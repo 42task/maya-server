@@ -1,8 +1,8 @@
 # 码鸭制造平台跨电脑接手
 
-本次接手分支为 `codex/handoff-20261208`，包含 API、小程序、Admin、数据库迁移、部署及精选创作资源。该分支以 2026-12-08 远程生产源提交 b821877 为基础，补入本周最高单局与资料自动更新等本地新工作。
+平台从 `main` 接手，包含 API、小程序、Admin、战役云存档迁移、公开协议和部署配置。配套眼镜仓库也从 `main` 接手。
 
-完整跨仓库索引在 [眼镜工程 CODEX_HANDOFF.md](https://github.com/gdgeek/maya-aiui/blob/codex/handoff-20261208/CODEX_HANDOFF.md)。请按索引在共同父目录下克隆眼镜工程为 `xin-hao-ji-xiu`、本工程为 `leqi-platform`，并从本地私密配置迁移包恢复 `.env`。新电脑自行重新登录开发工具。
+在共同父目录中将眼镜工程克隆为 `xin-hao-ji-xiu`、本工程克隆为 `leqi-platform`，再从本地私密配置迁移包恢复平台 `.env`。新电脑自行重新登录开发工具。两仓的克隆、同步和验证命令见接手索引。[眼镜端接手索引](https://github.com/gdgeek/maya-aiui/blob/main/CODEX_HANDOFF.md)
 
 ## 阅读入口
 
@@ -14,6 +14,6 @@
 - [docs/design/README.md](docs/design/README.md)：选定界面参考与创作提示词。
 - [docs/brand/README.md](docs/brand/README.md)：平台头像成稿与当前应用状态。
 
-合并后小程序 171 项、Admin/发布脚本 51 项及静态检查通过；API 与已通过 126 项单元和 46 项真实数据库集成的源码一致，TypeScript 构建通过。真实微信与眼镜新版全流程以及正式审核发布仍需分别确认。
+小程序包含工位养成、成绩周榜、F 码和讨论区。上传前按小程序说明在本地配置企业微信入群链接。后台「数据统计」可查眼镜玩法和小程序回访。微信审核状态以公众平台为准。
 
 本地测试无需生产凭据。私密迁移包、原始日志、预览二维码和业务会话不上传本仓库。小程序资料为自动更新，不能按历史“保存按钮”说明回退当前交互。

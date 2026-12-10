@@ -1,0 +1,9 @@
+<view wx:if="{{images}}" class="frame" aria-label="分享时的码鸭工位">
+  <view class="scene {{images.screen ? '' : 'open-center'}}">
+    <image class="room" src="{{images.room}}" mode="scaleToFill" aria-hidden="{{true}}" />
+    <image wx:if="{{images.lamp}}" class="sprite lamp" src="{{images.lamp}}" mode="aspectFit" aria-hidden="{{true}}" />
+    <image wx:if="{{images.screen}}" class="sprite screen" src="{{images.screen}}" mode="aspectFit" aria-hidden="{{true}}" />
+    <image wx:if="{{images.plant}}" class="sprite plant" src="{{images.plant}}" mode="aspectFit" aria-hidden="{{true}}" />
+    <image class="sprite duck" src="{{images.duck}}" mode="aspectFit" aria-hidden="{{true}}" />
+  </view>
+</view>

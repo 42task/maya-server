@@ -1,10 +1,11 @@
 import type { Express, Request, Response } from 'express';
 import { randomBytes, randomInt } from 'node:crypto';
-import { ApiError, hash, secret, type Session, type Tickets, type User } from './domain.ts';
+import { normalizePhone, ApiError, hash, secret, type Session, type Tickets, type User } from './domain.ts';
 import type { AdminLoginStore, CachedAdminQr } from './admin-login-store.ts';
 
 export type AdminLoginRepository = Pick<AdminLoginStore,
-  'authority' | 'bootstrap' | 'assertAdmin' | 'createChallenge' | 'challenge' | 'cacheQr' | 'scan' | 'confirm' | 'consume'>;
+  'authority' | 'bootstrap' | 'assertAdmin' | 'leaderboardPlayerPhone' | 'leaderboardPlayerPhones' |
+  'createChallenge' | 'challenge' | 'cacheQr' | 'scan' | 'confirm' | 'consume'>;
 export type AdminLoginEnv = 'release' | 'trial' | 'develop';
 export interface AdminCodeProvider { adminLoginCode(scene: string, env: AdminLoginEnv): Promise<CachedAdminQr> }
 export interface AdminLoginOptions {
@@ -21,9 +22,8 @@ const CHALLENGE_MS = 5 * 60_000;
 
 export function rootPhone(value: string | undefined): string | undefined {
   if (value === undefined || !value.trim()) return undefined;
-  const clean = value.replace(/[\s()-]/g, '');
-  const normal = /^1\d{10}$/.test(clean) ? '+86' + clean : clean;
-  if (!/^\+[1-9]\d{6,14}$/.test(normal)) throw new Error('ROOT_PHONE must be a verified phone in E.164 format or an 11-digit mainland China number');
+  const normal = normalizePhone(value);
+  if (!normal) throw new Error('ROOT_PHONE must be a verified phone in E.164 format or an 11-digit mainland China number');
   return normal;
 }
 export function adminLoginEnv(value: string | undefined): AdminLoginEnv {
@@ -50,6 +50,7 @@ export function registerAdminAuth(app: Express, options: {
   tickets: Tickets;
   authenticateMini: (req: Request) => Promise<{ session: Session; user: User }>;
   login: AdminLoginOptions;
+  canManageAnnouncements?: boolean;
 }) {
   const { repository, codeProvider, rootPhone: configuredPhone, envVersion = 'release' } = options.login;
   const secure = new URL(options.publicOrigin).protocol === 'https:';
@@ -133,6 +134,6 @@ export function registerAdminAuth(app: Express, options: {
       sessionHash: hash(token), expiresAt, ...(previous ? { previousSessionHash: hash(previous) } : {}) });
     setCookie(res, ADMIN_COOKIE, token, SESSION_MS, '/api/v1/admin');
     setCookie(res, BROWSER_COOKIE, '', 0, BASE);
-    res.json({ ok: true });
+    res.json({ ok: true, ...(options.canManageAnnouncements ? { canManageAnnouncements: true } : {}) });
   });
 }

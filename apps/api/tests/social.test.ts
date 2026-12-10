@@ -18,7 +18,7 @@ async function fixture(t: TestContext) {
       method: body === undefined ? 'GET' : 'POST', headers: {
         ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
-    return { status: response.status, data: await response.json() };
+    return { status: response.status, data: await response.json(), cacheControl: response.headers.get('cache-control') };
   }
   async function login(name: string, inviteCode?: string) {
     const response = await req('/auth/wechat', undefined, { code: 'wx-' + name, inviteCode });
@@ -116,6 +116,74 @@ test('social rank ties, out-of-limit me, zero activity and persistent administra
   }
   for (const query of ['metric=other', 'metric=likes&metric=invites', 'metric=likes&period=month', 'metric=invites&limit=0', 'metric=likes&gameId=other']) {
     assert.ok([404, 422].includes((await f.req('/leaderboard?' + query)).status));
+  }
+});
+
+test('an active administrator can opt into only their own leaderboard row from a mini session', async t => {
+  const f = await fixture(t);
+  const admin = await f.login('private-admin'), player = await f.login('private-player');
+  const foreign = await f.store.login('other-app', 'foreign-admin');
+  const now = Date.now(), timestamp = new Date(now).toISOString();
+  t.mock.method(Date, 'now', () => now);
+  async function session(userId: string, kind: 'mini' | 'device') {
+    const token = secret();
+    await f.store.createSession({ hash: hash(token), kind, userId, agentDeviceId: null, expiresAt: new Date(now + 60_000).toISOString() });
+    return token;
+  }
+  const devices = new Map<string, string>();
+  for (const [userId, value] of [[admin.user.id, 2], [player.user.id, 3], [foreign.id, 4]] as const) {
+    await f.store.updatePhone(userId, '+8613800138000');
+    const token = await session(userId, 'device');
+    devices.set(userId, token);
+    const runId = await f.store.createRun(userId, hash(token));
+    await f.store.finishRun(runId, userId, hash(token), { score: value, attempted: value, cleared: value,
+      bossCleared: 0, maxCombo: 1, perfects: 0, durationMs: 0 });
+    for (let index = 0; index < value; index++) {
+      const friendId = `${userId}-${index}`;
+      f.store.shareLikes.set(friendId, { ownerId: userId, likerId: friendId, createdAt: timestamp });
+      f.store.referrals.set(friendId, { inviterId: userId, qualifiedAt: timestamp });
+    }
+  }
+  const authority = { appId: 'wx-test-app', userId: admin.user.id, active: true, createdAt: timestamp };
+  f.store.adminAuthorities.set(authority.appId, authority);
+  f.store.adminAuthorities.set('other-app', { ...authority, appId: 'other-app', userId: foreign.id });
+  const foreignToken = await session(foreign.id, 'mini');
+  f.store.titles.set(player.user.id, 'debut');
+  f.store.titles.set(admin.user.id, 'debut');
+  for (const metric of ['score', 'likes', 'invites']) for (const period of ['all', 'week']) {
+    const path = `/leaderboard?metric=${metric}&period=${period}`;
+    const optIn = `${path}&includeSelf=true&userId=${foreign.id}`;
+    const own = await f.req(optIn, admin.accessToken);
+    assert.equal(own.status, 200);
+    assert.equal(own.cacheControl, 'no-store');
+    assert.equal(own.data.privateView, true);
+    assert.deepEqual(own.data.items.map((row: any) => [row.userId, row.rank]), [[player.user.id, 1], [admin.user.id, 2]]);
+    assert.equal(own.data.me.userId, admin.user.id);
+    const limited = await f.req(optIn + '&limit=1', admin.accessToken);
+    assert.equal(limited.data.items.length, 1);
+    assert.equal(limited.data.me.rank, 2);
+    assert.equal(limited.data.me.title, metric === 'score' ? '开机新鸭' : undefined);
+    assert.equal(limited.data.items[0].title, metric === 'score' ? '开机新鸭' : undefined);
+    for (const row of [limited.data.me, limited.data.items[0]]) {
+      assert.equal(row.outfit, metric === 'score' ? 'debut' : undefined);
+      for (const key of ['titleId', 'achievements', 'workshop', 'room', 'challenge']) assert.equal(key in row, false);
+    }
+    assert.equal(limited.data.nextHigherScore, metric === 'score' ? 3 : undefined);
+    assert.equal(limited.data.privateView, true);
+    assert.equal((await f.req(path, admin.accessToken)).data.me, null);
+    for (const token of [undefined, player.accessToken, devices.get(admin.user.id), foreignToken]) {
+      const publicView = await f.req(optIn, token);
+      assert.equal(publicView.data.privateView, undefined);
+      assert.equal(publicView.data.nextHigherScore, undefined);
+      assert.deepEqual(publicView.data.items.map((row: any) => [row.userId, row.rank]), [[player.user.id, 1]]);
+      assert.equal(publicView.data.me?.userId ?? null, token === player.accessToken ? player.user.id : null);
+    }
+    authority.active = false;
+    const revoked = await f.req(optIn, admin.accessToken);
+    assert.equal(revoked.data.me, null);
+    assert.equal(revoked.data.privateView, undefined);
+    assert.deepEqual(revoked.data.items.map((row: any) => row.userId), [player.user.id]);
+    authority.active = true;
   }
 });
 

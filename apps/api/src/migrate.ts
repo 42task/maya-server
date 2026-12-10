@@ -85,6 +85,49 @@ export async function migrate(store: MysqlStore) {
         ADD KEY ix_session_device_binding (device_binding_id),
         ADD CONSTRAINT fk_session_device_binding FOREIGN KEY (device_binding_id) REFERENCES game_device_binding(id) ON DELETE SET NULL`);
     }
+    await db.query(await readFile(new URL('../database/012-design-feedback.sql', import.meta.url), 'utf8'));
+    const [addThread, createReactions] = (await readFile(new URL('../database/013-design-feedback-discussion.sql', import.meta.url), 'utf8'))
+      .split(';').map(statement => statement.trim()).filter(Boolean);
+    const [feedbackParent] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='parent_id' LIMIT 1");
+    if (!feedbackParent.length) await db.query(addThread);
+    await db.query(createReactions);
+    await db.query(await readFile(new URL('../database/014-workshop.sql', import.meta.url), 'utf8'));
+    const [titleColumn] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_workshop' AND column_name='title_id' LIMIT 1");
+    if (!titleColumn.length) await db.query('ALTER TABLE game_workshop ADD COLUMN title_id varchar(24) CHARACTER SET ascii COLLATE ascii_bin NULL');
+    await db.query(await readFile(new URL('../database/015-achievements.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('../database/016-weekly-challenge.sql', import.meta.url), 'utf8'));
+    const [roomColumn] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_workshop' AND column_name='room' LIMIT 1");
+    if (!roomColumn.length) await db.query(await readFile(new URL('../database/017-workshop-room.sql', import.meta.url), 'utf8'));
+    const [growthIndex] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='game_run' AND index_name='ix_runs_growth' LIMIT 1");
+    if (!growthIndex.length) await db.query(await readFile(new URL('../database/018-growth-index.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('../database/019-play-events.sql', import.meta.url), 'utf8'));
+    const [feedbackTitle] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='title' LIMIT 1");
+    if (!feedbackTitle.length) {
+      await db.query(await readFile(new URL('../database/014-design-feedback-title.sql', import.meta.url), 'utf8'));
+    }
+    const [feedbackPaginationIndex] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND index_name='ix_design_feedback_created_thread' LIMIT 1");
+    if (!feedbackPaginationIndex.length) {
+      await db.query(await readFile(new URL('../database/015-design-feedback-pagination.sql', import.meta.url), 'utf8'));
+    }
+    await db.query(await readFile(new URL('../database/016-announcements.sql', import.meta.url), 'utf8'));
+    const [feedbackDeletion] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='deleted_at' LIMIT 1");
+    if (!feedbackDeletion.length) {
+      await db.query(await readFile(new URL('../database/018-design-feedback-deletion.sql', import.meta.url), 'utf8'));
+    }
+    const [feedbackCategory] = await db.query<RowDataPacket[]>(
+      "SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND column_name='category' LIMIT 1");
+    if (!feedbackCategory.length) {
+      await db.query(await readFile(new URL('../database/020-design-feedback-category.sql', import.meta.url), 'utf8'));
+    }
+    await db.query(await readFile(new URL('../database/024-game-telemetry.sql', import.meta.url), 'utf8'));
+    const [forumIndex] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND index_name='ix_feedback_achievement' LIMIT 1");
+    if (!forumIndex.length) await db.query(await readFile(new URL('../database/021-forum-achievements.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('../database/017-campaign-progress.sql', import.meta.url), 'utf8'));
+    const deviceSecurity = await readFile(new URL('../database/019-device-security.sql', import.meta.url), 'utf8');
+    for (const statement of deviceSecurity.split(';').map(value => value.trim()).filter(Boolean)) await db.query(statement);
   } catch (error) {
     failed = true;
     migrationError = error;

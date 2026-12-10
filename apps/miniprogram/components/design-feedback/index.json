@@ -1,0 +1,7 @@
+{
+  "component": true,
+  "usingComponents": {
+    "official-announcements": "/components/official-announcements/index",
+    "wecom-join-group": "plugin://wecomGroup/cell"
+  }
+}

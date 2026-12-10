@@ -1,0 +1,116 @@
+<view aria-hidden="{{fCodeOpen}}" class="leaderboard {{me ? 'leaderboard-with-my-rank' : ''}}">
+  <view class="weekly-heading">
+    <view class="pixel-cup" aria-hidden="{{true}}"><view class="cup-bowl"></view></view>
+    <text aria-role="heading">{{boardPeriod === 'week' ? '本周' : '历史'}}{{boardMetric === 'score' ? '高分榜' : (boardMetric === 'likes' ? '点赞榜' : '邀请榜')}}</text>
+    <button wx:if="{{!singlePage && boardMetric === 'score' && boardPeriod === 'week'}}" bindtap="toggleMore" disabled="{{goalBusy}}" aria-expanded="{{boardMore}}">{{boardMore ? '收起 −' : '更多 ＋'}}</button>
+  </view>
+  <block wx:if="{{singlePage || boardMore || boardMetric !== 'score' || boardPeriod !== 'week'}}">
+  <view class="metric-tabs" aria-role="tablist" aria-label="排行榜类型">
+    <button class="metric-tab {{boardMetric === 'score' ? 'metric-tab-active' : ''}}" data-metric="score" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'score'}}">成绩榜</button>
+    <button class="metric-tab {{boardMetric === 'likes' ? 'metric-tab-active' : ''}}" data-metric="likes" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'likes'}}">点赞榜</button>
+    <button class="metric-tab {{boardMetric === 'invites' ? 'metric-tab-active' : ''}}" data-metric="invites" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'invites'}}">邀请榜</button>
+  </view>
+  <view class="board-heading">
+    <view class="board-tabs" aria-role="tablist" aria-label="榜单周期">
+      <button class="board-tab {{boardPeriod === 'week' ? 'board-tab-active' : ''}}" data-period="week" bindtap="selectBoardPeriod" aria-role="tab" aria-selected="{{boardPeriod === 'week'}}">本周榜</button>
+      <button class="board-tab {{boardPeriod === 'all' ? 'board-tab-active' : ''}}" data-period="all" bindtap="selectBoardPeriod" aria-role="tab" aria-selected="{{boardPeriod === 'all'}}">总榜</button>
+    </view>
+    <navigator wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound && boardMetric === 'score'}}" class="text-button board-personal" url="/pages/personal/index?period={{boardPeriod}}">我的战绩</navigator>
+
+  </view>
+  </block>
+  <view class="cabinet">
+    <block wx:if="{{!singlePage && boardMetric === 'score' && boardPeriod === 'week'}}">
+    <button class="prize-ticket" bindtap="openFCode" aria-expanded="{{fCodeOpen}}">
+      <text class="ticket-stub">F</text>
+      <view class="ticket-copy">周冠军赢 F 码 <text class="ticket-value">购机抵 ¥300</text></view>
+      <text class="ticket-link">规则 ›</text>
+    </button>
+    <view wx:if="{{prize && !boardLoading && !boardError && (prize.line || (boardMore && glassesBound && weekStart && prize.target))}}" class="prize-chase">
+      <view>{{prize.line}}</view>
+      <button wx:if="{{boardMore && prize.target && (!sprintGoal || prize.target !== sprintGoal.target) && glassesBound && selfUserId && weekStart}}" class="prize-pin" bindtap="pinChampion" disabled="{{goalBusy}}">挑战榜首 · {{prize.target}} 分 ▶</button>
+      <view wx:if="{{prizePin && goalNotice}}" role="status">{{goalNotice}}</view>
+    </view>
+    </block>
+    <view wx:if="{{privateView}}" class="private-note">我的名次仅自己可见</view>
+    <view wx:if="{{boardError}}" class="board-status" role="alert">{{boardError}}<button class="text-button board-refresh" disabled="{{boardLoading}}" bindtap="loadLeaderboard">重试</button></view>
+    <view wx:if="{{boardLoading && !items.length}}" class="board-status" role="status">正在加载{{boardPeriod === 'week' ? '本周榜' : '总榜'}}…</view>
+    <view wx:if="{{!boardLoading && !items.length && !boardError && (!prize || singlePage)}}" class="board-status">{{boardMetric === 'score' ? '暂无成绩' : (boardMetric === 'likes' ? '暂无点赞' : '暂无邀请')}}</view>
+    <view wx:if="{{rankItems.length}}" class="table-head">
+      <text class="rank-number">名次</text>
+      <text class="head-player">玩家</text>
+      <text>{{boardMetric === 'score' ? '最高分' : (boardMetric === 'likes' ? '获赞人数' : '邀请人数')}}</text>
+    </view>
+    <view class="rank-list">
+      <view wx:for="{{rankItems}}" wx:key="userId" class="rank-row {{selfUserId && item.userId === selfUserId ? 'self-row' : ''}}">
+        <text class="rank-number rank-place-{{item.rank}}">{{item.rank}}</text>
+        <image class="rank-avatar" src="{{item.avatarSrc}}" mode="aspectFill" binderror="avatarLoadError" data-user="{{item.userId}}" data-src="{{item.avatarSrc}}" />
+        <view class="rank-player {{item.canContact ? 'with-contact' : ''}}">
+          <text class="rank-name">{{item.nickname || '玩家'}}</text>
+          <text wx:if="{{selfUserId && item.userId === selfUserId}}" class="rank-self-badge">我</text>
+          <view wx:if="{{boardMetric === 'score' && item.title}}" class="rank-costume" aria-label="{{item.title}}">
+            <image wx:if="{{item.outfitSrc}}" class="rank-sprite" src="{{item.outfitSrc}}" mode="aspectFit" aria-hidden="{{true}}" />
+            <text class="rank-title {{item.outfitSrc ? 'with-sprite' : ''}}">{{item.title}}</text>
+          </view>
+          <button wx:if="{{canCallPlayers && item.canContact && item.userId !== selfUserId}}" class="rank-phone"
+            data-user="{{item.userId}}" bindtap="callRankPlayer" disabled="{{callingPlayer}}" hover-class="rank-phone-pressed"
+            aria-label="{{'联系' + (item.nickname || '玩家')}}">联系</button>
+        </view>
+        <text class="rank-score">{{boardMetric === 'score' ? item.score : item.count}}<text wx:if="{{boardMetric !== 'score'}}" class="rank-unit"> 人</text></text>
+      </view>
+    </view>
+    <button wx:if="{{items.length > 3}}" class="text-button expand-board" aria-expanded="{{boardExpanded}}" bindtap="toggleBoardExpanded">{{boardExpanded ? '收起榜单' : '展开榜单（' + items.length + ' 人）'}}</button>
+  </view>
+
+  <view wx:if="{{!singlePage && !boardLoading && !glassesBound && (!user || bindingStatusKnown || bindingError)}}" class="bind-prompt">
+    <view wx:if="{{bindingError || goalNotice}}" class="goal-hint" role="status">{{bindingError ? '绑定状态待确认' : goalNotice}}</view>
+    <button class="goal-link" bindtap="goBind">去绑定眼镜</button>
+  </view>
+  <view wx:if="{{!singlePage && !boardLoading && !boardError && glassesBound && selfUserId}}" class="next-play">
+    <button wx:if="{{boardMore && boardMetric === 'score' && boardPeriod === 'week' && selfUserId && weekStart}}" class="compare-switch" bindtap="toggleComparison" aria-expanded="{{!!comparison}}" disabled="{{goalBusy}}">{{comparison ? '◀ 返回追榜' : '和上周比 ▶'}}</button>
+    <view wx:if="{{comparison}}" class="comparison" role="status">
+      <text wx:if="{{comparison.loading}}">正在读取上周成绩…</text>
+      <text wx:elif="{{comparison.error}}">{{comparison.error}}</text>
+      <block wx:else>
+        <view class="week-pair">
+          <text>上周最高 <text class="week-score">{{comparison.previous === null ? '—' : comparison.previous}}</text></text>
+          <text>本周最高 <text class="week-score">{{comparison.current === null ? '—' : comparison.current}}</text></text>
+        </view>
+        <view class="change-line">
+          <text>{{comparison.change}}</text>
+          <button wx:if="{{comparison.alternative}}" class="swap-target" bindtap="swapComparisonTarget" disabled="{{goalBusy}}">{{comparison.alternative === comparison.previous ? '改为追平' : '改为反超'}} {{comparison.alternative}} 分</button>
+        </view>
+      </block>
+    </view>
+    <block wx:if="{{boardMetric === 'score' && sprintGoal}}">
+      <view class="goal-heading">
+        <text>{{sprintGoal.title}}</text>
+        <text class="goal-target">下一局 <text class="goal-value">{{sprintGoal.target}}</text> 分</text>
+      </view>
+      <view class="goal-track" aria-hidden="{{true}}"><view class="goal-fill" style="width: {{sprintGoal.progress}}%"></view></view>
+      <view wx:if="{{sprintGoal.hint}}" class="goal-hint">{{sprintGoal.hint}}</view>
+      <button wx:if="{{boardMore && sprintGoal.rival}}" class="swap-target" bindtap="swapRival" disabled="{{goalBusy}}">{{sprintGoal.rival > sprintGoal.target ? '直接追前一名' : '先破个人纪录'}} · {{sprintGoal.rival}} 分</button>
+      <button wx:if="{{glassesBound && boardPeriod === 'week' && weekStart && sprintGoal.target <= 99999}}" class="pin-score" bindtap="pinScore" disabled="{{goalBusy}}">设为眼镜目标 ▶</button>
+      <view wx:if="{{!prizePin && goalNotice}}" class="goal-hint" role="status">{{goalNotice}}</view>
+    </block>
+    <block wx:elif="{{!me && !comparison}}">
+      <view wx:if="{{items.length}}" class="goal-hint">{{boardMetric === 'score' ? '联网冲分后上榜' : '我还未上榜'}}</view>
+    </block>
+  </view>
+
+  <view wx:if="{{!singlePage && me}}" class="board-summary {{me ? 'my-rank-panel' : ''}}">
+    <view class="best-summary">
+      <view class="best-label">{{boardMetric === 'score' ? (boardPeriod === 'week' ? '我的本周最高分' : '我的历史最高分') : (boardMetric === 'likes' ? (boardPeriod === 'week' ? '我的本周点赞' : '我的累计点赞') : (boardPeriod === 'week' ? '我的本周邀请' : '我的累计邀请'))}}</view>
+      <view class="best-score">{{boardLoading ? '…' : (me ? (boardMetric === 'score' ? me.score : me.count) : '—')}}<text wx:if="{{me && !boardLoading}}" class="best-unit"> {{boardMetric === 'score' ? '分' : '人'}}</text></view>
+    </view>
+    <view class="my-place">
+      <image wx:if="{{me.outfitSrc}}" class="rank-sprite my-sprite" src="{{me.outfitSrc}}" mode="aspectFit" aria-hidden="{{true}}" />
+      <view>
+        <view class="my-rank">{{'第 ' + me.rank + ' 名'}}</view>
+        <text wx:if="{{boardMetric === 'score' && me.title}}" class="rank-title">{{me.title}}</text>
+      </view>
+    </view>
+  </view>
+
+</view>
+<f-code-campaign wx:if="{{!singlePage && fCodeOpen}}" on-board="{{true}}" bind:close="closeFCode" />

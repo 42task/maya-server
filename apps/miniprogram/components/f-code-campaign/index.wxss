@@ -1,0 +1,142 @@
+.campaign-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 16px;
+}
+
+.campaign-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(24, 13, 43, .62);
+}
+
+.campaign-dialog {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 376px;
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: 0;
+  background: #fffdf8;
+  color: #29203d;
+  box-shadow: 0 16px 40px rgba(24, 13, 43, .24);
+}
+
+.campaign-hero {
+  flex: none;
+  padding: 12px 16px 16px;
+  background: #132b38;
+  color: #fffdf8;
+}
+
+.campaign-hero-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.campaign-title {
+  font-size: 23px;
+  font-weight: 750;
+  line-height: 29px;
+}
+
+.campaign-close {
+  flex: none;
+  min-height: 44px;
+  margin: 0;
+  padding: 0 9px;
+  border-radius: 0;
+  background: transparent;
+  color: #fffdf8;
+  font-size: 14px;
+  line-height: 44px;
+}
+
+.campaign-close::after,
+.campaign-action::after {
+  border: 0;
+}
+
+.campaign-product {
+  color: #f0e9ff;
+  font-size: 15px;
+  line-height: 28px;
+}
+
+.campaign-value {
+  color: #ffce52;
+  font-size: 25px;
+  font-weight: 800;
+}
+
+.campaign-details {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 0 16px;
+}
+
+.campaign-section {
+  padding: 12px 0;
+}
+
+.campaign-section + .campaign-section {
+  border-top: 1px solid #e4daef;
+}
+
+.campaign-heading {
+  color: #132b38;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+}
+
+.campaign-copy {
+  margin-top: 4px;
+  color: #423650;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.campaign-footer {
+  flex: none;
+  padding: 5px 16px 16px;
+}
+
+.campaign-action {
+  display: flex;
+  min-height: 46px;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  padding: 7px 12px;
+  border: 1px solid #142d32;
+  border-radius: 0;
+  background: #ffce52;
+  color: #142d32;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 22px;
+}
+
+.campaign-action-pressed {
+  background: #f0b440;
+}
+
+.campaign-error {
+  margin-top: 8px;
+  color: #8b223a;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: center;
+}

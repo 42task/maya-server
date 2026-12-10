@@ -1,0 +1,7 @@
+{
+  "navigationBarTitleText": "排行榜",
+  "navigationBarBackgroundColor": "#f7f5e9",
+  "backgroundColor": "#f7f5e9",
+  "usingComponents": { "f-code-campaign": "/components/f-code-campaign/index" },
+  "enablePullDownRefresh": true
+}

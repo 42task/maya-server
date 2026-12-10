@@ -1,0 +1,1 @@
+<design-feedback id="designer-feedback" active="{{true}}" bind:returnhome="returnHome" bind:composer="scrollToComposer" bind:album="openAlbum" />

@@ -1,0 +1,101 @@
+page { background: #f7f5e9; color: #142d32; }
+.leaderboard {
+  --ink: #142d32;
+  --gold: #ffce52;
+  --line: #d5d7c9;
+  --muted: #526361;
+  --digits: Menlo, Consolas, "Courier New", monospace;
+  box-sizing: border-box;
+  max-width: 500px;
+  margin: auto;
+  padding: 12px 20px 30px;
+}
+.leaderboard-with-my-rank { padding-bottom: calc(112px + env(safe-area-inset-bottom)); }
+.leaderboard button { border-radius: 0; color: inherit; background: transparent; font-size: 15px; font-weight: 650; }
+.weekly-heading { display: flex; gap: 10px; align-items: center; min-height: 44px; margin-bottom: 12px; font-size: 24px; font-weight: 850; }
+.weekly-heading text { flex: 1; }
+.weekly-heading button { padding-left: 14px; line-height: 44px; font-size: 14px; color: #405453; }
+.metric-tabs { display: flex; border-bottom: 1px solid var(--line); }
+.metric-tab { flex: 1; line-height: 42px; }
+.leaderboard .metric-tab-active { box-shadow: inset 0 -3px #cf8b00; font-weight: 800; }
+.board-heading,.board-tabs { display: flex; align-items: center; gap: 16px; }
+.board-heading { margin: 4px 0 10px; flex-wrap: wrap; row-gap: 0; }
+.board-tabs { margin-right: auto; }
+.board-tab,.text-button,.goal-link { line-height: 44px; font-size: 14px; font-weight: 650; }
+.leaderboard .board-tab { color: var(--muted); }
+.leaderboard .board-tab-active { color: var(--ink); }
+.board-tab-active::before { content: ""; display: inline-block; margin-right: 6px; border: 5px solid transparent; border-left: 7px solid currentColor; border-right: none; }
+.board-personal { text-decoration: underline; text-underline-offset: 4px; }
+.prize-chase,.private-note { color: var(--muted); font-size: 13px; line-height: 21px; }
+.prize-chase,.private-note { padding-top: 10px; }
+.leaderboard .prize-pin { min-height: 44px; text-align: left; color: #146349; font-size: 14px; }
+.table-head,.rank-row { display: flex; align-items: center; gap: 9px; }
+.table-head { margin-top: 10px; min-height: 34px; border-bottom: 1px solid var(--ink); color: var(--muted); font-size: 12px; }
+.head-player,.rank-player { flex: 1; min-width: 0; }
+.rank-row { min-height: 54px; border-bottom: 1px solid var(--line); }
+.rank-number { width: 30px; flex: none; text-align: center; }
+.rank-row .rank-number,.rank-score,.best-score,.my-rank,.goal-value,.week-score {
+  font-family: var(--digits); font-variant-numeric: tabular-nums; font-weight: 750; letter-spacing: -.4px;
+}
+.rank-row .rank-number { font-size: 16px; color: var(--muted); }
+.rank-row .rank-place-1,.rank-row .rank-place-2,.rank-row .rank-place-3 { color: var(--ink); line-height: 24px; }
+.rank-place-1 { background: var(--gold); }
+.rank-place-2 { background: #dfe5e3; }
+.rank-place-3 { background: #f2d7ba; }
+.rank-avatar,.preview-avatar { width: 32px; height: 32px; flex: none; border-radius: 50%; background: #edeadd; }
+.rank-player,.rank-costume,.my-place { display: flex; align-items: center; }
+.rank-player { gap: 6px; }
+.rank-name,.rank-title { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.rank-name { min-width: 0; font-size: 15px; font-weight: 650; }
+.rank-title { color: var(--muted); font-size: 12px; line-height: 18px; }
+.rank-costume { flex: none; gap: 3px; max-width: 42%; }
+.rank-costume .rank-title { min-width: 0; }
+.rank-sprite { flex: none; width: 23px; height: 23px; image-rendering: pixelated; }
+.rank-self-badge { flex: none; padding: 0 4px; background: #d3efdc; color: #165438; font-size: 12px; font-weight: 700; line-height: 19px; }
+.leaderboard .rank-phone { flex: none; min-height: 44px; width: 44px !important; padding: 0; color: #16614b; font-size: 13px; line-height: 44px; text-decoration: underline; text-underline-offset: 3px; }
+.leaderboard .rank-phone-pressed { color: var(--ink); }
+.rank-score { flex: none; max-width: 42%; overflow-wrap: anywhere; text-align: right; font-size: 21px; }
+.rank-unit,.best-unit { font-size: 12px; font-weight: 500; }
+.leaderboard .expand-board { width: 100% !important; color: #335653; font-size: 14px; }
+.board-status { padding: 16px 0; text-align: center; font-size: 14px; line-height: 22px; }
+.next-play,.bind-prompt { margin-top: 24px; }
+.leaderboard .goal-link,.leaderboard .pin-score {
+  width: 100% !important; margin-top: 12px !important; min-height: 44px;
+  background: var(--gold); color: var(--ink); font-weight: 750; line-height: 44px;
+}
+.goal-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px; font-weight: 750; font-size: 17px; }
+.goal-target { margin-left: auto; font-size: 14px; }
+.goal-value { font-size: 23px; }
+.goal-track { margin-top: 8px; height: 6px; background: #e0e2d5; }
+.goal-fill { height: 100%; background: #32785a; }
+.goal-hint { margin-top: 8px; color: var(--muted); font-size: 14px; line-height: 22px; }
+.my-rank-panel {
+  position: fixed; z-index: 2; right: 0; bottom: 0; left: 0; max-width: 500px; box-sizing: border-box; margin: auto;
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 11px 20px calc(11px + env(safe-area-inset-bottom));
+  border-top: 1px solid #b4baad; background: #fffdf5;
+}
+.best-summary { min-width: 0; }
+.best-label { font-size: 12px; color: var(--muted); }
+.best-score { font-size: 22px; overflow-wrap: anywhere; }
+.my-place { gap: 8px; flex: none; text-align: right; }
+.my-sprite { width: 35px; height: 35px; }
+.my-rank { font-size: 18px; }
+.leaderboard .compare-switch,.leaderboard .swap-target { min-height: 44px; line-height: 44px; text-align: left; color: #16614b; font-size: 14px; }
+.comparison { margin-bottom: 10px; padding-bottom: 10px; border-bottom: 1px dashed var(--line); font-size: 14px; line-height: 22px; }
+.week-pair,.change-line { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px; }
+.week-score { font-size: 21px; }
+@media (max-width: 420px) {
+  .with-contact .rank-costume .with-sprite { display: none; }
+}
+@media (max-width: 374px) {
+  .rank-costume .with-sprite { display: none; }
+}
+@media (max-width: 350px) {
+  .leaderboard { padding-right: 14px; padding-left: 14px; }
+  .table-head,.rank-row,.rank-player { gap: 5px; }
+  .rank-number { width: 26px; }
+  .rank-avatar { width: 26px; height: 26px; }
+  .rank-score { font-size: 18px; }
+  .rank-sprite { width: 20px; height: 20px; }
+}

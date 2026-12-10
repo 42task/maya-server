@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { ApiError } from './domain.ts';
+import { ApiError, normalizePhone } from './domain.ts';
 
 export type AdminLoginStatus = 'pending' | 'scanned' | 'confirmed' | 'cancelled' | 'consumed' | 'expired';
 export interface AdminAuthority { appId: string; userId: string; active: boolean; createdAt: string }
@@ -106,15 +106,47 @@ export class AdminLoginStore {
     }, 'REPEATABLE READ');
   }
 
-  private async requireAdmin(db: Pool | PoolConnection, appId: string, userId: string, lock = false): Promise<void> {
+  private async requireAdmin(db: Pool | PoolConnection, appId: string, userId: string, lock = false): Promise<string> {
     const rows = await this.rows(db,
-      'SELECT a.user_id FROM game_admin_authority a JOIN game_user u ON u.id=a.user_id WHERE a.appid=? AND a.user_id=? AND a.active=1 AND u.appid=? AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL' + (lock ? ' FOR UPDATE' : ''),
+      'SELECT u.openid FROM game_admin_authority a JOIN game_user u ON u.id=a.user_id WHERE a.appid=? AND a.user_id=? AND a.active=1 AND u.appid=? AND u.phone IS NOT NULL AND u.phone_verified_at IS NOT NULL' + (lock ? ' FOR UPDATE' : ''),
       [appId, userId, appId]);
     if (!rows.length) throw required();
+    return rows[0].openid;
   }
+
+  async lockRootOpenId(appId: string, userId: string, db: PoolConnection) {
+    app(appId); user(userId);
+    return this.requireAdmin(db, appId, userId, true);
+  }
+
   async assertAdmin(appId: string, userId: string): Promise<void> {
     app(appId); user(userId);
     await this.requireAdmin(this.pool, appId, userId);
+  }
+
+  async leaderboardPlayerPhones(appId: string, callerId: string, targetIds: readonly string[]): Promise<Map<string, string>> {
+    app(appId); user(callerId);
+    const phones = new Map<string, string>();
+    if (!targetIds.length) return phones;
+    for (const targetId of targetIds) user(targetId);
+    const placeholders = targetIds.map(() => '?').join(',');
+    // Read the verified targets and the caller's still-active grant in one statement.
+    const rows = await this.rows(this.pool, `SELECT target.id, target.phone FROM game_admin_authority a
+      JOIN game_user caller ON caller.id=a.user_id AND caller.appid=a.appid
+      JOIN game_user target ON target.appid=a.appid AND target.id<>caller.id
+      WHERE a.appid=? AND a.user_id=? AND a.active=1
+        AND caller.phone IS NOT NULL AND caller.phone_verified_at IS NOT NULL
+        AND target.phone IS NOT NULL AND target.phone_verified_at IS NOT NULL
+        AND target.id IN (${placeholders})`, [appId, callerId, ...targetIds]);
+    for (const row of rows) {
+      const phone = typeof row.phone === 'string' ? normalizePhone(row.phone) : null;
+      if (phone) phones.set(String(row.id), phone);
+    }
+    return phones;
+  }
+
+  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
+    return (await this.leaderboardPlayerPhones(appId, callerId, [targetId])).get(targetId) ?? null;
   }
 
   async revokeAdmin(appId: string, userId: string): Promise<void> {

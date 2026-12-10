@@ -31,6 +31,9 @@ async function fixture(t: TestContext, envVersion: AdminLoginEnv = 'release', ro
     return { bytes: PNG, contentType: 'image/png' as const };
   } };
   const app = createApp({ store, tickets, wechat, appId: APP_ID, publicOrigin: ORIGIN, adminPassword: PASSWORD,
+    statistics: async ({ from, to }) => ({ from, to,
+      glasses: { plays: 0, attempts: 0, daily: [], modes: [], stages: [], truncated: false },
+      mini: { users: 0, events: 0, daily: [], byEvent: [], retention: [] } }),
     production: true, adminLogin: { repository, codeProvider, rootPhone: rootConfigured ? '+8613800138000' : undefined, envVersion } });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -178,6 +181,12 @@ test('confirmed login is consumed once by its browser and rotates the prior admi
   assert.equal(f.store.sessions.has(hash(old)), false); assert.equal(f.store.sessions.has(raw), false);
   assert.equal((await f.req('/admin/session', { cookie })).status, 200);
   assert.equal((await f.req('/admin/overview', { token: raw })).status, 401);
+  assert.equal((await f.req('/admin/statistics', { token: raw })).status, 401);
+  assert.equal((await f.req('/admin/statistics?from=2026-02-30', { cookie })).status, 422);
+  const stats = await f.req('/admin/statistics', { cookie });
+  assert.equal(stats.status, 200);
+  assert.equal(stats.response.headers.get('cache-control'), 'no-store');
+  assert.equal(Date.parse(stats.data.to) - Date.parse(stats.data.from), 13 * 86400000);
   assert.equal((await f.req('/admin/overview', { cookie: cookie + '; ' + cookie })).status, 401);
 });
 
@@ -203,11 +212,12 @@ test('every admin request checks current authority and revocation immediately bl
   await f.confirm(challenge.id, alice.accessToken);
   const issued = await f.consume(challenge.id, challenge.cookie), cookie = cookiePair(issued.response, 'leqi_admin'); assert.equal(issued.status, 200);
   const count = f.repository.asserted.length;
-  for (const path of ['/admin/session', '/admin/overview', '/admin/users', '/admin/runs']) assert.equal((await f.req(path, { cookie })).status, 200);
-  assert.equal(f.repository.asserted.length, count + 4);
+  const reads = ['/admin/session', '/admin/overview', '/admin/statistics', '/admin/users', '/admin/runs'];
+  for (const path of reads) assert.equal((await f.req(path, { cookie })).status, 200);
+  assert.equal(f.repository.asserted.length, count + reads.length);
   const next = await f.create();
   f.repository.authorities.get(APP_ID)!.active = false;
-  for (const path of ['/admin/session', '/admin/overview', '/admin/users', '/admin/runs']) {
+  for (const path of reads) {
     const denied = await f.req(path, { cookie }); assert.equal(denied.status, 401); assert.equal(denied.data.error.code, 'ADMIN_LOGIN_REQUIRED');
   }
   for (const [path, body] of [
@@ -215,7 +225,7 @@ test('every admin request checks current authority and revocation immediately bl
     ['/admin/sessions/revoke-user', { userId: alice.user.id }],
     ['/admin/logout', {}],
   ] as const) assert.equal((await f.req(path, { method: 'POST', cookie, origin: ORIGIN, body })).status, 401);
-  assert.equal(f.repository.asserted.length, count + 11);
+  assert.equal(f.repository.asserted.length, count + 2 * reads.length + 3);
   assert.equal((await f.mini(next.id, 'scan', alice.accessToken)).status, 403);
   assert.equal(f.repository.authorities.get(APP_ID)!.active, false);
   const newChallenge = await f.req(AUTH, { method: 'POST', origin: ORIGIN, body: {} });
@@ -260,4 +270,115 @@ test('failed admin authorization is rate limited by mini user for both scan and 
   }
   assert.equal((await f.mini(challenge.id, 'scan', root.accessToken)).status, 200);
   assert.equal((await f.mini(challenge.id, 'confirm', root.accessToken, { approved: true })).status, 200);
+});
+
+
+async function rankPlayer(store: MemoryStore, userId: string, score: number) {
+  const runHash = hash('leaderboard-contact-' + userId);
+  const runId = await store.createRun(userId, runHash);
+  await store.finishRun(runId, userId, runHash, { score, attempted: score, cleared: score, bossCleared: 0,
+    maxCombo: 1, perfects: 0, durationMs: 0 });
+}
+
+test('leaderboard contact discloses only the selected verified number to a currently authorized Root mini session', async t => {
+  const f = await fixture(t);
+  const root = await f.login('caller', true);
+  assert.equal((await f.repository.bootstrap(APP_ID, (await f.store.user(root.user.id))!.phone!))?.userId, root.user.id);
+  const target = await f.login('target'), unverified = await f.login('unverified'), unranked = await f.login('unranked');
+  const foreign = await f.store.login('wx0000000000000001', 'foreign-target');
+  const phone = '+12025550123';
+  for (const userId of [target.user.id, unranked.user.id, foreign.id]) await f.store.updatePhone(userId, phone);
+  for (const userId of [target.user.id, unverified.user.id, foreign.id]) {
+    await rankPlayer(f.store, userId, 10);
+    f.store.referrals.set('qualified-' + userId, { inviterId: userId, qualifiedAt: new Date().toISOString() });
+  }
+  const contact = (userId: string, options: { token?: string; cookie?: string } = {}, body = { metric: 'score', period: 'all' }) =>
+    f.req('/leaderboard/players/' + userId + '/phone', { method: 'POST', body, ...options });
+
+  for (const metric of ['score', 'invites']) for (const period of ['week', 'all']) {
+    const path = '/leaderboard?metric=' + metric + '&period=' + period;
+    const optedIn = await f.req(path + '&includeSelf=true', { token: root.accessToken });
+    assert.equal(optedIn.data.canCallPlayers, true);
+    assert.equal(optedIn.data.privateView, undefined, 'Root has no personal rank in this fixture');
+    assert.equal(JSON.stringify(optedIn.data).includes(phone), false);
+
+    const optedContacts = await f.req(path + '&includeSelf=true&includeContacts=true', { token: root.accessToken });
+    assert.equal(optedContacts.status, 200);
+    assert.equal(optedContacts.data.canCallPlayers, true);
+    assert.equal(optedContacts.response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(optedContacts.data.items.filter((item: any) => Object.hasOwn(item, 'phoneNumber'))
+      .map((item: any) => [item.userId, item.phoneNumber]), [[target.user.id, phone]]);
+
+    const result = await contact(target.user.id, { token: root.accessToken }, { metric, period });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, { phoneNumber: phone });
+    assert.equal(result.response.headers.get('cache-control'), 'no-store');
+  }
+
+  f.store.shareLikes.set('like', { ownerId: target.user.id, likerId: root.user.id, createdAt: new Date().toISOString() });
+  const likes = await f.req('/leaderboard?metric=likes&includeSelf=true&includeContacts=true', { token: root.accessToken });
+  assert.equal(likes.data.items[0].userId, target.user.id);
+  assert.equal(likes.data.canCallPlayers, undefined);
+  assert.equal(Object.hasOwn(likes.data.items[0], 'phoneNumber'), false);
+
+  await rankPlayer(f.store, root.user.id, 20);
+  const publicBoard = '/leaderboard?includeSelf=true&includeContacts=true';
+  const withOwnRank = await f.req(publicBoard, { token: root.accessToken });
+  assert.equal(withOwnRank.data.me.userId, root.user.id);
+  assert.equal(Object.hasOwn(withOwnRank.data.me, 'phoneNumber'), false);
+  assert.equal(Object.hasOwn(withOwnRank.data.items.find((item: any) => item.userId === root.user.id), 'phoneNumber'), false);
+  for (const [path, options] of [
+    ['/leaderboard?includeContacts=true', { token: root.accessToken }],
+    [publicBoard, {}],
+    [publicBoard, { token: target.accessToken }],
+  ] as const) {
+    const board = await f.req(path, options);
+    assert.equal(board.data.canCallPlayers, undefined);
+    assert.equal(board.data.items.some((item: any) => Object.hasOwn(item, 'phoneNumber')), false);
+  }
+  assert.equal((await contact(target.user.id)).status, 401);
+  assert.equal((await contact(target.user.id, { token: target.accessToken })).status, 403);
+  for (const kind of ['admin', 'device'] as const) {
+    const token = secret(), expiresAt = new Date(Date.now() + 60_000).toISOString();
+    await f.store.createSession({ hash: hash(token), kind, userId: root.user.id, agentDeviceId: null, expiresAt });
+    const options = kind === 'admin' ? { cookie: 'leqi_admin=' + token } : { token };
+    const board = await f.req(publicBoard, options);
+    assert.equal(board.data.canCallPlayers, undefined);
+    assert.equal(board.data.items.some((item: any) => Object.hasOwn(item, 'phoneNumber')), false);
+    assert.equal((await contact(target.user.id, options)).status, 401);
+  }
+
+  for (const userId of [root.user.id, unverified.user.id, unranked.user.id, foreign.id, '99999']) {
+    const result = await contact(userId, { token: root.accessToken });
+    assert.equal(result.status, 404);
+    assert.equal(result.data.error.code, 'LEADERBOARD_PLAYER_UNAVAILABLE');
+  }
+  assert.equal((await contact(target.user.id, { token: root.accessToken }, { metric: 'likes', period: 'all' })).status, 422);
+  f.repository.authorities.get(APP_ID)!.active = false;
+  const revokedBoard = await f.req(publicBoard, { token: root.accessToken });
+  assert.equal(revokedBoard.data.canCallPlayers, undefined);
+  assert.equal(revokedBoard.data.items.some((item: any) => Object.hasOwn(item, 'phoneNumber')), false);
+  assert.equal((await contact(target.user.id, { token: root.accessToken })).status, 403);
+});
+
+test('leaderboard contact is limited to the visible top 50 and to ten lookup requests per minute', async t => {
+  const f = await fixture(t), root = await f.login('caller', true), outside = await f.login('outside');
+  await f.repository.bootstrap(APP_ID, (await f.store.user(root.user.id))!.phone!);
+  await f.store.updatePhone(outside.user.id, '+12025550123');
+  await rankPlayer(f.store, outside.user.id, 1);
+  for (let index = 0; index < 50; index++) {
+    const player = await f.store.login(APP_ID, 'top-' + index);
+    await rankPlayer(f.store, player.id, 2);
+  }
+  const expandedBoard = await f.req('/leaderboard?period=week&limit=100&includeSelf=true&includeContacts=true',
+    { token: root.accessToken });
+  const outsideRow = expandedBoard.data.items.find((item: any) => item.userId === outside.user.id);
+  assert.equal(outsideRow.rank, 51);
+  assert.equal(Object.hasOwn(outsideRow, 'phoneNumber'), false);
+  const requestPhone = () => f.req('/leaderboard/players/' + outside.user.id + '/phone',
+    { method: 'POST', token: root.accessToken, body: { metric: 'score', period: 'week' } });
+  for (let index = 0; index < 10; index++) assert.equal((await requestPhone()).status, 404);
+  const throttled = await requestPhone();
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.data.error.code, 'TOO_MANY_REQUESTS');
 });

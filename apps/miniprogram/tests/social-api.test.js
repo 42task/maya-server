@@ -2,6 +2,19 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const { load } = require("./helpers");
 
+test("official announcements are anonymous GETs with an encoded optional page cursor", async () => {
+  const calls = [];
+  const api = load("utils/api.js", {
+    "./request": { get: async (path, { auth }) => calls.push([path, auth]) },
+    "./config": { GAME_ID: "leqi-manufacturing" },
+  });
+  const endpoint = "/games/leqi-manufacturing/announcements";
+  const cursor = "next+/= &page";
+  await api.announcements();
+  await api.announcements(cursor);
+  assert.deepEqual(calls, [[endpoint, "none"], [endpoint + "?cursor=" + encodeURIComponent(cursor), "none"]]);
+});
+
 test("朋友圈预览的 App 生命周期不读取身份或保存邀请码，进入完整小程序后才保留归因", () => {
   const remembered = [];
   let definition, reads = 0;
@@ -58,5 +71,20 @@ test("分享接口保留公开预览的匿名模式，点赞提交空正文并�
   const query = new URL("https://example.test" + calls[2].path).searchParams;
   assert.equal(query.get("metric"), "invites");
   assert.equal(query.get("period"), "week");
+  assert.equal(query.has("includeSelf"), false);
   assert.equal(calls[2].options.auth, "none");
+  await api.leaderboard("week", "invites", { includeSelf: true, auth: "optional", recoverSession: false });
+  const signedInQuery = new URL("https://example.test" + calls[3].path).searchParams;
+  assert.equal(signedInQuery.get("includeSelf"), "true");
+  assert.equal(calls[3].options.auth, "optional");
+  assert.equal(calls[3].options.recoverSession, false);
+  assert.equal(signedInQuery.has("includeContacts"), false);
+  await api.leaderboard("all", "score", { includeSelf: true, includeContacts: true, auth: "optional" });
+  const contactQuery = new URL("https://example.test" + calls[4].path).searchParams;
+  assert.equal(contactQuery.get("includeSelf"), "true");
+  assert.equal(contactQuery.get("includeContacts"), "true");
+  assert.equal(Object.hasOwn(calls[4].options, "includeContacts"), false);
+  await api.leaderboard("all", "score", { includeSelf: true, includeContacts: true, auth: "none" });
+  const anonymousQuery = new URL("https://example.test" + calls[5].path).searchParams;
+  assert.equal(anonymousQuery.has("includeContacts"), false);
 });

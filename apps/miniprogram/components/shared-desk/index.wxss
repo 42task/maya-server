@@ -1,0 +1,12 @@
+.frame { border: 3px solid #132b38; background: #132b38; }
+.scene { position: relative; height: 0; padding-bottom: 42.6667%; }
+.room,.sprite { position: absolute; image-rendering: pixelated; }
+.room { top: 0; left: 0; width: 100%; height: 100%; }
+.sprite { bottom: 12.5%; width: 23%; height: 54%; }
+.lamp { left: 1%; }
+.screen { left: 25%; }
+.plant { left: 73.5%; }
+.duck { left: 48%; width: 25.5%; height: 60%; }
+.open-center .lamp { left: 5%; }
+.open-center .plant { left: 72%; }
+.open-center .duck { left: 37.25%; }

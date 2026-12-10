@@ -1,6 +1,6 @@
 import type { AdminLoginRepository } from '../../src/admin-auth.ts';
 import type { AdminAuthority, AdminChallenge, CachedAdminQr, ConsumeAdminChallenge, CreateAdminChallenge } from '../../src/admin-login-store.ts';
-import { ApiError } from '../../src/domain.ts';
+import { ApiError, normalizePhone } from '../../src/domain.ts';
 import type { MemoryStore } from './memory.ts';
 
 type Entry = AdminChallenge & { browserHash: string; qr?: CachedAdminQr };
@@ -32,6 +32,22 @@ export class MemoryAdminLogin implements AdminLoginRepository {
     if (!authority?.active || authority.userId !== userId || !user?.phone || this.store.accountApps.get(userId) !== appId) {
       throw new ApiError(403, 'ADMIN_REQUIRED', '当前微信账号无权登录管理后台');
     }
+  }
+  async leaderboardPlayerPhones(appId: string, callerId: string, targetIds: readonly string[]): Promise<Map<string, string>> {
+    const phones = new Map<string, string>();
+    const authority = this.authorities.get(appId);
+    if (!authority?.active || authority.userId !== callerId || this.store.accountApps.get(callerId) !== appId ||
+        !this.store.accounts.get(callerId)?.phone) return phones;
+    for (const targetId of targetIds) {
+      if (targetId === callerId || this.store.accountApps.get(targetId) !== appId) continue;
+      const verifiedPhone = this.store.accounts.get(targetId)?.phone;
+      const phone = verifiedPhone ? normalizePhone(verifiedPhone) : null;
+      if (phone) phones.set(targetId, phone);
+    }
+    return phones;
+  }
+  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
+    return (await this.leaderboardPlayerPhones(appId, callerId, [targetId])).get(targetId) ?? null;
   }
   async createChallenge(value: CreateAdminChallenge): Promise<AdminChallenge> {
     const entry: Entry = { ...value, userId: null, status: 'pending', expiresAt: new Date(Date.now() + 300_000).toISOString() };

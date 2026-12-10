@@ -1,5 +1,9 @@
 {
   "navigationBarTitleText": "码鸭制造 · 好友卡片",
+  "usingComponents": {
+    "shared-desk": "/components/shared-desk/index",
+    "desk-cover": "/components/desk-cover/index"
+  },
   "enableShareAppMessage": true,
   "enableShareTimeline": true
 }

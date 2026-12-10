@@ -1,11 +1,42 @@
 {
-  "pages": ["pages/index/index", "pages/share/index", "pages/admin/login", "pages/personal/index"],
+  "pages": ["pages/index/index", "pages/leaderboard/index", "pages/design-feedback/index", "pages/share/index", "pages/admin/login", "pages/personal/index"],
   "window": {
     "navigationBarTitleText": "码鸭制造",
     "navigationBarBackgroundColor": "#f7f5ef",
     "navigationBarTextStyle": "black",
     "backgroundColor": "#f7f5ef",
     "enablePullDownRefresh": true
+  },
+  "tabBar": {
+    "color": "#647d69",
+    "selectedColor": "#173f31",
+    "backgroundColor": "#f7f5ef",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "首页",
+        "iconPath": "assets/tab-home.png",
+        "selectedIconPath": "assets/tab-home-selected.png"
+      },
+      {
+        "pagePath": "pages/leaderboard/index",
+        "text": "排行",
+        "iconPath": "assets/tab-leaderboard.png",
+        "selectedIconPath": "assets/tab-leaderboard-selected.png"
+      },
+      {
+        "pagePath": "pages/design-feedback/index",
+        "text": "讨论",
+        "iconPath": "assets/tab-design.png",
+        "selectedIconPath": "assets/tab-design-selected.png"
+      }
+    ]
+  },
+  "plugins": {
+    "wecomGroup": {
+      "version": "1.0.13",
+      "provider": "wx4d2deeab3aed6e5a"
+    }
   },
   "style": "v2",
   "lazyCodeLoading": "requiredComponents",
