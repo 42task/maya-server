@@ -1,4 +1,4 @@
-const { HOME_PATH } = require("../../utils/home-tab");
+const { HOME_PATH, stageAlbum } = require("../../utils/home-tab");
 
 Page({
   async onPullDownRefresh() {
@@ -7,6 +7,11 @@ Page({
   },
   returnHome() {
     wx.switchTab({ url: HOME_PATH });
+  },
+  openAlbum(event) {
+    const { owner, id } = event.detail;
+    const cancel = stageAlbum(owner, id);
+    wx.switchTab({ url: HOME_PATH, fail: cancel });
   },
   scrollToComposer(event) {
     const scrollTop = event?.detail?.scrollTop;

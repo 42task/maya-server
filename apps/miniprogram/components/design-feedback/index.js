@@ -1,7 +1,11 @@
 const api = require("../../utils/api");
+const config = require("../../utils/config");
+const home = require("../../utils/home-tab");
 const invites = require("../../utils/invites");
 const profile = require("../../utils/profile");
 const session = require("../../utils/session");
+const wecomJoinGroupUrl = (config.WECOM_JOIN_GROUP_URL || "").trim();
+const designGroupQrUrl = wecomJoinGroupUrl ? "" : (config.DESIGN_GROUP_QR_URL || "").trim();
 const maxTitleLength = 60;
 const maxSearchLength = 60;
 const defaultCategory = "discussion";
@@ -127,6 +131,7 @@ Component({
       this._active = false;
       this._load = this._write = this._vote = this._delete = null;
       this._featuredRead = null;
+      this._designGroupOpening = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
       this._drafts = null;
@@ -150,6 +155,11 @@ Component({
     announcementFocusId: "",
     expandedPosts: {},
     canPost: false,
+    wecomJoinGroupUrl,
+    hasGroupQr: Boolean(designGroupQrUrl),
+    designGroupOpen: false,
+    designGroupImage: "",
+    designGroupQrError: false,
     items: [],
     mine: [],
     replyTarget: null,
@@ -177,14 +187,26 @@ Component({
     searchQuery: "",
     searchError: "",
     searching: false,
+    albumHint: null,
+    neighborGuide: null,
     notice: ""
   },
 
   methods: {
     activate() {
       this._active = true;
-      this.setData({ singlePage: invites.isPreview() });
-      return Promise.all([this.loadBoard(), this.loadFeaturedAnnouncements()]);
+      this.setData({ singlePage: invites.isPreview(), neighborGuide: null });
+      // Consume once, even for preview, expired credentials or a different account.
+      // The normal board read checks posting rights and restores this owner's drafts.
+      const request = home.takeForum();
+      const viewer = this.viewer();
+      const goal = request && viewer.accessToken && viewer.userId === request.owner && !this.isExpired(viewer)
+        ? request.id : null;
+      if (goal) this.setData({
+        tab: "public", browseCategory: allCategories, searchOpen: false, searchQuery: "", searchError: "",
+        announcementFocusId: "", composerOpen: false, expandedPosts: {}
+      });
+      return Promise.all([this.loadFeedPage(null, goal), this.loadFeaturedAnnouncements()]);
     },
 
     deactivate() {
@@ -193,9 +215,10 @@ Component({
       this._featuredRead = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
+      this.closeDesignGroup();
       this.setData({
-        state: "loading", canPost: false, items: [], mine: [], submitting: false,
-        composerOpen: false, votingId: "", deletingId: "", deleteError: "", notice: "", error: "", voteError: "", searching: false,
+        state: "loading", canPost: false, items: [], mine: [], submitting: false, neighborGuide: null,
+        composerOpen: false, votingId: "", deletingId: "", deleteError: "", albumHint: null, notice: "", error: "", voteError: "", searching: false,
         nextCursor: null, loadingMore: false, moreError: "", expandedPosts: {}, announcementFocusId: ""
       });
     },
@@ -211,8 +234,10 @@ Component({
 
     expireViewer(viewer) {
       this._expiredViewer = viewer;
+      this._noticeItem = "";
+      this.closeDesignGroup();
       this.setData({
-        canPost: false, mine: [], tab: this.data.tab === "official" ? "official" : "public", composerOpen: false,
+        canPost: false, mine: [], albumHint: null, neighborGuide: null, tab: this.data.tab === "official" ? "official" : "public", composerOpen: false,
         items: this.data.items.map(withoutThreadViewerState)
       });
     },
@@ -222,22 +247,27 @@ Component({
       const guestLogin = this._userId === null && Boolean(userId);
       const { searchQuery, searchDraft } = this.data;
       this._userId = userId;
+      this._noticeItem = "";
       this._drafts = new Map();
       this._replyLoads?.clear();
+      this.closeDesignGroup();
       this.setData({
-        items: [], mine: [], canPost: false, tab: this.data.tab === "official" ? "official" : "public", replyTarget: null, composerOpen: false,
+        items: [], mine: [], canPost: false, neighborGuide: null, tab: this.data.tab === "official" ? "official" : "public", replyTarget: null, composerOpen: false,
         expandedPosts: {},
-        ...draftState(""), notice: "", error: "", voteError: "", deleteError: "", nextCursor: null, loadingMore: false, moreError: "",
+        ...draftState(""), albumHint: null, notice: "", error: "", voteError: "", deleteError: "", nextCursor: null, loadingMore: false, moreError: "",
         searchQuery: guestLogin && !isPhoneQuery(searchQuery) ? searchQuery : "",
         searchDraft: guestLogin && !isPhoneQuery(searchDraft) ? searchDraft : "", searchError: "", searching: false,
         searchOpen: guestLogin && this.data.searchOpen
       });
     },
 
-    matches(operation, currentOperation) {
-      if (!this._active || operation !== currentOperation) return false;
+    sameViewer(operation) {
       const viewer = this.viewer();
       return viewer.userId === operation.userId && viewer.accessToken === operation.accessToken;
+    },
+
+    matches(operation, currentOperation) {
+      return this._active && operation === currentOperation && this.sameViewer(operation);
     },
 
     loadBoard() {
@@ -293,7 +323,7 @@ Component({
       }
     },
 
-    async loadFeedPage(cursor) {
+    async loadFeedPage(cursor, goal = null) {
       if (!this._active || this.data.submitting || this.data.votingId || this.data.deletingId || this._searchLogin) return;
       const operation = this.viewer();
       this.setUser(operation.userId);
@@ -320,16 +350,35 @@ Component({
         if (!current()) return;
         const authenticated = Boolean(operation.userId && !this.isExpired(operation));
         const canPost = authenticated && result.canPost === true;
+        if (!canPost) this.closeDesignGroup();
         const mine = authenticated ? result.mine.map(decorateSubmission).sort(newestFirst) : [];
+        const changed = mine.find(item => item.status === "approved" &&
+          this.data.mine.some(old => old.id === item.id && old.status !== "approved"));
+        const submitted = this.data.notice && mine.find(item => item.id === this._noticeItem);
         const items = mergePages(cursor ? this.data.items : [], result.items.map(decorateThread));
+        const stillBrowsing = () => current() && this.data.tab === "public" && !this.data.searchOpen && !this.data.composerOpen;
+        const follow = goal && stillBrowsing();
+        let neighborGuide = null;
+        if (canPost && ((follow && goal === "neighbor") || this.data.neighborGuide)) {
+          // The API exposes only recent submissions. Never infer authorship from a nickname.
+          const own = Object.fromEntries(mine.filter(item => !item.parentId).map(item => [item.id, true]));
+          neighborGuide = { own, first: items.find(item => !own[item.id])?.id || "" };
+        }
         this.setData({
-          state: "ready", items: authenticated ? items : items.map(withoutThreadViewerState),
-          mine, canPost, nextCursor: result.nextCursor || null,
+          neighborGuide,
+          ...(submitted ? { notice: submissionMessages[submitted.status] || this.data.notice } : {}),
+          state: "ready", items: authenticated ? items : items.map(withoutThreadViewerState), mine, canPost, nextCursor: result.nextCursor || null,
           composerOpen: canPost && this.data.composerOpen,
           tab: this.data.tab === "mine" && !canPost && !mine.length ? "public" : this.data.tab, error: ""
+        }, () => {
+          if (!follow || !stillBrowsing()) return;
+          if (canPost && goal === "author") this.openComposer();
+          else this.revealSection(canPost ? "#neighbor-start" : "#participation", stillBrowsing);
         });
+        this.updateAlbumHint(changed || submitted);
       } catch (error) {
         if (!current()) return;
+        this.closeDesignGroup();
         if (cursor && error.status !== 401) {
           this.setData({ moreError: "暂时无法加载更多留言，请重试。" });
           return;
@@ -347,7 +396,7 @@ Component({
         }
         this.setData({
           state: "failed", canPost: false, composerOpen: false, items: [], mine: [], tab: this.data.tab === "official" ? "official" : "public",
-          error: "留言板暂时加载失败，请重试。"
+          error: "讨论区暂时加载失败，请重试。"
         });
       } finally {
         if (this._active && this._load === operation) this.setData({ searching: false, loadingMore: false });
@@ -418,7 +467,7 @@ Component({
         this.setData({ searchOpen: false });
         return this.clearSearch();
       }
-      this.setData({ searchOpen: true, tab: "public", composerOpen: false });
+      this.setData({ searchOpen: true, tab: "public", composerOpen: false, neighborGuide: null });
     },
 
     async search() {
@@ -484,12 +533,57 @@ Component({
       }
     },
 
+    canJoinDesignGroup() {
+      const viewer = this.viewer();
+      return this._active && !this.data.singlePage && this.data.canPost &&
+        Boolean(this._userId && viewer.userId === this._userId && !this.isExpired(viewer));
+    },
+
+    openDesignGroup() {
+      if (!designGroupQrUrl || !this.canJoinDesignGroup()) return;
+      this._designGroupOpening = {};
+      this.setData({ designGroupOpen: true, designGroupImage: designGroupQrUrl, designGroupQrError: false });
+    },
+
+    closeDesignGroup() {
+      this._designGroupOpening = null;
+      if (this.data.designGroupOpen)
+        this.setData({ designGroupOpen: false, designGroupImage: "", designGroupQrError: false });
+    },
+
+    designGroupQrLoadError() {
+      if (this.data.designGroupOpen && this.canJoinDesignGroup()) this.setData({ designGroupQrError: true });
+    },
+
+    previewDesignGroupCode() {
+      if (!designGroupQrUrl) return;
+      const opening = this._designGroupOpening;
+      const current = () => opening && this._designGroupOpening === opening && this.canJoinDesignGroup() &&
+        this.data.designGroupOpen && !this.data.designGroupQrError;
+      if (!current()) return;
+      const preview = path => {
+        if (current()) wx.previewImage({ current: path, urls: [path], showmenu: true });
+      };
+      if (/^https:\/\//i.test(designGroupQrUrl)) {
+        preview(designGroupQrUrl);
+        return;
+      }
+      wx.getImageInfo({
+        src: designGroupQrUrl,
+        success: result => preview(result.path),
+        fail: () => {
+          if (current()) wx.showToast({ title: "暂时无法放大群二维码", icon: "none" });
+        }
+      });
+    },
+
     selectTab(event) {
       const { tab, id } = event.currentTarget.dataset;
       if (!this._active || this.data.submitting || this.data.deletingId || (tab === this.data.tab && !(tab === "public" && this.data.searchOpen))) return;
       if (tab !== "public" && tab !== "official" && !(tab === "mine" && (this.data.canPost || this.data.mine.length))) return;
       const announcementFocusId = tab === "official" && typeof id === "string" && /^[a-z0-9_-]+$/i.test(id) ? id : "";
-      this.setData({ tab, composerOpen: false, searchOpen: false, announcementFocusId });
+      this.setData({ tab, composerOpen: false, searchOpen: false, announcementFocusId, albumHint: null, neighborGuide: null });
+      if (tab === "mine") this.updateAlbumHint();
       if (this._searchLogin) this._searchLogin.cancelled = true;
       if (tab === "public") return Promise.all([this.clearSearch(), this.loadFeaturedAnnouncements()]);
     },
@@ -521,11 +615,17 @@ Component({
     },
 
     revealComposer() {
+      const viewer = this.viewer();
+      this.revealSection("#note-composer", () => this.data.composerOpen && this.data.canPost &&
+        this.sameViewer(viewer) && !this.isExpired(viewer));
+    },
+
+    revealSection(selector, current) {
       const query = this.createSelectorQuery();
-      query.select("#note-composer").boundingClientRect();
+      query.select(selector).boundingClientRect();
       query.selectViewport().scrollOffset();
       query.exec(([box, viewport]) => {
-        if (!this._active || !this.data.composerOpen) return;
+        if (!this._active || !current()) return;
         const scrollTop = box && viewport ? Math.max(0, viewport.scrollTop + box.top - 12) : 0;
         this.triggerEvent("composer", { scrollTop });
       });
@@ -541,7 +641,7 @@ Component({
       this.setData({
         replyTarget,
         ...draftState(draft?.draft || "", draft?.title || "", parentId, draft?.category),
-        error: "", notice: ""
+        error: "", albumHint: null, notice: ""
       });
     },
 
@@ -581,6 +681,7 @@ Component({
       const submissionId = draft.submissionId || newSubmissionId();
       this._drafts.set(parentId, { ...draft, submissionId });
       this._write = operation;
+      this._noticeItem = "";
       this._load = null;
       this.setData({ submitting: true, searching: false, loadingMore: false, error: "", notice: "" });
       let published = false;
@@ -591,6 +692,7 @@ Component({
         );
         if (!this.matches(operation, this._write)) return;
         this._drafts.delete(parentId);
+        this._noticeItem = item.id;
         this.changeTarget(null);
         this.setData({
           mine: [decorateSubmission(item), ...this.data.mine.filter(row => row.id !== item.id)].sort(newestFirst).slice(0, 20),
@@ -598,6 +700,7 @@ Component({
           notice: submissionMessages[item.status] || "已提交，可在「我的投稿」查看进度。"
         });
         published = item.status === "approved";
+        this.updateAlbumHint(item);
       } catch (error) {
         if (!this.matches(operation, this._write)) return;
         if (error.status === 401 || error.code === "DESIGN_FEEDBACK_BINDING_REQUIRED") {
@@ -606,6 +709,7 @@ Component({
             this.expireViewer(operation);
             this.setData({ notice: "登录已失效，草稿已保留。" });
           } else {
+            this.closeDesignGroup();
             this.setData({ canPost: false, tab: "public", composerOpen: false, notice: "绑定已解除，草稿已保留。" });
           }
         } else {
@@ -640,6 +744,7 @@ Component({
 
     removeDeletedFeedback(target) {
       const { id, parentId, status } = target;
+      this._noticeItem = "";
       const isReply = Boolean(parentId);
       this._replyLoads?.delete(parentId || id);
 
@@ -657,6 +762,7 @@ Component({
       this.setData({
         items,
         mine: this.data.mine.filter(item => item.id !== id && (isReply || item.parentId !== id)),
+        albumHint: null,
         notice: isReply ? "回复已删除。" : "帖子已删除。"
       });
     },
@@ -675,7 +781,7 @@ Component({
       try {
         const confirmed = await new Promise(resolve => wx.showModal({
           title: target.parentId ? "删除回复？" : "删除帖子？",
-          content: target.parentId ? "删除后，这条回复会从留言板移除。" : "删除后，帖子和下面的回复都会从留言板移除。",
+          content: target.parentId ? "删除后，这条回复会从讨论区移除。" : "删除后，帖子和下面的回复都会从讨论区移除。",
           confirmText: "删除",
           confirmColor: "#8c3527",
           success: result => resolve(result.confirm === true),
@@ -771,6 +877,46 @@ Component({
           if (refreshIdentity) await this.loadBoard();
         }
       }
+    },
+
+    albumOwner() {
+      if (!this._active || this.data.singlePage || this.data.tab !== "mine" || this.data.composerOpen) return "";
+      const viewer = this.viewer();
+      return viewer.accessToken && viewer.userId && viewer.userId === this._userId && !this.isExpired(viewer) ? viewer.userId : "";
+    },
+
+    updateAlbumHint(preferred) {
+      const owner = this.albumOwner();
+      if (!owner) return;
+      const { mine, albumHint } = this.data;
+      const item = preferred || mine.find(row => row.id === albumHint?.post) || mine[0];
+      // The private list is bounded, so absence of the parent cannot prove
+      // authorship. State the rule and leave actual eligibility to growth sync.
+      if (item?.status !== "approved" || (item.parentId && mine.some(row => row.id === item.parentId))) {
+        if (albumHint) this.setData({ albumHint: null });
+        return;
+      }
+      if (albumHint?.post === item.id) return;
+      const id = item.parentId ? "neighbor" : "author";
+      const key = "maya.community.hint." + owner + "." + id;
+      if (!this._albumHints) this._albumHints = new Set();
+      let seen = this._albumHints.has(key);
+      try { seen = seen || wx.getStorageSync(key) === true; } catch (_) {}
+      if (seen) {
+        if (albumHint) this.setData({ albumHint: null });
+        return;
+      }
+      this._albumHints.add(key);
+      try { wx.setStorageSync(key, true); } catch (_) {}
+      this.setData({ albumHint: { id, post: item.id, text: item.parentId
+        ? "公开回复其他玩家的主题，可查看「热心邻鸭」进度。"
+        : "公开发表主题后，可查看「开帖先锋」进度。" } });
+    },
+
+    visitAlbum() {
+      const owner = this.albumOwner();
+      if (!owner || !this.data.mine.length || this.data.submitting) return;
+      this.triggerEvent("album", { owner, id: this.data.albumHint?.id || "" });
     },
 
     goHome() {

@@ -19,6 +19,7 @@ const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const pageInfo = {
   overview: ['运营总览', '查看玩家、身份绑定与成绩提交情况。'],
+  statistics: ['数据统计', '按北京时间统计，含起止日。今天的数据仍在更新。'],
   users: ['玩家', '展示最近 100 位玩家；手机号仅显示脱敏结果。'],
   runs: ['成绩', '展示最近 100 条已提交成绩；作废会重新计算玩家最佳成绩。'],
   leaderboard: ['排行榜', '按玩家最佳成绩排序，分数相同的玩家共享名次。'],
@@ -122,9 +123,9 @@ async function boundedRequest(url, { method = 'GET', body, signal, timeout = REQ
   try { return await Promise.race([operation(), cancelled]); }
   finally { clearTimeout(timer); signal?.removeEventListener('abort', cancel); }
 }
-async function request(path, { method = 'GET', body, signal } = {}) {
+async function request(path, { method = 'GET', body, signal, timeout } = {}) {
   const requestGeneration = generation, wasSignedIn = signedIn;
-  const { response, data } = await boundedRequest(API_BASE + path, { method, body, signal }, async response => {
+  const { response, data } = await boundedRequest(API_BASE + path, { method, body, signal, timeout }, async response => {
     let data;
     try { data = await response.json(); } catch { throw new Error('服务响应异常，请稍后重试。'); }
     return { response, data };
@@ -394,6 +395,10 @@ async function loadPage(page = currentPage) {
     ? leaderboardMetrics[requestedMetric][requestedPeriod]
     : pageInfo[page][1];
   title.append(node('h2', '', pageInfo[page][0]), node('p', 'muted', description));
+  if (page === 'statistics') {
+    head.append(title);
+    return showStatistics(content, head);
+  }
   if (page === 'leaderboard') {
     const metrics = node('div', 'metric-tabs'); metrics.setAttribute('role', 'group'); metrics.setAttribute('aria-label', '排行榜类型');
     for (const [metric, { label }] of Object.entries(leaderboardMetrics)) {

@@ -2,7 +2,29 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { inflateSync } = require("node:zlib");
+const { runInNewContext } = require("node:vm");
 const { load, page } = require("./helpers");
+
+// The top-left pixel is the transparent margin. Every PNG row filter uses
+// zero predictors at the first pixel, so no full image decoder is needed.
+function cornerAlpha(png) {
+  const data = [];
+  let paletteAlpha;
+  for (let offset = 8; offset < png.length;) {
+    const size = png.readUInt32BE(offset);
+    const type = png.toString("ascii", offset + 4, offset + 8);
+    const bytes = png.subarray(offset + 8, offset + 8 + size);
+    if (type === "IDAT") data.push(bytes);
+    if (type === "tRNS") paletteAlpha = bytes;
+    offset += size + 12;
+  }
+  const pixels = inflateSync(Buffer.concat(data));
+  const depth = png[24], color = png[25];
+  if (color === 6) return depth === 16 ? pixels.readUInt16BE(7) : pixels[4];
+  if (color === 3) return paletteAlpha?.[pixels[1] >>> (8 - depth)] ?? 255;
+  throw new Error("Expected an RGBA or indexed share image");
+}
 
 function moduleFixture() {
   const storage = new Map();
@@ -29,13 +51,13 @@ test("eligible sharing uses an allowlisted public query and a static image", () 
   const timeline = p.onShareTimeline();
   assert.equal(friend.path, "/pages/share/index?ref=" + "a".repeat(32) + "&period=week");
   assert.equal(timeline.query, "ref=" + "a".repeat(32) + "&period=week");
-  assert.equal(friend.imageUrl, "/assets/maya-programmer.png");
+  assert.equal(friend.imageUrl, "/assets/workshop/maya-programmer.png");
   assert.equal(timeline.imageUrl, friend.imageUrl);
   assert.doesNotMatch(JSON.stringify({ friend, timeline }), /phone|token|ticket|private-binding/);
   const image = fs.readFileSync(path.resolve(__dirname, "..", friend.imageUrl.slice(1)));
   assert.equal(image.readUInt32BE(0), 0x89504e47);
   assert.equal(image.readUInt32BE(16) / image.readUInt32BE(20), 4 / 3);
-  assert.equal(image[25], 6);
+  assert.equal(cornerAlpha(image), 0, "the share illustration must retain its transparent margin");
   assert.match(friend.title, /码鸭制造/);
   assert.doesNotMatch(JSON.stringify({ friend, timeline }), /乐奇|LEQI/);
 });
@@ -68,7 +90,7 @@ test("sharing entry initializes its period and referral without logging an exist
   assert.equal(shown.length, 0);
 });
 
-test("home omits inline share buttons and limits the native menu to a confirmed bound account", () => {
+test("home only exposes sharing for the current confirmed bound account", () => {
   const actions = [];
   const invites = moduleFixture();
   const user = { id: "u1", phoneVerified: true };
@@ -81,9 +103,16 @@ test("home omits inline share buttons and limits the native menu to a confirmed 
     showShareMenu: options => actions.push(["show", options.menus.join(",")]),
   } });
   const template = fs.readFileSync(path.resolve(__dirname, "../pages/index/index.wxml"), "utf8");
-  assert.doesNotMatch(template, /open-type="share"|我的分享卡片|分享到朋友圈/);
-  assert.match(template, /class="invite-summary"/);
+  const card = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
+  const footer = template.match(/<view class="share-footer">([\s\S]*?)<\/view>/);
+  assert.equal(footer[1].match(/<button\b/g)?.length, 1);
+  assert.ok(footer.index > card.index && footer.index < template.indexOf('preview-note'));
+  assert.match(footer[1], /class="home-share" open-type="share"/);
+  assert.match(footer[1], /src="\/assets\/share-up\.png"/);
+  assert.equal([...template.matchAll(/open-type="share"/g)].length, 1);
+  const footerVisible = () => Boolean(runInNewContext(card[1], p.data));
   const assertRestricted = () => {
+    assert.equal(footerVisible(), false);
     assert.equal(p.onShareAppMessage(), undefined);
     assert.equal(p.onShareTimeline(), undefined);
     assert.deepEqual(actions.at(-1), ["hide", "shareAppMessage,shareTimeline"]);
@@ -95,6 +124,7 @@ test("home omits inline share buttons and limits the native menu to a confirmed 
   p.setBindingStatus(false, null);
   assertRestricted();
   p.setBindingStatus(true, "device");
+  assert.equal(footerVisible(), true);
   assert.deepEqual(actions.at(-1), ["show", "shareAppMessage,shareTimeline"]);
   assert.ok(p.onShareAppMessage().path);
   p.setBindingStatus(false, null);
@@ -121,7 +151,7 @@ test("an obsolete invite response after logout cannot restore another session's 
   assert.equal(p.data.inviteLoading, false);
 });
 
-test("forwarding a received player's legacy likes link preserves the owner and drops the old rank metric", () => {
+test("the button below my desk always shares my card, including after a referral", () => {
   const invites = moduleFixture();
   const p = page({
     "../../utils/api": {}, "../../utils/session": { load: () => ({ user: { id: "u1" } }) },
@@ -132,6 +162,23 @@ test("forwarding a received player's legacy likes link preserves the owner and d
   p.syncIdentity();
   p.setBindingStatus(true, "device");
   p.data.inviteCode = "a".repeat(32);
-  assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "b".repeat(32) + "&period=week");
-  assert.equal(p.onShareTimeline().query, "ref=" + "b".repeat(32) + "&period=week");
+  assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "a".repeat(32) + "&metric=likes&period=week");
+  assert.equal(p.onShareTimeline().query, "ref=" + "a".repeat(32) + "&metric=likes&period=week");
+});
+
+test("only home and player cards expose a single native share button", () => {
+  const { pages } = require("../app.json");
+  const sharingPages = [];
+  for (const route of pages) {
+    const file = path.resolve(__dirname, "..", route);
+    const template = fs.readFileSync(file + ".wxml", "utf8");
+    const shares = template.match(/<button\b[^>]*open-type="share"[^>]*>[\s\S]*?<\/button>/g) || [];
+    if (!shares.length) continue;
+    sharingPages.push(route);
+    assert.equal(shares.length, 1, route);
+    assert.match(shares[0], /分享给好友/);
+    assert.match(shares[0], route === "pages/index/index" ? /晒工位/ : /转发好友卡片/);
+    assert.doesNotMatch(template, /分享到朋友圈/);
+  }
+  assert.deepEqual(sharingPages.sort(), ["pages/index/index", "pages/share/index"]);
 });

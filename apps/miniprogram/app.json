@@ -26,7 +26,7 @@
       },
       {
         "pagePath": "pages/design-feedback/index",
-        "text": "设计",
+        "text": "讨论",
         "iconPath": "assets/tab-design.png",
         "selectedIconPath": "assets/tab-design-selected.png"
       }

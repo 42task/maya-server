@@ -3,7 +3,7 @@ const session = require("../../utils/session");
 const invites = require("../../utils/invites");
 const profile = require("../../utils/profile");
 const homeTab = require("../../utils/home-tab");
-const IMAGE = "/assets/maya-programmer.png";
+const { parseDesk, encodeDesk } = require("../../utils/desk-share");
 
 function timelinePreview(options) {
   if (Number(options && options.scene) === 1154) return true;
@@ -16,15 +16,20 @@ function timelinePreview(options) {
 const errorMessage = error => error && error.message || "操作未完成，请重试";
 
 Page({
-  data: { card: null, owner: false, singlePage: false, loading: false, busy: false,
+  data: { card: null, shareDesk: null, owner: false, singlePage: false, loading: false, busy: false,
     error: "", notice: "", canRetry: false, canCreate: false, canShare: false },
   onLoad(options) {
     this._active = true;
-    this._revision = 0;
+    this._revision = (this._revision || 0) + 1;
     this._ref = invites.valid(options && options.ref) ? options.ref.toLowerCase() : "";
     this._invalidRef = !!(options && options.ref !== undefined && !this._ref);
+    // Only the original, server-confirmed card can carry an incoming snapshot.
+    this._incomingDesk = this._ref ? parseDesk(options.desk) : null;
+    this._period = options?.period === "week" ? "week" : "all";
+    this._metric = ["likes", "invites"].includes(options?.metric) ? options.metric : "score";
+    this._cover = null;
     const singlePage = timelinePreview(options);
-    this.setData({ singlePage });
+    this.setData({ singlePage, card: null, shareDesk: null, owner: false, loading: false, busy: false, error: "", notice: "" });
     if (this._invalidRef) this.setData({ error: "分享链接无效，请朋友重新分享" });
     return this.loadView();
   },
@@ -34,7 +39,8 @@ Page({
     this._active = true;
     this._revision++;
     this._shareMenuVisible = undefined;
-    this.setData({ singlePage, busy: false, loading: false, canRetry: false });
+    this._cover = null;
+    this.setData({ singlePage, card: null, shareDesk: null, owner: false, busy: false, loading: false, notice: "", canRetry: false });
     return this.loadView();
   },
   loadView() {
@@ -89,7 +95,7 @@ Page({
       throw new Error("分享卡片响应无效，请重试");
     if (!this._active) return;
     const identity = this.data.singlePage ? null : session.load();
-    this.setData({ card: Object.assign({}, card, { avatarSrc: profile.avatarSrc(card.avatarUrl) }), owner: !!identity && identity.user.id === card.userId, error: "", canRetry: false });
+    this.setData({ shareDesk: this._incomingDesk, card: Object.assign({}, card, { avatarSrc: profile.avatarSrc(card.avatarUrl) }), owner: !!identity && identity.user.id === card.userId, error: "", canRetry: false });
     if (this.data.canShare) this.canShareNow();
     this.syncShareMenu();
   },
@@ -179,7 +185,7 @@ Page({
   onViewBoard(event) {
     if (!this.allowAction()) return;
     const metric = event.currentTarget.dataset.metric;
-    if (metric !== "invites") return;
+    if (!["likes", "invites"].includes(metric)) return;
     this.switchTab(homeTab.BOARD_PATH, homeTab.stageBoard(metric), "暂时无法打开排行榜，请重试");
   },
   switchTab(url, cancelHandoff, message) {
@@ -190,14 +196,22 @@ Page({
     try { wx.switchTab({ url, fail }); }
     catch (_) { fail(); }
   },
-  onShareAppMessage() {
-    if (!this.canShareNow() || !this.data.card) return;
-    return { title: "码鸭制造｜来为朋友点赞，一起闯关", path: "/pages/share/index" + (this._ref ? "?ref=" + this._ref : ""), imageUrl: IMAGE };
+  coverReady(event) {
+    const detail = event.detail;
+    if (!detail?.scene || !this.data.shareDesk || !this.canShareNow() || this.data.card?.shareCode !== this._ref) return;
+    const key = encodeDesk(detail.scene);
+    if (!key || key !== encodeDesk(this.data.shareDesk)) return;
+    this._cover = { key, friend: detail.friend, timeline: detail.timeline };
   },
-  onShareTimeline() {
-    if (!this.canShareNow() || !this.data.card) return;
-    return { title: "码鸭制造｜来为朋友点赞，一起闯关", query: this._ref ? "ref=" + this._ref : "", imageUrl: IMAGE };
+  forward(channel) {
+    if (!this.canShareNow() || !this._ref || this.data.card?.shareCode !== this._ref) return;
+    const scene = this.data.shareDesk;
+    const cover = scene && this._cover?.key === encodeDesk(scene) ? this._cover[channel] : undefined;
+    const share = channel === "friend" ? invites.appMessage : invites.timeline;
+    return share(this._ref, this._period, this._metric, scene, cover);
   },
+  onShareAppMessage() { return this.forward("friend"); },
+  onShareTimeline() { return this.forward("timeline"); },
   avatarLoadError(event) {
     if (this._active && this.data.card?.avatarSrc === event.currentTarget.dataset.src)
       this.setData({ card: Object.assign({}, this.data.card, { avatarSrc: profile.FALLBACK_AVATAR }) });

@@ -6,22 +6,9 @@
 .step-note { margin: 32px 0 20px; }
 .message { margin-top: 28px; font-size: 15px; line-height: 1.7; color: #173f31; }
 .error { color: #934a35; }
-.action-button, .secondary-button {
-  width: 100% !important;
-  height: var(--control-height);
-  line-height: var(--control-height);
-  border-radius: 6px;
-  font-size: 16px;
-  font-weight: 600;
-}
+.action-button, .secondary-button { width: 100% !important; height: 48px; line-height: 48px; border-radius: 6px; font-size: 16px; font-weight: 600; }
 .action-button { padding: 0 12px; }
-.secondary-button {
-  margin-top: 16px !important;
-  color: #173f31;
-  background: transparent;
-  border: 1px solid #aebaa7;
-  line-height: calc(var(--control-height) - 2px);
-}
+.secondary-button { margin-top: 16px !important; color: #173f31; background: transparent; border: 1px solid #aebaa7; }
 .request-details { margin: 32px 0; padding: 24px 0; border-top: 1px solid #aebaa7; border-bottom: 1px solid #aebaa7; }
 .detail-label { color: #647d69; font-size: 12px; line-height: 20px; }
 .origin { font-size: 17px; font-weight: 600; line-height: 1.5; margin-top: 8px; overflow-wrap: anywhere; }

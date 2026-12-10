@@ -1,4 +1,4 @@
-<view class="announcements {{compact ? 'announcements-compact' : ''}}">
+<view wx:if="{{compact || items.length || error}}" class="announcements {{compact ? 'announcements-compact' : ''}}">
   <view wx:if="{{!compact}}" class="announcements-heading" aria-role="heading">通告</view>
   <view wx:if="{{error}}" class="announcements-feedback">
     <text class="announcements-status" aria-role="alert">{{error}}</text>
@@ -10,7 +10,7 @@
   <view wx:if="{{items.length}}" class="announcements-list">
     <view wx:for="{{items}}" wx:key="id" id="announcement-{{item.id}}" class="announcement {{item.id === focusId ? 'announcement-focused' : ''}}">
       <view wx:if="{{compact}}" class="announcement-byline">
-        <image class="announcement-avatar" src="/assets/maya-feedback.png" mode="aspectFill" aria-hidden="{{true}}" />
+        <image class="announcement-avatar" src="/assets/workshop/maya-feedback.png" mode="aspectFill" aria-hidden="{{true}}" />
         <view>
           <view class="announcement-author">码鸭官方</view>
           <view wx:if="{{item.dateLabel}}" class="announcement-date">{{item.dateLabel}}</view>

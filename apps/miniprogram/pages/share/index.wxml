@@ -1,30 +1,42 @@
 <view class="share-page">
-  <text class="eyebrow">码鸭制造 · 好友卡片</text>
-  <view wx:if="{{singlePage}}" class="notice">当前为朋友圈预览。请点击微信底部“前往小程序”，进入后再点赞或加入。</view>
+  <view class="eyebrow">码鸭制造 · 好友卡片</view>
+  <view wx:if="{{singlePage}}" class="notice">点底部「前往小程序」给好友点赞</view>
   <view wx:if="{{loading}}" class="status">正在打开卡片…</view>
   <view wx:if="{{canCreate}}" class="create-card">
     <view class="player">我的分享卡片</view>
-    <view class="subtitle">生成卡片后，可分享给好友或朋友圈。</view>
+    <view class="subtitle">生成卡片后，好友可以为你点赞。</view>
     <button class="action primary" disabled="{{busy}}" loading="{{busy}}" bindtap="onCreateMine">生成我的分享卡片</button>
   </view>
-  <view wx:if="{{card}}" class="share-card">
-    <image class="player-avatar" src="{{card.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-src="{{card.avatarSrc}}" aria-label="玩家头像" />
-    <view class="player">{{card.nickname || '码鸭玩家'}}</view>
-    <view class="subtitle">邀请你来码鸭制造一起玩</view>
-    <view class="stats">
-      <view><text class="number">{{card.likeCount}}</text><text>好友点赞</text></view>
-      <view><text class="number">{{card.invitedCount}}</text><text>有效邀请</text></view>
+  <view wx:elif="{{card}}" class="share-card">
+    <view class="identity">
+      <image class="player-avatar" src="{{card.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-src="{{card.avatarSrc}}" aria-label="玩家头像" />
+      <view class="byline">
+        <view class="player">{{card.nickname || '码鸭玩家'}}</view>
+        <view class="subtitle">{{shareDesk ? '分享时的工位' : '邀请你来码鸭制造一起玩'}}</view>
+      </view>
     </view>
-    <button class="action primary" disabled="{{busy || loading || owner || card.likedByMe || singlePage}}" loading="{{busy}}" bindtap="onLike">{{owner ? '这是我的卡片' : card.likedByMe ? '已点赞' : '为朋友点赞'}}</button>
-    <button class="action secondary" disabled="{{busy || singlePage}}" bindtap="onJoin">加入并绑定眼镜</button>
-    <button wx:if="{{canShare}}" class="action secondary" open-type="share" disabled="{{busy}}">分享给微信好友</button>
-    <view wx:if="{{canShare}}" class="hint">分享到朋友圈：点击右上角“···”，选择“分享到朋友圈”。</view>
+    <shared-desk wx:if="{{shareDesk}}" scene="{{shareDesk}}" />
+    <button class="action primary like" disabled="{{busy || loading || owner || card.likedByMe || singlePage}}" loading="{{busy}}" bindtap="onLike">
+      <text class="heart" aria-hidden="{{true}}">♥</text>{{owner ? '这是我的卡片' : card.likedByMe ? '已点赞' : singlePage ? '进小程序为好友点赞' : '为好友点赞'}}
+    </button>
+    <view wx:if="{{notice}}" class="notice" role="status">{{notice}}</view>
+    <view class="stats">
+      <view>好友点赞 <text class="number">{{card.likeCount}}</text></view>
+      <view>有效邀请 <text class="number">{{card.invitedCount}}</text></view>
+    </view>
+    <block wx:if="{{!singlePage}}">
+      <button wx:if="{{canShare}}" class="action secondary" open-type="share" disabled="{{busy}}">{{owner ? '分享给好友' : '转发好友卡片'}}</button>
+      <navigator wx:if="{{canShare}}" open-type="reLaunch" url="/pages/index/index" class="my-desk">回到我的工位 ▶</navigator>
+      <button wx:else class="action join" disabled="{{busy}}" bindtap="onJoin">加入并绑定眼镜 ▶</button>
+    </block>
   </view>
   <view wx:if="{{error}}" class="alert" role="alert">{{error}}</view>
   <button wx:if="{{canRetry}}" class="action secondary" disabled="{{loading}}" bindtap="loadCard">重新加载卡片</button>
-  <view wx:if="{{notice}}" class="notice">{{notice}}</view>
-  <view class="board-links">
+  <view wx:if="{{notice && !card}}" class="notice">{{notice}}</view>
+  <view wx:if="{{!singlePage}}" class="board-links">
+    <button class="board-link" data-metric="likes" bindtap="onViewBoard">查看点赞榜</button>
     <button class="board-link" data-metric="invites" bindtap="onViewBoard">查看邀请榜</button>
   </view>
-  <view class="rules">每位已登录好友对同一玩家只计一次点赞。邀请新玩家验证手机号并首次成功绑定眼镜后计入邀请榜。分享和浏览本身不增加人数。</view>
+  <view class="rules">每位好友只能为同一玩家点一次赞。新玩家验证手机号并首次绑定眼镜后，邀请才计入榜单。浏览和转发不增加人数。</view>
+  <desk-cover wx:if="{{shareDesk && canShare && !singlePage}}" id="desk-cover" scene="{{shareDesk}}" bind:ready="coverReady" />
 </view>

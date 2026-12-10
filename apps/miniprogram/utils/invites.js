@@ -1,7 +1,8 @@
+const { encodeDesk } = require("./desk-share");
 const config = require("./config");
 const KEY = config.SESSION_KEY + "_INVITE";
 const valid = value => typeof value === "string" && /^[a-f0-9]{32}$/i.test(value);
-const IMAGE = "/assets/maya-programmer.png";
+const IMAGE = "/assets/workshop/maya-programmer.png";
 
 function pending() {
   try {
@@ -34,24 +35,32 @@ function isPreview(options) {
 function query(inviteCode, period, metric) {
   // Build from an allowlist; never forward a page query or screenshot the page.
   return (valid(inviteCode) ? "ref=" + inviteCode.toLowerCase() + "&" : "") +
-    (metric === "invites" ? "metric=invites&" : "") +
+    (metric === "likes" || metric === "invites" ? "metric=" + metric + "&" : "") +
     "period=" + (period === "week" ? "week" : "all");
 }
 
-function appMessage(inviteCode, period, metric) {
+function postcard(inviteCode, scene, path) {
+  const code = valid(inviteCode) && encodeDesk(scene);
+  return code ? { suffix: "&desk=" + code, title: "看看这间码鸭工位，点个赞吧！", image: path || IMAGE }
+    : { suffix: "", title: "", image: IMAGE };
+}
+
+function appMessage(inviteCode, period, metric, scene, path) {
+  const card = postcard(inviteCode, scene, path);
   return {
-    title: valid(inviteCode) ? "码鸭制造｜来看看我的玩家卡片" :
-      period === "week" ? "码鸭制造｜来挑战本周排行榜" : "码鸭制造｜来挑战我的最好成绩",
-    path: (valid(inviteCode) ? "/pages/share/index?" : "/pages/leaderboard/index?") + query(inviteCode, period, metric),
-    imageUrl: IMAGE,
+    title: card.title || (valid(inviteCode) ? "码鸭制造｜来为玩家点赞，一起闯关" :
+      period === "week" ? "码鸭制造｜来挑战本周排行榜" : "码鸭制造｜来挑战我的最好成绩"),
+    path: (valid(inviteCode) ? "/pages/share/index?" : "/pages/leaderboard/index?") + query(inviteCode, period, metric) + card.suffix,
+    imageUrl: card.image,
   };
 }
 
-function timeline(inviteCode, period, metric) {
+function timeline(inviteCode, period, metric, scene, path) {
+  const card = postcard(inviteCode, scene, path);
   return {
-    title: "码鸭制造｜一局更比一局强",
-    query: query(inviteCode, period, metric),
-    imageUrl: IMAGE,
+    title: card.title || "码鸭制造｜一局更比一局强",
+    query: query(inviteCode, period, metric) + card.suffix,
+    imageUrl: card.image,
   };
 }
 

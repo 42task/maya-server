@@ -15,6 +15,7 @@ function fixture(options = {}) {
   let preview = !!options.preview;
   const personalCalls = [], boardCalls = [];
   const p = page({
+    "../../utils/home-tab": options.homeTab || load("utils/home-tab.js"),
     "../../utils/api": {
       me: () => options.me ? options.me(signedIn) : Promise.resolve({ user: signedIn.user, deviceBound: true }),
       invites: async () => ({ inviteCode: "a".repeat(32), invitedCount: 0 }),
@@ -35,7 +36,7 @@ function fixture(options = {}) {
     },
     "../../utils/invites": { isPreview: () => preview, remember() {}, valid: value => /^[a-f0-9]{32}$/.test(value) },
     "../../utils/binding-image": { remove() {} },
-  });
+  }, options.wx ? { wx: options.wx } : undefined);
   return { p, personalCalls, boardCalls, setIdentity(value) { signedIn = value; }, setPreview(value) { preview = value; } };
 }
 
@@ -109,7 +110,7 @@ test("the account card shows cloud campaign progress and a valid zero of receive
   await f.p.onShow();
   assert.deepEqual(reported(), ["第 2 周目 · 大关 4 · 推进 0 小关", 0]);
   assert.match(template, /<template is="player-stats" data="{{stats: profileStats}}" \/>/);
-  assert.match(template, /<template wx:if="{{!glassesBound}}" is="player-stats"/);
+  assert.doesNotMatch(template, /id="profile-workshop"/);
 
   campaignProgress = null;
   await f.p.refresh();
@@ -267,4 +268,123 @@ test("malformed private responses are errors", async t => {
       assert.equal(f.p.data.personalStatus, "error"); assert.equal(card(f.p)["best-score"], "—");
       assert.doesNotMatch(card(f.p)["best-detail"], /暂无已结算|最高单局/);
     });
+});
+
+test("a stale wardrobe event cannot replace the next owner's mascot or change the profile avatar", async () => {
+  const f = fixture();
+  await f.p.onShow();
+  const avatar = f.p.data.userAvatarSrc;
+  const event = { detail: { owner: "admin", id: "builder", unread: 2 } };
+  f.p.showOutfit(event);
+  assert.equal(f.p.data.outfitImage, "/assets/workshop/duck-builder.png");
+  assert.equal(f.p.data.unreadOutfits, 2);
+  assert.equal(f.p.data.userAvatarSrc, avatar);
+  f.setIdentity(identity("other"));
+  await f.p.onShow();
+  f.p.showOutfit(event);
+  assert.equal(f.p.data.outfitImage, "");
+  assert.equal(f.p.data.wardrobeReady, false);
+  assert.equal(f.p.data.unreadOutfits, 0);
+});
+
+test("forum handoff opens a portrait only after verified binding and guides unbound players to bind", async () => {
+  for (const bound of [true, false]) {
+    const home = load("utils/home-tab.js");
+    const user = { id: "player", nickname: "鸭", phoneVerified: false };
+    const opened = [];
+    const p = page({
+      "../../utils/home-tab": home,
+      "../../utils/api": { me: async () => ({ user, deviceBound: bound }), personalBest: async () => runs("week", null),
+        invites: async () => ({ inviteCode: "", invitedCount: 0 }) },
+      "../../utils/session": { load: () => ({ user, accessToken: "test" }), updateUser() {} },
+      "../../utils/binding-image": { remove() {} },
+    });
+    const event = { detail: { owner: user.id, id: "", unread: 1, firstPlay: true } };
+    p.selectComponent = selector => ({ openAlbum(id) {
+      opened.push([selector,id]);
+      p.showOutfit({ detail: { ...event.detail, unread: 0 } });
+    } });
+    home.stageAlbum(user.id, "neighbor");
+    await p.onShow();
+    assert.equal(p.data.glassesBound, bound);
+    assert.equal(p.data.bindingComicVisible, !bound);
+    if (!bound) {
+      assert.equal(p.data.bindingPanelOpen, false);
+      assert.match(p.data.notice, /绑定眼镜后/);
+    }
+    p.showOutfit(event);
+    assert.equal(p.data.unreadOutfits, 0);
+    assert.deepEqual(opened, bound ? [["#workshop", "neighbor"]] : []);
+    p.onHide();
+    home.stageAlbum("other", "author");
+    await p.onShow();
+    p.showOutfit(event);
+    assert.equal(opened.length, bound ? 1 : 0);
+  }
+});
+
+test("new likes compare with the last opened total, across refreshes, failed navigation and account switches", async () => {
+  const homeTab = load("utils/home-tab.js");
+  const storage = new Map(), switches = [], errors = [];
+  let total = 0;
+  const f = fixture({ homeTab, wx: {
+    getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value),
+    switchTab: opts => switches.push(opts), showToast: opts => errors.push(opts),
+  }, me: async ({ user }) => ({ user, deviceBound: true, likeCount: total }) });
+  const refresh = async () => { await f.p.refreshIdentity(); return f.p.data.profileStats.newLikes || 0; };
+  assert.equal(await refresh(), 0);
+  f.p.openLikes();
+  assert.equal(switches.length, 0);
+  total = 3;
+  assert.equal(await refresh(), 3);
+  assert.equal(await refresh(), 3);
+  f.p.openLikes();
+  f.p.openLikes();
+  assert.equal(switches.length, 1);
+  switches[0].fail();
+  assert.equal(errors.length, 1);
+  assert.equal(homeTab.takeBoard(), null);
+  assert.equal(await refresh(), 3);
+  f.p.openLikes();
+  assert.equal(switches[1].url, homeTab.BOARD_PATH);
+  assert.deepEqual({ ...homeTab.takeBoard() }, { metric: "likes", period: "all" });
+  f.p.onHide();
+  switches[1].success();
+  f.p._active = true;
+  // Switching tabs alone does not prove the signed leaderboard loaded.
+  assert.equal(await refresh(), 3);
+  require("../utils/like-progress").markSeen({ setStorageSync: (k, v) => storage.set(k, v) }, "admin", 3);
+  total = 4;
+  assert.equal(await refresh(), 1);
+  f.setIdentity(identity("other"));
+  total = 32;
+  assert.equal(await refresh(), 0);
+  f.setIdentity(identity());
+  total = 4;
+  assert.equal(await refresh(), 1);
+  total = -1;
+  assert.equal(await refresh(), 0);
+  total = 4;
+  assert.equal(await refresh(), 1);
+  total = 2;
+  assert.equal(await refresh(), 0);
+  total = 3;
+  assert.equal(await refresh(), 1);
+});
+
+test("unavailable local storage keeps the real total and a late navigation cannot mark another account read", async () => {
+  let failStorage = true, opened;
+  const stored = new Map();
+  const f = fixture({ wx: {
+    getStorageSync(key) { if (failStorage) throw new Error("unavailable"); return stored.get(key); },
+    setStorageSync: (key, value) => stored.set(key, value), switchTab: opts => { opened = opts; },
+  }, me: async ({ user }) => ({ user, deviceBound: true, likeCount: 7 }) });
+  await f.p.refreshIdentity();
+  assert.equal(f.p.data.profileStats.likeCount, 7);
+  assert.equal(f.p.data.profileStats.newLikes, undefined);
+  f.p.openLikes();
+  f.setIdentity(identity("other"));
+  failStorage = false;
+  opened.success();
+  assert.equal(stored.size, 0);
 });

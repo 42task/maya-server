@@ -4,7 +4,12 @@
       <text class="profile-stat-label">战役进度</text>
       <text class="profile-stat-value">{{stats ? stats.campaignLabel : '—'}}</text>
     </view>
-    <view class="profile-stat profile-stat-likes">
+    <button wx:if="{{stats && stats.likeCount > 0}}" class="profile-stat profile-stat-likes likes-link" bindtap="openLikes"
+      aria-label="累计获赞 {{stats.likeCount}}，新增 {{stats.newLikes || 0}}，查看点赞总榜">
+      <text class="profile-stat-label">获赞数 ▶</text>
+      <view class="likes-total">{{stats.likeCount}}<text wx:if="{{stats.newLikes}}" class="likes-new">+{{stats.newLikes}}</text></view>
+    </button>
+    <view wx:else class="profile-stat profile-stat-likes">
       <text class="profile-stat-label">获赞数</text>
       <text class="profile-stat-value">{{stats && stats.likeCount !== null ? stats.likeCount : '—'}}</text>
     </view>
@@ -23,7 +28,7 @@
   <view wx:if="{{requestNotice}}" class="notice" role="status">{{requestNotice}}</view>
 </template>
 
-<view class="page" aria-hidden="{{fCodeOpen}}">
+<view class="page {{!singlePage && glassesBound ? 'game-home' : ''}}" aria-hidden="{{fCodeOpen}}">
   <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="intro">
     <view class="card-identity">
       <image class="card-avatar" src="{{userAvatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="user" data-src="{{userAvatarSrc}}" aria-hidden="{{true}}" />
@@ -34,17 +39,69 @@
       <button wx:if="{{!bindingPanelOpen}}" class="card-edit" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">编辑资料</button>
       <button wx:else class="card-edit" bindtap="closeProfile" aria-expanded="{{true}}">收起资料</button>
     </view>
+    <view wx:if="{{wecomJoinGroupUrl && !busy && !fCodeOpen}}" class="group-join-row">
+      <wecom-join-group url="{{wecomJoinGroupUrl}}" contact-text="加入群聊" />
+    </view>
+  </view>
+
+  <view wx:if="{{!singlePage && !(user && bindingStatusKnown && glassesBound)}}" class="public-prize">
+    <button class="prize-ticket" bindtap="openFCode" aria-expanded="{{fCodeOpen}}" aria-label="周冠军赢 F 码，Rokid Color 购机可抵 300 元，查看规则">
+      <text class="ticket-stub">F</text>
+      <view class="ticket-copy"><view>周冠军赢 F 码 <text class="ticket-link">规则 ›</text></view><view class="ticket-value">Rokid Color 购机抵 ¥300</view></view>
+    </button>
+    <button class="public-board" bindtap="openWeeklyBoard">看周榜 ▶</button>
+  </view>
+
+  <view wx:if="{{receivedShareCode && (!bindingComicVisible || bindingComicPage === 0)}}" class="received-share">
+    <view wx:if="{{receivedCardLoading}}" class="small muted">正在打开朋友的分享卡片…</view>
+    <block wx:elif="{{receivedCard}}">
+      <view class="received-owner"><image class="received-avatar" src="{{receivedCard.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="received" data-src="{{receivedCard.avatarSrc}}" /><view class="player-name">{{receivedCard.nickname || '玩家'}}的分享卡片</view></view>
+      <shared-desk wx:if="{{receivedDesk}}" scene="{{receivedDesk}}" />
+      <view class="received-counts">{{receivedCard.likeCount}} 个好友点赞 · {{receivedCard.invitedCount}} 人成功加入</view>
+      <button wx:if="{{!singlePage}}" class="text-button" bindtap="openReceivedShare">{{receivedDesk ? '打开工位，给好友点赞 ▶' : '打开卡片，点赞或加入'}}</button>
+    </block>
+    <view wx:else class="small invite-error">{{receivedCardError}}</view>
+    <button wx:if="{{!singlePage && glassesBound}}" class="text-button" bindtap="closeReceivedShare">回到我的工位 ▶</button>
+    <button wx:if="{{receivedCardError}}" class="text-button" bindtap="loadReceivedShare">重新加载卡片</button>
+  </view>
+
+  <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="intro bound-content">
     <view class="card-score {{personalBest && personalBest.score >= 100000 ? 'card-score-wide' : ''}}">
-      <view class="best-summary">
+      <view wx:if="{{firstPlay && !personalBest}}" class="first-play">
+        <view class="first-title">来玩第一局</view>
+        <view class="best-detail">戴上眼镜，联网玩「冲分」</view>
+      </view>
+      <view wx:else class="best-summary">
         <view class="best-label">本周最高单局成绩</view>
         <view class="best-score">{{personalStatus === 'loading' ? '…' : (personalBest ? personalBest.score : '—')}}</view>
         <view wx:if="{{!personalBest}}" class="best-detail">{{personalStatus === 'loading' ? '正在查询' : (personalStatus === 'error' ? personalError : (personalStatus === 'loaded' ? '暂无已结算成绩' : '下拉刷新查看我的分数'))}}</view>
       </view>
-      <image wx:if="{{personalBest && personalBest.score > 0}}" class="maya-programmer" src="/assets/maya-celebrate.png" mode="aspectFit" aria-hidden="{{true}}" />
-      <image wx:elif="{{personalStatus === 'loaded' && !personalBest}}" class="maya-programmer" src="/assets/maya-ready.png" mode="aspectFit" aria-hidden="{{true}}" />
-      <image wx:else class="maya-programmer" src="/assets/maya-programmer.png" mode="aspectFit" aria-hidden="{{true}}" />
+      <button class="wardrobe-entry" bindtap="openWardrobe" disabled="{{!wardrobeReady || (firstPlay && !unreadOutfits && !outfitImage)}}" aria-label="{{firstPlay && !unreadOutfits && !outfitImage ? '码鸭' : (unreadOutfits ? '查看新装扮，剩余' + unreadOutfits + '套' : '打开成就图鉴，选择码鸭装扮')}}">
+        <image wx:if="{{outfitImage}}" class="maya-programmer outfit-image" src="{{outfitImage}}" mode="aspectFit" aria-hidden="{{true}}" />
+        <image wx:elif="{{personalBest && personalBest.score > 0}}" class="maya-programmer" src="/assets/workshop/maya-celebrate.png" mode="aspectFit" aria-hidden="{{true}}" />
+        <image wx:elif="{{personalStatus === 'loaded' && !personalBest}}" class="maya-programmer" src="/assets/workshop/maya-ready.png" mode="aspectFit" aria-hidden="{{true}}" />
+        <image wx:else class="maya-programmer" src="/assets/workshop/maya-programmer.png" mode="aspectFit" aria-hidden="{{true}}" />
+        <text wx:if="{{wardrobeReady && (!firstPlay || unreadOutfits || outfitImage)}}" class="wardrobe-link">{{unreadOutfits ? '新装 ×' + unreadOutfits : '换装'}} ▶</text>
+      </button>
     </view>
-    <template is="player-stats" data="{{stats: profileStats}}" />
+    <button class="prize-ticket" bindtap="openFCode" aria-expanded="{{fCodeOpen}}">
+      <text class="ticket-stub">F</text>
+      <view class="ticket-copy">周冠军赢 F 码 <text class="ticket-value">购机抵 ¥300</text></view>
+      <text class="ticket-link">规则 ›</text>
+    </button>
+    <workshop id="workshop" owner="{{user.id}}" bind:outfit="showOutfit" bind:unbound="workshopUnbound">
+      <view class="share-footer">
+        <button class="home-share" open-type="share" disabled="{{!!ownDesk && !inviteCode}}" hover-class="home-share-pressed">
+          <image class="home-share-icon" src="/assets/share-up.png" mode="aspectFit" aria-hidden="{{true}}" />
+          <text>{{ownDesk ? (inviteCode ? '晒工位，求个赞' : inviteError ? '下拉刷新后分享' : '正在准备卡片…') : '分享给好友'}}</text>
+        </button>
+        <view wx:if="{{!inviteLoading && !inviteError && invitedCount > 0}}" class="invite-count">成功邀请 {{invitedCount}} 人</view>
+        <view wx:if="{{inviteError}}" class="small invite-error">{{inviteError}}</view>
+      </view>
+    </workshop>
+    <block wx:if="{{!firstPlay || (profileStats && (profileStats.likeCount > 0 || profileStats.hasCampaign))}}">
+      <template is="player-stats" data="{{stats: profileStats}}" />
+    </block>
     <view class="card-device">
       <text class="binding-status">眼镜已绑定</text>
       <button wx:if="{{bindingMode === 'device' && user.phoneVerified}}" class="text-button binding-upgrade-toggle" bindtap="toggleBindingUpgrade" disabled="{{busy}}" aria-expanded="{{bindingUpgradeOpen}}">{{bindingUpgradeOpen ? '收起确认' : '确认眼镜升级'}}</button>
@@ -54,37 +111,23 @@
       <view wx:if="{{!bindingRequests.length && !bindingRequestError && !bindingRequestNotice}}" class="comic-copy">在眼镜上发起安全升级，等待两边显示同一组数字。</view>
       <template is="binding-confirmation" data="{{requests: bindingRequests, requestError: bindingRequestError, requestNotice: bindingRequestNotice, busy: busy, upgrade: true}}" />
     </view>
-    <view wx:if="{{inviteError || (!inviteLoading && invitedCount > 0)}}" class="invite-summary">
-      <view wx:if="{{!inviteError}}" class="invite-count">成功邀请 {{invitedCount}} 人</view>
-      <view wx:else class="small invite-error">{{inviteError}}</view>
-    </view>
-    <view wx:if="{{wecomJoinGroupUrl && !busy && !fCodeOpen}}" class="group-join-row">
-      <wecom-join-group url="{{wecomJoinGroupUrl}}" contact-text="加入群聊" />
-    </view>
+    <desk-cover wx:if="{{ownDesk}}" id="desk-cover" scene="{{ownDesk}}" bind:ready="coverReady" />
+
   </view>
 
   <view wx:if="{{singlePage}}" class="notice preview-note">当前为朋友圈预览。点击微信底部“前往小程序”{{receivedShareCode ? '后，可以为朋友点赞或加入。' : '后查看排行榜。'}}</view>
-  <view wx:if="{{singlePage && rankPreview}}" class="received-share">
-    <view class="player-name" aria-role="heading">{{boardPeriod === 'week' ? '本周' : '总榜'}} · {{boardMetric === 'score' ? '冲分榜' : '邀请榜'}}</view>
+  <view wx:if="{{singlePage && rankPreview}}" class="rank-preview">
+    <view class="preview-heading" aria-role="heading"><view class="pixel-cup" aria-hidden="{{true}}"><view class="cup-bowl"></view></view>{{boardPeriod === 'week' ? '本周' : '历史'}}{{boardMetric === 'score' ? '高分榜' : (boardMetric === 'likes' ? '点赞榜' : '邀请榜')}}</view>
     <view wx:if="{{rankPreview.loading}}" class="small muted" aria-role="status">正在加载榜单预览…</view>
     <view wx:elif="{{rankPreview.error}}" class="small muted" aria-role="status">{{rankPreview.error}}</view>
     <view wx:elif="{{!rankPreview.items.length}}" class="small muted">暂无上榜玩家</view>
     <view wx:for="{{rankPreview.items}}" wx:key="userId" class="preview-rank-row">
-      <text class="preview-rank-name">{{item.rank}}. {{item.nickname || '玩家'}}</text>
+      <text class="preview-place">{{item.rank}}</text>
+      <image class="preview-avatar" src="{{item.avatarSrc}}" mode="aspectFill" aria-hidden="{{true}}" />
+      <text class="preview-rank-name">{{item.nickname || '玩家'}}</text>
       <text>{{boardMetric === 'score' ? item.score + ' 分' : item.count + ' 人'}}</text>
     </view>
   </view>
-  <view wx:if="{{receivedShareCode}}" class="received-share">
-    <view wx:if="{{receivedCardLoading}}" class="small muted">正在打开朋友的分享卡片…</view>
-    <block wx:elif="{{receivedCard}}">
-      <view class="received-owner"><image class="received-avatar" src="{{receivedCard.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="received" data-src="{{receivedCard.avatarSrc}}" /><view class="player-name">{{receivedCard.nickname || '玩家'}}的分享卡片</view></view>
-      <view class="received-counts">{{receivedCard.likeCount}} 个好友点赞 · {{receivedCard.invitedCount}} 人成功加入</view>
-      <button wx:if="{{!singlePage}}" class="text-button" bindtap="openReceivedShare">打开卡片，点赞或加入</button>
-    </block>
-    <view wx:else class="small invite-error">{{receivedCardError}}</view>
-    <button wx:if="{{receivedCardError}}" class="text-button" bindtap="loadReceivedShare">重新加载卡片</button>
-  </view>
-
   <view wx:if="{{!singlePage && !bindingComicVisible && !(user && bindingStatusKnown && glassesBound)}}" class="home-actions">
     <button class="start-binding primary" bindtap="toggleBindingPanel" loading="{{busy}}" disabled="{{busy}}">{{user && !bindingStatusKnown ? '查看绑定状态' : '绑定眼镜'}}</button>
     <button wx:if="{{user && !bindingPanelOpen}}" class="account-link text-button" bindtap="openProfile" aria-expanded="{{false}}">我的资料</button>
@@ -93,26 +136,29 @@
   <view wx:if="{{!singlePage && (!bindingComicVisible || bindingComicPage !== 2) && error}}" class="alert" role="alert">{{error}}</view>
   <view wx:if="{{!singlePage && (!bindingComicVisible || bindingComicPage !== 2) && notice}}" class="notice" role="status">{{notice}}</view>
 
-  <view wx:if="{{!singlePage && bindingComicVisible && !glassesBound}}" class="binding-comic {{bindingComicPage === 2 ? 'binding-comic-scan' : ''}}" aria-label="绑定 Rokid AI Glasses 漫画">
+  <view wx:if="{{!singlePage && bindingComicVisible && !glassesBound}}" class="binding-comic {{bindingComicPage === 2 ? 'binding-comic-scan' : ''}}" aria-label="绑定 Rokid AI Glasses">
     <view class="comic-header">
-      <text class="comic-series">绑定 Rokid AI Glasses</text>
+      <text class="comic-series">绑定眼镜</text>
       <text class="comic-folio" aria-label="{{'第 ' + (bindingComicPage + 1) + ' 页，共 3 页'}}">{{bindingComicPage + 1}} / 3</text>
     </view>
 
     <block wx:if="{{bindingComicPage === 0}}">
       <image class="comic-art" src="/assets/binding-open.jpg" mode="widthFix" aria-label="码鸭拿起 Rokid AI Glasses" />
       <view class="comic-caption">
-        <view class="comic-title">在眼镜里打开游戏</view>
-        <view class="comic-copy">戴上 Rokid AI Glasses，在眼镜里打开「码鸭制造」。看到「单机开局」和「扫码绑定微信」就到了游戏首页。</view>
-        <view class="comic-copy">如果正在游戏中，双击触控板进入帮助页，再长按触控板回到开始页。</view>
+        <view class="comic-title">在眼镜里打开「码鸭制造」</view>
+        <view class="comic-instruction">
+          <text class="comic-copy">找到「扫码绑定微信」</text>
+          <button class="comic-help text-button" bindtap="toggleBindingHelp" aria-expanded="{{bindingHelpOpen}}">{{bindingHelpOpen ? '收起' : '找不到？'}}</button>
+        </view>
+        <view wx:if="{{bindingHelpOpen}}" class="comic-copy">游戏中双击触控板打开帮助，再长按回到首页。</view>
       </view>
     </block>
     <block wx:elif="{{bindingComicPage === 1}}">
-      <image class="comic-art" src="/assets/binding-scan.jpg" mode="widthFix" aria-label="码鸭用眼镜对准手机屏幕上的二维码示意图标" />
+      <image class="comic-art" src="/assets/binding-scan.jpg" mode="widthFix" aria-label="码鸭戴上眼镜，准备扫码" />
       <view class="comic-caption">
-        <view class="comic-title">选中「扫码绑定微信」</view>
-        <view class="comic-copy">首页的两个选项会轮流亮起。等「扫码绑定微信」亮起时，单击一次镜腿触控板。</view>
-        <view class="comic-copy">若眼镜提示「双击全屏开始扫码」，双击触控板进入全屏。出现相机权限提示时，选择允许，直到看到扫码框。</view>
+        <view class="comic-title">单击镜腿触控板</view>
+        <view class="comic-copy">等「扫码绑定微信」亮起时再点。</view>
+        <view class="comic-copy">按提示双击全屏，允许使用相机。</view>
       </view>
     </block>
     <view wx:else class="comic-caption comic-scan">
@@ -120,43 +166,43 @@
       <view wx:if="{{error}}" class="alert" role="alert">{{error}}</view>
       <view wx:if="{{notice}}" class="notice" role="status">{{notice}}</view>
       <block wx:if="{{!user}}">
-        <view class="comic-gate">点「微信登录」，再点「授权手机号」并确认微信弹窗。验证通过后留在这一页，绑定码会自动生成。</view>
+        <view class="comic-gate">登录并验证手机号后显示绑定码。</view>
         <button class="primary panel-button" loading="{{busy}}" disabled="{{busy}}" bindtap="login">微信登录</button>
       </block>
       <block wx:elif="{{!user.phoneVerified}}">
-        <view class="comic-gate">点「授权手机号」，在微信弹窗里确认。验证通过后留在这一页，绑定码会自动生成。</view>
+        <view class="comic-gate">验证手机号后显示绑定码。</view>
         <button class="primary panel-button" open-type="getPhoneNumber" bindgetphonenumber="authorizePhone" disabled="{{busy}}" loading="{{busy}}">授权手机号</button>
       </block>
       <block wx:else>
         <template is="binding-confirmation" data="{{requests: bindingRequests, requestError: bindingRequestError, requestNotice: bindingRequestNotice, busy: busy, upgrade: false}}" />
         <block wx:if="{{!bindingRequests.length && !bindingRequestNotice}}">
-          <button wx:if="{{bindingStatusKnown}}" class="comic-back text-button" disabled="{{busy}}" bindtap="toggleLegacyBindingCode">{{legacyBindingCode ? '切回安全绑定码' : '使用旧版眼镜绑定码'}}</button>
           <block wx:if="{{qrPath}}">
-            <view class="comic-copy">保持手机停在这一页，把屏幕举到眼镜前，让下方的二维码完整落入眼镜扫码框，稍微拿稳。</view>
+            <view class="comic-copy">{{legacyBindingCode ? '旧版扫码即绑定，仅限自己的眼镜扫描。' : '扫码后，核对六位数字再确认。'}}</view>
             <view class="qr-area">
               <image class="qr-image" src="{{qrPath}}" mode="widthFix" aria-label="眼镜身份绑定二维码" show-menu-by-longpress="{{false}}" />
               <view class="countdown">{{qrSeconds}} 秒后失效</view>
             </view>
-            <view class="binding-tips">
-              <view wx:if="{{legacyBindingCode}}"><text class="binding-tip-title">旧版眼镜</text> 旧版绑定码扫描后会直接绑定，请在现场只让自己的眼镜扫码。</view>
-              <view wx:else><text class="binding-tip-title">核对数字</text> 扫码后，找到与眼镜一致的六位数字，点「数字一致，确认绑定」。眼镜完成连接后，小程序首页会显示「眼镜已绑定」。</view>
-              <view><text class="binding-tip-title">二维码扫不到</text> 试着调亮手机屏幕，避开反光。若眼镜提示「扫码未完成」，单击退出，再选「扫码绑定微信」。</view>
-              <view><text class="binding-tip-title">绑定码已过期</text> 每个码有效期为 2 分钟。过期后留在本页等新码，刷新失败时点「重试获取绑定码」。</view>
-              <view><text class="binding-tip-title">提示已有绑定</text> 请用原微信账号在小程序首页点「解除眼镜绑定」，再用新账号重新扫码。</view>
+            <button class="comic-help text-button" bindtap="toggleBindingHelp" aria-expanded="{{bindingHelpOpen}}">{{bindingHelpOpen ? '收起帮助' : '绑定遇到问题？'}}</button>
+            <view wx:if="{{bindingHelpOpen}}" class="binding-tips">
+              <view><text class="binding-tip-title">扫不到</text> 调亮屏幕，避开反光，让整个码进入取景框。</view>
+              <view><text class="binding-tip-title">扫码中断</text> 单击退出，再选「扫码绑定微信」。</view>
+              <view><text class="binding-tip-title">码过期</text> 留在本页等新码，失败时点重试。</view>
+              <view><text class="binding-tip-title">已绑定</text> 用原账号解除绑定，再重新扫码。</view>
             </view>
           </block>
           <button wx:elif="{{error}}" class="primary panel-button" disabled="{{busy}}" bindtap="retryBindingCode">重试获取绑定码</button>
           <view wx:else class="empty-qr" role="status">{{!bindingStatusKnown ? '正在确认眼镜绑定状态。' : (qrExpired ? '绑定码已过期，正在刷新。' : '正在生成绑定码。')}}</view>
+          <button wx:if="{{bindingStatusKnown}}" class="comic-back text-button" disabled="{{busy}}" bindtap="toggleLegacyBindingCode">{{legacyBindingCode ? '切回安全绑定码' : '使用旧版眼镜绑定码'}}</button>
         </block>
       </block>
     </view>
 
     <view class="comic-navigation">
-      <button wx:if="{{bindingComicPage > 0}}" class="comic-back text-button" bindtap="previousBindingComicPage">上一页</button>
-      <button wx:if="{{user && !bindingPanelOpen}}" class="comic-profile text-button" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">我的资料</button>
-      <button wx:if="{{bindingComicPage !== 2}}" class="comic-next primary" bindtap="nextBindingComicPage">下一页</button>
+      <button wx:if="{{bindingComicPage > 0}}" class="comic-back text-button" bindtap="previousBindingComicPage">上一步</button>
+      <button wx:if="{{bindingComicPage !== 2}}" class="comic-next primary" bindtap="nextBindingComicPage">{{bindingComicPage === 0 ? '下一步' : '查看绑定码'}}</button>
     </view>
   </view>
+  <button wx:if="{{!singlePage && bindingComicVisible && !glassesBound && user && !bindingPanelOpen}}" class="comic-profile text-button" bindtap="openProfile" disabled="{{busy}}" aria-expanded="{{false}}">我的资料</button>
 
   <view wx:if="{{!singlePage && bindingPanelOpen && user}}" class="binding-panel">
     <view class="panel-heading"><text>账号资料</text><button class="account-link text-button" bindtap="closeProfile">收起</button></view>
@@ -170,7 +216,6 @@
       </view>
       <button class="text-button" disabled="{{busy}}" bindtap="logout">退出登录</button>
     </view>
-    <template wx:if="{{!glassesBound}}" is="player-stats" data="{{stats: profileStats}}" />
     <view class="profile-editor">
       <view class="nickname-row">
         <block wx:for="{{nicknameInputKeys}}" wx:for-item="profileInput" wx:key="key">
@@ -184,18 +229,13 @@
       <button wx:if="{{profileCanRetry}}" class="text-button" loading="{{profileBusy}}" disabled="{{profileBusy}}" bindtap="retryProfileSave">重试更新</button>
       <view wx:if="{{profileNotice}}" class="notice" role="status">{{profileNotice}}</view>
     </view>
+    <view class="measure-choice">
+      <label>参与玩法改进 <switch checked="{{measure}}" bindchange="changeMeasure" color="#216a4f" aria-label="参与玩法改进" /></label>
+      <view class="small muted">自愿开启。按账号记录每天首次打开首页、周榜、更多、奖励规则、打卡或图鉴，以及首次安装和设置目标的时间，结合战绩分析回玩。记录保留 90 天。关闭后本机停止上报，不影响奖励。</view>
+    </view>
+    <button wx:if="{{bindingStatusKnown && !glassesBound && profileStats.hasPublicOutfit}}" class="text-button" bindtap="removePublicOutfit" disabled="{{busy}}">摘下榜单公开装扮</button>
     <navigator class="account-history text-button" url="/pages/personal/index?period={{boardPeriod}}">我的战绩</navigator>
   </view>
-
-  <button wx:if="{{!singlePage}}" class="f-code-promo" bindtap="openFCode" hover-class="f-code-promo-pressed" aria-expanded="{{fCodeOpen}}" aria-label="每周榜一赢 F 码，Rokid Color 购机可抵 300 元，查看活动详情">
-    <view class="f-code-promo-copy">
-      <text class="f-code-promo-product">Rokid Color</text>
-      <view class="f-code-promo-title">每周榜一赢 <text class="f-code-promo-highlight">F 码</text></view>
-      <text class="f-code-promo-value">购机可抵 ¥300</text>
-      <text class="f-code-promo-link">了解 F 码 ›</text>
-    </view>
-    <image class="f-code-promo-art" src="/assets/f-code-ticket.png" mode="aspectFit" aria-hidden="{{true}}" />
-  </button>
 
   <official-announcements wx:if="{{!singlePage}}" id="official-announcements" />
 </view>

@@ -12,7 +12,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 const ids = items => Array.from(items, item => item.id);
 const unauthorized = () => Object.assign(new Error("expired"), { status: 401 });
 
-function board({ userId = "player-1", preview = false, api, login, wx = {} } = {}) {
+function board({ userId = "player-1", preview = false, api, login, qrUrl = "", joinUrl = "", wx = {} } = {}) {
   let definition;
   const loginCalls = [];
   let accessToken = userId ? `${userId}-token` : null;
@@ -23,6 +23,8 @@ function board({ userId = "player-1", preview = false, api, login, wx = {} } = {
       announcements: async () => ({ items: [], nextCursor: null }),
       ...api,
     },
+    "../../utils/home-tab": require("../utils/home-tab"),
+    "../../utils/config": { DESIGN_GROUP_QR_URL: qrUrl, WECOM_JOIN_GROUP_URL: joinUrl },
     "../../utils/invites": { isPreview: () => preview },
     "../../utils/profile": require("../utils/profile"),
     "../../utils/session": {
@@ -48,10 +50,10 @@ function board({ userId = "player-1", preview = false, api, login, wx = {} } = {
   });
 }
 
-test("standard native tabs provide 首页、排行 and 设计, each with icons", () => {
+test("standard native tabs provide 首页、排行 and 讨论, each with icons", () => {
   assert.notEqual(tabBar.custom, true);
   assert.deepEqual(tabBar.list.map(item => [item.text, item.pagePath]), [
-    ["首页", "pages/index/index"], ["排行", "pages/leaderboard/index"], ["设计", "pages/design-feedback/index"]
+    ["首页", "pages/index/index"], ["排行", "pages/leaderboard/index"], ["讨论", "pages/design-feedback/index"]
   ]);
   const fs = require("node:fs");
   const path = require("node:path");
@@ -111,6 +113,90 @@ test("unbound logged-in players may vote and toggle, but cannot write a note or 
   await view.react(tap({ id: note.id, choice: "dislike" }));
   assert.equal(view.data.items[0].dislikes, 0);
   assert.deepEqual(votes, ["dislike", null]);
+});
+
+test("the enterprise group action sits in the board header and opens only for confirmed bound players", async () => {
+  const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
+  const button = markup.match(/<button wx:if="{{([^}]+)}}" class="join-design-group"/);
+  assert.ok(button.index < markup.indexOf('class="note-composer"'));
+  assert.equal(button[1], "!singlePage && canPost && hasGroupQr");
+
+  const qrUrl = "https://example.test/design-group.png";
+  const previews = [];
+  const wx = { previewImage: options => previews.push(options.current) };
+  const unbound = board({
+    qrUrl, wx, api: { designFeedback: async () => ({ items: [], mine: [], canPost: false }) }
+  });
+  await unbound.activate();
+  unbound.openDesignGroup();
+  assert.equal(unbound.data.designGroupOpen, false);
+  assert.equal(unbound.data.designGroupImage, "");
+
+  const bound = board({ qrUrl, wx });
+  await bound.activate();
+  assert.equal(bound.data.hasGroupQr, true);
+  bound.openDesignGroup();
+  assert.equal(bound.data.designGroupOpen, true);
+  assert.equal(bound.data.designGroupImage, qrUrl);
+  bound.previewDesignGroupCode();
+  assert.deepEqual(previews, [qrUrl]);
+  bound.changeUser("different-account");
+  bound.previewDesignGroupCode();
+  assert.deepEqual(previews, [qrUrl]);
+  await bound.loadBoard();
+  assert.equal(bound.data.designGroupOpen, false);
+  assert.equal(bound.data.designGroupImage, "");
+});
+
+test("discussion uses the home WeCom cell only for bound readers and suppresses duplicate QR actions", async () => {
+  const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
+  const components = require("../components/design-feedback/index.json").usingComponents;
+  assert.equal(components["wecom-join-group"], "plugin://wecomGroup/cell");
+  assert.match(markup, /wx:if="{{!singlePage && canPost && wecomJoinGroupUrl}}" class="group-join-row">\s*<wecom-join-group url="{{wecomJoinGroupUrl}}" contact-text="加入群聊"/);
+  const joinUrl = "https://work.weixin.qq.com/gm/example";
+  const options = { joinUrl, qrUrl: "/assets/legacy.png" };
+  for (const [extra, allowed] of [[{}, true], [{ userId: null }, false], [{ preview: true }, false],
+    [{ api: { designFeedback: async () => publicBoard([]) } }, false]]) {
+    const view = board({ ...options, ...extra });
+    await view.activate();
+    assert.equal(view.data.wecomJoinGroupUrl, joinUrl);
+    assert.equal(view.data.canPost, allowed);
+    assert.equal(view.data.hasGroupQr, false);
+    view.openDesignGroup();
+    assert.equal(view.data.designGroupOpen, false);
+    view.deactivate();
+    assert.equal(view.data.canPost, false);
+  }
+});
+
+test("a bundled group QR resolves only for the current dialog, and an unconfigured entry fetches no image", async () => {
+  const requests = [], previews = [];
+  const wx = {
+    getImageInfo: options => requests.push(options),
+    previewImage: options => previews.push(options.current)
+  };
+  const view = board({ qrUrl: "/assets/design-group-qr.png", wx });
+  await view.activate();
+  view.openDesignGroup();
+  view.previewDesignGroupCode();
+  view.closeDesignGroup();
+  view.openDesignGroup();
+  view.previewDesignGroupCode();
+  requests[0].success({ path: "/old.png" });
+  requests[1].success({ path: "/new.png" });
+  assert.deepEqual(previews, ["/new.png"]);
+  view.deactivate();
+  assert.equal(view.data.designGroupOpen, false);
+  assert.equal(view.data.designGroupImage, "");
+
+  const unconfigured = board({ wx });
+  await unconfigured.activate();
+  unconfigured.openDesignGroup();
+  assert.equal(unconfigured.data.hasGroupQr, false);
+  assert.equal(unconfigured.data.designGroupOpen, false);
+  assert.equal(unconfigured.data.designGroupImage, "");
+  unconfigured.previewDesignGroupCode();
+  assert.equal(requests.length, 2);
 });
 
 test("separate reply draft preserves submission key on retry and stays private during review", async () => {
@@ -619,14 +705,16 @@ test("a renewed token restores private board access for the same account without
   assert.deepEqual(view.loginCalls, []);
 });
 
-test("a rejected vote immediately clears private data and posting permission", async () => {
+test("a rejected vote immediately clears private data, posting and the open group QR", async () => {
   const fallback = deferred();
   const voted = { ...note, dislikes: 1, myReaction: "dislike" };
-  const view = board({ api: {
+  const view = board({ qrUrl: "https://example.test/design-group.png", api: {
     designFeedback: ({ anonymous }) => anonymous ? fallback.promise : Promise.resolve(publicBoard([voted], [pendingReply], true)),
     reactToDesignFeedback: async () => { throw unauthorized(); }
   } });
   await view.activate();
+  view.openDesignGroup();
+  assert.equal(view.data.designGroupOpen, true);
   assert.equal(view.data.canPost, true);
   assert.deepEqual(ids(view.data.mine), [pendingReply.id]);
 
@@ -636,6 +724,8 @@ test("a rejected vote immediately clears private data and posting permission", a
     assert.equal(view.data.tab, "public");
     assert.equal(view.data.canPost, false);
     assert.deepEqual(ids(view.data.mine), []);
+    assert.equal(view.data.designGroupOpen, false);
+    assert.equal(view.data.designGroupImage, "");
     assert.equal(view.data.items[0].myReaction, null);
   } finally {
     fallback.resolve(publicBoard([note]));
@@ -944,6 +1034,102 @@ test("board pagination encodes feed categories and cursors and keeps search filt
   ]);
 });
 
+test("published topics offer the matching album once per account without claiming an unlock", async () => {
+  const storage = new Map(), sent = [];
+  const wx = { getStorageSync: key => storage.get(key), setStorageSync: (key, value) => storage.set(key, value) };
+  let mine = [];
+  const api = {
+    designFeedback: async () => publicBoard([note], mine, true),
+    submitDesignFeedback: async () => {
+      const item = { ...note, status: "approved", parentId: null };
+      mine = [item];
+      return { item };
+    },
+  };
+  const view = board({ api, wx });
+  view.triggerEvent = (name, detail) => sent.push([name, detail.owner, detail.id]);
+  await view.activate();
+  view.openComposer();
+  view.inputTitle(input(note.title));
+  view.inputDraft(input(note.content));
+  await view.submit();
+  assert.equal(view.data.tab, "mine");
+  assert.match(view.data.albumHint.text, /开帖先锋/);
+  assert.doesNotMatch(view.data.albumHint.text, /已解锁|获得|领取/);
+  view.visitAlbum();
+  assert.deepEqual(sent, [["album", "player-1", "author"]]);
+  assert.deepEqual([...storage.values()], [true]);
+  view.changeUser("other");
+  view.visitAlbum();
+  assert.equal(sent.length, 1);
+  await view.refreshBoard();
+  view.selectTab(tap({ tab: "mine" }));
+  assert.equal(view.data.albumHint.id, "author");
+  const again = board({ api, wx });
+  await again.activate();
+  again.selectTab(tap({ tab: "mine" }));
+  assert.equal(again.data.albumHint, null);
+  again.triggerEvent = view.triggerEvent;
+  again.visitAlbum();
+  assert.deepEqual(sent.at(-1), ["album", "player-1", ""]);
+});
+
+test("a reviewed reply waits for actual approval and the album link remains optional without storage", async () => {
+  let mine = [];
+  const view = board({ api: {
+    designFeedback: async () => publicBoard([note], mine, true),
+    submitDesignFeedback: async () => { mine = [pendingReply]; return { item: pendingReply }; },
+  } });
+  await view.activate();
+  view.selectReply(tap({ id: note.id }));
+  view.inputDraft(input(pendingReply.content));
+  await view.submit();
+  assert.equal(view.data.albumHint, null);
+  assert.match(view.data.notice, /复核/);
+  mine = [{ ...pendingReply, status: "approved" }];
+  await view.refreshBoard();
+  assert.match(view.data.notice, /已发布/);
+  assert.match(view.data.albumHint.text, /其他玩家.*热心邻鸭/);
+  let destination;
+  view.triggerEvent = (_, detail) => { destination = detail.id; };
+  view.visitAlbum();
+  assert.equal(destination, "neighbor");
+  await view.selectTab(tap({ tab: "public" }));
+  view.selectTab(tap({ tab: "mine" }));
+  assert.equal(view.data.albumHint, null);
+  view.deactivate();
+  view.visitAlbum();
+  assert.equal(destination, "neighbor");
+});
+
+test("self replies and nonpublic submissions never suggest a specific outfit", async () => {
+  for (const status of ["pending", "review", "rejected", "error", "approved"]) {
+    const ownTopic = { ...note, status: "approved", parentId: null };
+    const reply = { ...pendingReply, createdAt: "2026-12-09T00:00:00Z", status };
+    const mine = status === "approved" ? [reply, ownTopic] : [reply];
+    const view = board({ api: { designFeedback: async () => publicBoard([note], mine, true) } });
+    await view.activate();
+    view.selectTab(tap({ tab: "mine" }));
+    assert.equal(view.data.albumHint, null);
+  }
+});
+
+test("forum album navigation stages the owner and outfit and cancels a failed tab handoff", () => {
+  let host, navigation;
+  const home = require("../utils/home-tab");
+  load("pages/design-feedback/index.js", {
+    "../../utils/home-tab": home,
+  }, { Page: page => { host = page; }, wx: { switchTab(options) { navigation = options; } } });
+  const detail = { owner: "player-1", id: "neighbor" };
+  host.openAlbum({ detail });
+  assert.equal(navigation.url, "/pages/index/index");
+  assert.deepEqual(home.takeAction(), { kind: "album", ...detail });
+  assert.equal(home.takeAction(), null);
+  host.openAlbum({ detail });
+  navigation.fail();
+  assert.equal(home.takeAction(), null);
+});
+
 test("post deletion requires confirmation in 我的投稿 and reply deletion requires a capability flag", async () => {
   const ownPost = { ...note, parentId: null, status: "review" };
   const otherPost = { ...note, id: "other-post" };
@@ -1012,6 +1198,8 @@ test("successful deletion refreshes my submissions without losing public paginat
   view.closeComposer();
   view.selectTab(tap({ tab: "mine" }));
 
+  view.updateAlbumHint(ownPost);
+  assert.equal(view.data.albumHint?.post, note.id);
   const deleting = view.deletePost(tap({ id: note.id }));
   modals[0].success({ confirm: true });
   await Promise.resolve();
@@ -1027,6 +1215,7 @@ test("successful deletion refreshes my submissions without losing public paginat
   assert.equal(view.data.nextCursor, "page-3");
   assert.equal(view.data.deletingId, "");
   assert.equal(view.data.notice, "帖子已删除。");
+  assert.equal(view.data.albumHint, null);
   view.openComposer();
   assert.equal(view.data.draftTitle, "有一份草稿");
   assert.equal(view.data.draft, "这份草稿还没有提交");
@@ -1083,7 +1272,7 @@ test("authors can remove a private reply from 我的投稿 without changing the 
   assert.deepEqual(requests, [privateReply.id]);
   assert.equal(modals.length, 1);
   assert.equal(modals[0].title, "删除回复？");
-  assert.equal(modals[0].content, "删除后，这条回复会从留言板移除。");
+  assert.equal(modals[0].content, "删除后，这条回复会从讨论区移除。");
   assert.deepEqual(ids(view.data.mine), []);
   assert.deepEqual(ids(view.data.items), [thread.id]);
   assert.deepEqual(ids(view.data.items[0].replies), [publicReply.id]);
@@ -1226,4 +1415,170 @@ test("a late deletion result from a hidden board does not change a new account's
   assert.deepEqual(ids(view.data.items), [note.id]);
   assert.deepEqual(ids(view.data.mine), [otherSubmission.id]);
   assert.equal(view.data.notice, "");
+});
+
+function withForumLayout(view) {
+  const targets = [], scrolls = [];
+  Object.assign(view, {
+    targets, scrolls,
+    setData(values, done) { Object.assign(this.data, values); done?.(); },
+    createSelectorQuery() {
+      return {
+        select(id) { targets.push(id); return { boundingClientRect() {} }; },
+        selectViewport() { return { scrollOffset() {} }; },
+        exec(done) { done([{ top: 200 }, { scrollTop: 80 }]); },
+      };
+    },
+    triggerEvent(name, detail) { if (name === "composer") scrolls.push(detail.scrollTop); },
+  });
+  return view;
+}
+
+test("forum navigation is short-lived, cancellable, one-shot and independent of other tabs", () => {
+  let now = 0;
+  const home = load("utils/home-tab.js", {}, { Date: { now: () => now } });
+  assert.equal(home.FORUM_PATH, "/pages/design-feedback/index");
+  home.stageAlbum("p", "author");
+  const first = home.stageForum("p", "author");
+  home.stageForum("p", "neighbor");
+  assert.equal(first(), false);
+  assert.equal(home.takeForum().id, "neighbor");
+  assert.equal(home.takeForum(), null);
+  assert.equal(home.takeAction().id, "author");
+  assert.equal(home.stageForum("p", "neighbor")(), true);
+  assert.equal(home.takeForum(), null);
+  home.stageForum("", "author");
+  home.stageForum("p", "other");
+  assert.equal(home.takeForum(), null);
+  home.stageForum("p", "author");
+  now += 10000;
+  assert.equal(home.takeForum(), null);
+});
+
+test("author opens the existing topic editor and neighbor returns to other public posts without losing either draft", async () => {
+  const home = require("../utils/home-tab");
+  const own = { ...note, id: "z", parentId: null, status: "approved" };
+  const reads = [];
+  const view = withForumLayout(board({ api: {
+    designFeedback: async options => { reads.push(options); return publicBoard([own, note], [own], true); },
+    searchDesignFeedback: async () => assert.fail("old filter reused"),
+    submitDesignFeedback: async () => assert.fail("automatic submission"),
+  } }));
+  await view.activate();
+  view.openComposer();
+  view.inputTitle(input("保留标题"));
+  view.inputDraft(input("未发的主题草稿"));
+  view.selectReply(tap({ id: note.id }));
+  view.inputDraft(input("也保留这条回复"));
+  view.deactivate();
+  view.setData({ tab: "official", searchOpen: true, searchQuery: "之前的搜索", browseCategory: "help" });
+  home.stageForum("player-1", "author");
+  await view.activate();
+  assert.equal(view.data.tab, "public");
+  assert.equal(view.data.composerOpen, true);
+  assert.equal(view.data.replyTarget, null);
+  assert.equal(view.data.draftTitle, "保留标题");
+  assert.equal(view.data.draft, "未发的主题草稿");
+  assert.equal(view.targets.at(-1), "#note-composer");
+  assert.equal(view.scrolls.at(-1), 268);
+
+  view.deactivate();
+  home.stageForum("player-1", "neighbor");
+  await view.activate();
+  assert.equal(view.data.composerOpen, false);
+  assert.equal(view.targets.at(-1), "#neighbor-start");
+  assert.equal(view.data.neighborGuide.first, note.id);
+  assert.equal(view.data.neighborGuide.own[own.id], true);
+  assert.equal(view.data.browseCategory, "all");
+  assert.equal(reads.length, 3);
+  assert.equal(reads.at(-1).category, undefined);
+  view.selectReply(tap({ id: note.id }));
+  assert.equal(view.data.draft, "也保留这条回复");
+  assert.deepEqual(view.loginCalls, []);
+  view.deactivate();
+  await view.activate();
+  assert.equal(view.data.composerOpen, false);
+  assert.equal(view.data.neighborGuide, null);
+});
+
+test("forum handoff consumes mismatched identities and preview without prompting, and shows the ordinary binding gate", async () => {
+  const home = require("../utils/home-tab");
+  for (const options of [{ preview: true }, { userId: "different" }, { userId: null }]) {
+    const view = withForumLayout(board(options));
+    home.stageForum("player-1", "author");
+    await view.activate();
+    assert.equal(view.data.composerOpen, false);
+    assert.equal(view.data.neighborGuide, null);
+    assert.deepEqual(view.targets, []);
+    assert.deepEqual(view.loginCalls, []);
+    assert.equal(home.takeForum(), null);
+  }
+  for (const id of ["author", "neighbor"]) {
+    const view = withForumLayout(board({ api: { designFeedback: async () => publicBoard([note]) } }));
+    home.stageForum("player-1", id);
+    await view.activate();
+    assert.deepEqual(view.targets, ["#participation"]);
+    assert.equal(view.data.composerOpen, false);
+    assert.equal(view.data.neighborGuide, null);
+    assert.deepEqual(view.loginCalls, []);
+  }
+});
+
+test("a late forum read cannot open an editor after changing account, leaving, or choosing another tab", async () => {
+  const home = require("../utils/home-tab");
+  for (const interrupt of [v => v.changeUser("other"), v => v.deactivate(), v => v.selectTab(tap({ tab: "official" }))]) {
+    const request = deferred();
+    const view = withForumLayout(board({ api: { designFeedback: () => request.promise } }));
+    home.stageForum("player-1", "author");
+    const loading = view.activate();
+    interrupt(view);
+    request.resolve(publicBoard([note], [], true));
+    await loading;
+    assert.equal(view.data.composerOpen, false);
+    assert.deepEqual(view.targets, []);
+  }
+});
+
+test("neighbor keeps pagination available when the first page contains only known own topics", async () => {
+  const home = require("../utils/home-tab");
+  const own = { ...note, id: "own", parentId: null, status: "approved" };
+  const view = withForumLayout(board({ api: {
+    designFeedback: async ({ cursor }) => cursor ? publicBoard([note], [own], true) : publicBoard([own], [own], true, "more"),
+  } }));
+  home.stageForum("player-1", "neighbor");
+  await view.activate();
+  assert.equal(view.data.neighborGuide.first, "");
+  assert.equal(view.data.nextCursor, "more");
+  await view.loadMore();
+  assert.equal(view.data.neighborGuide.first, note.id);
+  assert.deepEqual(view.targets, ["#neighbor-start"]);
+});
+
+test("an expired album session falls back to public reading without exposing drafts or opening an editor", async () => {
+  const home = require("../utils/home-tab");
+  let expired = false;
+  const view = withForumLayout(board({ api: {
+    designFeedback: async ({ anonymous }) => {
+      if (expired && !anonymous) throw unauthorized();
+      return publicBoard([note], [], !anonymous);
+    },
+  } }));
+  await view.activate();
+  view.openComposer();
+  view.inputDraft(input("仅当前账号可见的草稿"));
+  view.deactivate();
+  expired = true;
+  home.stageForum("player-1", "author");
+  await view.activate();
+  assert.equal(view.data.canPost, false);
+  assert.equal(view.data.composerOpen, false);
+  assert.equal(view.data.neighborGuide, null);
+  assert.deepEqual(view.loginCalls, []);
+  assert.equal(view.targets.at(-1), "#participation");
+  view.deactivate();
+  view.changeToken("fresh");
+  expired = false;
+  home.stageForum("player-1", "author");
+  await view.activate();
+  assert.equal(view.data.draft, "仅当前账号可见的草稿");
 });

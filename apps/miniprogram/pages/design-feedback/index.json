@@ -1,5 +1,5 @@
 {
-  "navigationBarTitleText": "设计师留言板",
+  "navigationBarTitleText": "讨论",
   "navigationBarBackgroundColor": "#183d31",
   "navigationBarTextStyle": "white",
   "usingComponents": { "design-feedback": "/components/design-feedback/index" }

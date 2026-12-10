@@ -1,3 +1,7 @@
+const likes = require("../../utils/like-progress");
+const { encodeDesk, parseDesk } = require("../../utils/desk-share");
+const { outfitSrc } = require("../../utils/outfits");
+const events = require("../../utils/play-events");
 const api = require("../../utils/api");
 const config = require("../../utils/config");
 const session = require("../../utils/session");
@@ -18,7 +22,7 @@ function profileStats(result) {
     Number.isSafeInteger(progress.offset) && progress.offset >= 0 && progress.offset <= 24;
   let campaignLabel = progress === null ? "暂无云存档" : "—";
   if (validProgress) campaignLabel = `第 ${progress.loop} 周目 · 大关 ${progress.chapter + 1} · 推进 ${progress.offset} 小关`;
-  return { campaignLabel, likeCount: Number.isSafeInteger(result.likeCount) && result.likeCount >= 0 ? result.likeCount : null };
+  return { campaignLabel, ...(validProgress ? { hasCampaign: true } : {}), likeCount: Number.isSafeInteger(result.likeCount) && result.likeCount >= 0 ? result.likeCount : null };
 }
 
 function bindingCandidates(result, kind, time) {
@@ -43,6 +47,8 @@ Page({
     nicknameDirty: false,
     nicknameInputKeys: [{ key: 0 }],
     userAvatarSrc: profile.FALLBACK_AVATAR,
+    outfitImage: "", firstPlay: false, unreadOutfits: 0,
+    wardrobeReady: false, ownDesk: null, receivedDesk: null,
     avatarPreview: "",
     profileBusy: false,
     profileError: "",
@@ -67,7 +73,7 @@ Page({
     boardMetric: "score",
     singlePage: false,
     wecomJoinGroupUrl: config.WECOM_JOIN_GROUP_URL || "",
-    fCodeOpen: false,
+    measure: false, fCodeOpen: false,
     rankPreview: null,
     receivedShareCode: "",
     receivedCard: null,
@@ -80,6 +86,7 @@ Page({
     bindingPanelOpen: false,
     bindingComicVisible: false,
     bindingComicPage: 0,
+    bindingHelpOpen: false,
     bindingStatusKnown: false,
     glassesBound: false,
     bindingMode: null,
@@ -117,13 +124,13 @@ Page({
     const singlePage = typeof invites.isPreview === "function" && invites.isPreview();
     const ref = options && options.ref;
     const receivedShareCode = typeof ref === "string" && /^[a-f0-9]{32}$/i.test(ref) ? ref.toLowerCase() : "";
-    const metric = homeTab.isBoardMetric(options?.metric) ? options.metric : null;
+    const metric = ["score", "likes", "invites"].includes(options?.metric) ? options.metric : null;
     const period = options?.period === "week" || options?.period === "all" ? options.period : null;
     const boardMetric = metric || "score";
     const boardPeriod = period || "week";
     this._linkedBoard = !receivedShareCode && options?.join !== "1" && (metric || period)
       ? { metric: boardMetric, period: boardPeriod } : null;
-    this.setData({ singlePage, receivedShareCode, boardMetric, boardPeriod });
+    this.setData({ singlePage, receivedShareCode, receivedDesk: receivedShareCode ? parseDesk(options?.desk) : null, boardMetric, boardPeriod });
     if (!singlePage) invites.remember(ref, !!session.load());
     this.updateShareMenu();
   },
@@ -153,8 +160,11 @@ Page({
       const action = homeTab.takeAction();
       const linked = this._linkedBoard;
       this._linkedBoard = null;
-      if (action === "join") {
-        this.setData({ bindingComicPage: 0, error: "", notice: "" });
+      if (action?.kind === "album" && action.owner === session.load()?.user.id) {
+        this._albumRequest = action;
+      } else if (action === "join") {
+        this.setData({ bindingComicPage: 0, bindingPanelOpen: false, error: "", notice: "" });
+        wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
       } else if (linked && typeof wx.switchTab === "function") {
         const cancelHandoff = homeTab.stageBoard(linked.metric, linked.period);
         const fail = () => {
@@ -174,6 +184,7 @@ Page({
   onHide() { this.stop(); },
   onUnload() { this._destroyed = true; this.stop(); },
   stop() {
+    this._albumRequest = null;
     this._active = false;
     this._revision++;
     this._identityRevision++;
@@ -185,11 +196,46 @@ Page({
     this.clearProfile();
     if (!this._destroyed) this.setData({ bindingComicVisible: false, bindingStatusKnown: false, profileStats: null, fCodeOpen: false });
   },
+  openLikes() {
+    if (!this._active || this.data.singlePage || this.data.fCodeOpen || this._openingLikes) return;
+    const owner = this.data.user?.id;
+    const total = this.data.profileStats?.likeCount;
+    if (!owner || session.load()?.user.id !== owner || !(total > 0)) return;
+    const cancel = homeTab.stageBoard("likes", "all");
+    this._openingLikes = true;
+    const fail = () => {
+      this._openingLikes = false;
+      if (cancel() && this._active && session.load()?.user.id === owner)
+        wx.showToast({ title: "暂时打不开点赞榜", icon: "none" });
+    };
+    try { wx.switchTab({ url: homeTab.BOARD_PATH, success: () => { this._openingLikes = false; }, fail }); }
+    catch (_) { fail(); }
+  },
+  openWeeklyBoard() {
+    if (!this._active || this.data.singlePage) return;
+    const cancel = homeTab.stageBoard("score", "week");
+    const fail = () => {
+      if (cancel() && this._active) wx.showToast({ title: "暂时打不开周榜，请重试", icon: "none" });
+    };
+    try { wx.switchTab({ url: homeTab.BOARD_PATH, fail }); }
+    catch (_) { fail(); }
+  },
   openFCode() {
-    if (this._active && !this.data.singlePage) this.setData({ fCodeOpen: true });
+    if (this._active && !this.data.singlePage) {
+      this.setData({ fCodeOpen: true });
+      events.record(this.data.user?.id, "prize_rules");
+    }
   },
   closeFCode() {
     if (this.data.fCodeOpen) this.setData({ fCodeOpen: false });
+  },
+  changeMeasure(event) {
+    if (!this._active || this.data.singlePage) return;
+    const owner = this.data.user?.id;
+    if (!events.choose(owner, event.detail.value))
+      wx.showToast({ title: "设置未保存，请重试", icon: "none" });
+    this.setData({ measure: events.enabled(owner) });
+    if (this.data.measure) events.record(owner, "home_view");
   },
   syncIdentity() {
     const user = this.data.singlePage ? null : session.load()?.user || null;
@@ -208,7 +254,8 @@ Page({
         inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
       this.updateShareMenu();
     }
-    this.setData({ user, userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
+    this.setData({ user, measure: events.enabled(user?.id), userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
+    if (this._active) events.record(user?.id, "home_view");
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
     if (!this.data.nicknameDirty) this.setData({ nickname: user ? user.nickname || "" : "" });
     this.offerBindingComic();
@@ -259,13 +306,21 @@ Page({
         this.setData({ notice: "眼镜绑定成功" });
       }
       this.setBindingStatus(glassesBound, bindingMode);
-      if (!bindingWatch) this.setData({ profileStats: profileStats(result) });
+      if (!bindingWatch) {
+        const stats = profileStats(result);
+        if (result.hasPublicOutfit === true) stats.hasPublicOutfit = true;
+        const added = likes.delta(wx, userId, stats.likeCount);
+        if (added) stats.newLikes = added;
+        this.setData({ profileStats: stats });
+      }
     }
   },
   async onPullDownRefresh() {
     try {
       const announcements = this.data.singlePage ? null : this.selectComponent?.("#official-announcements");
-      await Promise.all([this.refresh(), announcements?.refresh()]);
+      const workshop = !this.data.singlePage && this.data.user && this.data.bindingStatusKnown && this.data.glassesBound
+        ? this.selectComponent?.("#workshop") : null;
+      await Promise.all([this.refresh(), announcements?.refresh(), workshop?.refresh()]);
     } finally { wx.stopPullDownRefresh(); }
   },
   async action(work) {
@@ -334,13 +389,27 @@ Page({
   setBindingStatus(glassesBound, bindingMode) {
     if (bindingMode !== "device" && this._bindingWatch?.kind === "upgrade") this.clearBinding(false);
     const update = { glassesBound, bindingMode, bindingStatusKnown: true };
-    this._lastUnboundUserId = glassesBound ? null : this.data.user?.id;
+    if (!glassesBound && this._albumRequest) {
+      this._albumRequest = null;
+      update.notice = "绑定眼镜后，可以在工位查看成就图鉴";
+    }
+    if (!glassesBound) Object.assign(update, { outfitImage: "", firstPlay: false, unreadOutfits: 0, wardrobeReady: false, ownDesk: null });
+    const owner = this.data.user?.id;
+    const justBound = glassesBound && owner && !this.data.glassesBound &&
+      (this._lastUnboundUserId === owner || this.data.bindingComicVisible);
+    this._lastUnboundUserId = glassesBound ? null : owner;
     if (glassesBound) {
       update.bindingComicVisible = false;
       update.bindingComicPage = 0;
       update.legacyBindingCode = false;
     } else if (this.data.glassesBound) update.bindingPanelOpen = false;
-    this.setData(update);
+    this.setData(update, () => {
+      // The binding comic can leave the viewport far down the old page.
+      // Only reset it on the verified unbound → bound transition.
+      if (justBound && this._active && !this.data.singlePage && this.data.glassesBound &&
+          this.data.user?.id === owner && this.data.wecomJoinGroupUrl)
+        wx.pageScrollTo?.({ scrollTop: 0, duration: 0 });
+    });
     this.updateShareMenu();
     this.offerBindingComic();
   },
@@ -349,14 +418,20 @@ Page({
         (this.data.user && !this.data.bindingStatusKnown && this._lastUnboundUserId !== this.data.user.id)) return;
     this.setData({ bindingComicVisible: true });
   },
+  toggleBindingHelp() {
+    this.setData({ bindingHelpOpen: !this.data.bindingHelpOpen });
+  },
   previousBindingComicPage() {
     if (this.data.bindingComicVisible && this.data.bindingComicPage > 0)
-      this.setData({ bindingComicPage: this.data.bindingComicPage - 1 });
+      this.setData({ bindingComicPage: this.data.bindingComicPage - 1, bindingHelpOpen: false });
   },
   nextBindingComicPage() {
     if (!this.data.bindingComicVisible || this.data.bindingComicPage >= lastBindingComicPage) return;
     const bindingComicPage = this.data.bindingComicPage + 1;
-    this.setData({ bindingComicPage });
+    this.setData({ bindingComicPage, bindingHelpOpen: false }, () => {
+      if (this._active && this.data.bindingComicVisible && this.data.bindingComicPage === bindingComicPage)
+        wx.pageScrollTo?.({ selector: ".binding-comic", duration: 0 });
+    });
     if (bindingComicPage === lastBindingComicPage) return this.prepareBindingCode();
   },
   nicknameInput(event) {
@@ -777,9 +852,18 @@ Page({
       },
     });
   },
+  closeReceivedShare() {
+    if (!this._active || this.data.singlePage || !this.data.glassesBound) return;
+    this._receivedRevision++;
+    this.setData({ receivedShareCode: "", receivedDesk: null, receivedCard: null,
+      receivedCardError: "", receivedCardLoading: false });
+    this.updateShareMenu();
+  },
   openReceivedShare() {
     if (this.data.singlePage || !this.data.receivedShareCode) return;
-    wx.navigateTo({ url: "/pages/share/index?ref=" + this.data.receivedShareCode + "&period=" + this.data.boardPeriod + "&metric=" + this.data.boardMetric });
+    const desk = encodeDesk(this.data.receivedDesk);
+    wx.navigateTo({ url: "/pages/share/index?ref=" + this.data.receivedShareCode + "&period=" + this.data.boardPeriod +
+      "&metric=" + this.data.boardMetric + (desk ? "&desk=" + desk : "") });
   },
   async loadReceivedShare() {
     const code = this.data.receivedShareCode;
@@ -810,12 +894,66 @@ Page({
       if (!result || result.period !== period || !Array.isArray(result.items) ||
           (result.metric !== metric && !(metric === "score" && result.metric === undefined)))
         throw new Error("榜单预览暂时不可用");
-      this.setData({ rankPreview: { loading: false, items: result.items.slice(0, 3), error: "" } });
+      const items = result.items.slice(0, 3).map(({ userId, rank, nickname, avatarUrl, score, count }) => ({
+        userId, rank, nickname: profile.boardNickname(nickname), avatarSrc: profile.avatarSrc(avatarUrl), ...(metric === "score" ? { score } : { count })
+      }));
+      this.setData({ rankPreview: { loading: false, items, error: "" } });
     } catch (_) {
       if (current()) this.setData({ rankPreview: { loading: false, items: [], error: "榜单预览暂时不可用" } });
     }
   },
+  workshopUnbound(event) {
+    const owner = event.detail?.owner;
+    if (!this._active || this.data.singlePage || !this.data.glassesBound || !owner ||
+        owner !== this.data.user?.id || owner !== session.load()?.user.id) return;
+    this._identityRevision++;
+    this.setBindingStatus(false, null);
+    if (event.detail.outfitRemoved && this.data.profileStats)
+      this.setData({ profileStats: { ...this.data.profileStats, hasPublicOutfit: false } });
+    this.setData({ notice: "请重新绑定眼镜，继续使用工位" });
+  },
+  removePublicOutfit() {
+    const owner = this.data.user?.id;
+    const current = () => this._active && !this.data.singlePage && owner && this.data.user?.id === owner &&
+      session.load()?.user.id === owner && this.data.bindingStatusKnown && !this.data.glassesBound;
+    if (!current() || !this.data.profileStats?.hasPublicOutfit || this.data.busy) return;
+    wx.showModal({
+      title: "摘下公开装扮？",
+      content: "成绩榜会隐藏称号和装扮。重新绑定后可以再次穿戴。",
+      confirmText: "摘下",
+      success: answer => {
+        if (!answer.confirm || !current()) return;
+        return this.action(async () => {
+          await api.equipTitle(null);
+          if (current()) this.setData({ profileStats: { ...this.data.profileStats, hasPublicOutfit: false }, profileNotice: "已摘下公开装扮" });
+        });
+      },
+    });
+  },
+  showOutfit(event) {
+    const { owner, id, unread, firstPlay } = event.detail;
+    if (!this._active || this.data.singlePage || !this.data.bindingStatusKnown || !this.data.glassesBound ||
+        owner !== this.data.user?.id || owner !== session.load()?.user.id) return;
+    const profileStats = this.data.profileStats;
+    if (profileStats && !!profileStats.hasPublicOutfit !== !!id)
+      this.setData({ profileStats: { ...profileStats, hasPublicOutfit: !!id } });
+    this.setData({ outfitImage: outfitSrc(id), ownDesk: parseDesk(encodeDesk(event.detail.scene)), wardrobeReady: true, firstPlay: !!firstPlay,
+      unreadOutfits: Number.isSafeInteger(unread) && unread > 0 ? unread : 0 });
+    this.updateShareMenu();
+    // Consume before opening. Reading a portrait can emit a second, newer count.
+    if (this._albumRequest?.owner !== owner) return;
+    const target = this.selectComponent?.("#workshop");
+    if (!target) return;
+    const requested = this._albumRequest.id;
+    this._albumRequest = null;
+    target.openAlbum(requested);
+  },
+  openWardrobe() {
+    if (this._active && !this.data.singlePage && this.data.bindingStatusKnown && this.data.glassesBound && this.data.wardrobeReady)
+      this.selectComponent("#workshop")?.openAlbum();
+  },
   clearPersonalBest() {
+    this.setData({ outfitImage: "", firstPlay: false, unreadOutfits: 0, wardrobeReady: false, ownDesk: null });
     this._personalRevision++;
     this.setData({ personalBest: null, personalStatus: "idle", personalError: "" });
   },
@@ -873,11 +1011,13 @@ Page({
       if (this._active && revision === this._inviteRevision) {
         this.syncIdentity();
         this.setData({ inviteLoading: false });
+        this.updateShareMenu();
       }
     }
   },
   canShare() {
     return this._active && !this.data.singlePage && this.data.bindingStatusKnown && this.data.glassesBound &&
+      (!this.data.ownDesk || !!this.data.inviteCode) &&
       !!this.data.user && session.load()?.user.id === this.data.user.id;
   },
   updateShareMenu() {
@@ -886,13 +1026,20 @@ Page({
       if (typeof wx.showShareMenu === "function") wx.showShareMenu({ ...options, withShareTicket: false });
     } else if (typeof wx.hideShareMenu === "function") wx.hideShareMenu(options);
   },
+  coverReady(event) {
+    const key = encodeDesk(this.data.ownDesk);
+    if (this._active && key && key === encodeDesk(event.detail.scene)) this._cover = { ...event.detail, key };
+  },
+  coverPath(format) {
+    return this._cover?.key === encodeDesk(this.data.ownDesk) ? this._cover[format] : "";
+  },
   onShareAppMessage() {
     if (!this.canShare()) return;
-    return invites.appMessage(this.data.receivedShareCode || this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric);
+    return invites.appMessage(this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric, this.data.ownDesk, this.coverPath("friend"));
   },
   onShareTimeline() {
     if (!this.canShare()) return;
-    return invites.timeline(this.data.receivedShareCode || this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric);
+    return invites.timeline(this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric, this.data.ownDesk, this.coverPath("timeline"));
   },
   logout() {
     const identity = session.load();

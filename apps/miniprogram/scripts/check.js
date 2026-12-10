@@ -3,7 +3,8 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const root = path.resolve(__dirname, "..");
-const packageIgnore = require("../project.config.json").packOptions?.ignore || [];
+const project = require("../project.config.json");
+const packageIgnore = project.packOptions?.ignore || [];
 const raster = /\.(?:png|jpe?g|gif|webp)$/i;
 
 function isPackaged(file) {
@@ -48,6 +49,15 @@ function walk(directory) {
       }
     }
   }
+}
+// The room, wardrobe and share renderer build their PNG paths at runtime.
+const workshop = "assets/workshop";
+if (!project.packOptions.include?.some(entry => entry.type === "folder" && entry.value === workshop) ||
+    project.setting.ignoreUploadUnusedFiles !== false || project.setting.ignoreDevUnusedFiles !== false)
+  throw new Error("Keep dynamic workshop sprites in both development and upload builds");
+for (const name of fs.readdirSync(path.join(root, workshop))) {
+  if (name.endsWith(".png") && !isPackaged(path.join(root, workshop, name)))
+    throw new Error("Workshop sprite excluded from the package: " + name);
 }
 walk(root);
 console.log("JavaScript, JSON, WXML bindings and bundled images are valid.");

@@ -31,6 +31,9 @@ async function fixture(t: TestContext, envVersion: AdminLoginEnv = 'release', ro
     return { bytes: PNG, contentType: 'image/png' as const };
   } };
   const app = createApp({ store, tickets, wechat, appId: APP_ID, publicOrigin: ORIGIN, adminPassword: PASSWORD,
+    statistics: async ({ from, to }) => ({ from, to,
+      glasses: { plays: 0, attempts: 0, daily: [], modes: [], stages: [], truncated: false },
+      mini: { users: 0, events: 0, daily: [], byEvent: [], retention: [] } }),
     production: true, adminLogin: { repository, codeProvider, rootPhone: rootConfigured ? '+8613800138000' : undefined, envVersion } });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -178,6 +181,12 @@ test('confirmed login is consumed once by its browser and rotates the prior admi
   assert.equal(f.store.sessions.has(hash(old)), false); assert.equal(f.store.sessions.has(raw), false);
   assert.equal((await f.req('/admin/session', { cookie })).status, 200);
   assert.equal((await f.req('/admin/overview', { token: raw })).status, 401);
+  assert.equal((await f.req('/admin/statistics', { token: raw })).status, 401);
+  assert.equal((await f.req('/admin/statistics?from=2026-02-30', { cookie })).status, 422);
+  const stats = await f.req('/admin/statistics', { cookie });
+  assert.equal(stats.status, 200);
+  assert.equal(stats.response.headers.get('cache-control'), 'no-store');
+  assert.equal(Date.parse(stats.data.to) - Date.parse(stats.data.from), 13 * 86400000);
   assert.equal((await f.req('/admin/overview', { cookie: cookie + '; ' + cookie })).status, 401);
 });
 
@@ -203,11 +212,12 @@ test('every admin request checks current authority and revocation immediately bl
   await f.confirm(challenge.id, alice.accessToken);
   const issued = await f.consume(challenge.id, challenge.cookie), cookie = cookiePair(issued.response, 'leqi_admin'); assert.equal(issued.status, 200);
   const count = f.repository.asserted.length;
-  for (const path of ['/admin/session', '/admin/overview', '/admin/users', '/admin/runs']) assert.equal((await f.req(path, { cookie })).status, 200);
-  assert.equal(f.repository.asserted.length, count + 4);
+  const reads = ['/admin/session', '/admin/overview', '/admin/statistics', '/admin/users', '/admin/runs'];
+  for (const path of reads) assert.equal((await f.req(path, { cookie })).status, 200);
+  assert.equal(f.repository.asserted.length, count + reads.length);
   const next = await f.create();
   f.repository.authorities.get(APP_ID)!.active = false;
-  for (const path of ['/admin/session', '/admin/overview', '/admin/users', '/admin/runs']) {
+  for (const path of reads) {
     const denied = await f.req(path, { cookie }); assert.equal(denied.status, 401); assert.equal(denied.data.error.code, 'ADMIN_LOGIN_REQUIRED');
   }
   for (const [path, body] of [
@@ -215,7 +225,7 @@ test('every admin request checks current authority and revocation immediately bl
     ['/admin/sessions/revoke-user', { userId: alice.user.id }],
     ['/admin/logout', {}],
   ] as const) assert.equal((await f.req(path, { method: 'POST', cookie, origin: ORIGIN, body })).status, 401);
-  assert.equal(f.repository.asserted.length, count + 11);
+  assert.equal(f.repository.asserted.length, count + 2 * reads.length + 3);
   assert.equal((await f.mini(next.id, 'scan', alice.accessToken)).status, 403);
   assert.equal(f.repository.authorities.get(APP_ID)!.active, false);
   const newChallenge = await f.req(AUTH, { method: 'POST', origin: ORIGIN, body: {} });

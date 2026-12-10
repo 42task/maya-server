@@ -8,9 +8,12 @@
     "urlCheck": true,
     "es6": true,
     "enhance": true,
+    "ignoreDevUnusedFiles": false,
+    "ignoreUploadUnusedFiles": false,
     "minified": true
   },
   "packOptions": {
+    "include": [{ "type": "folder", "value": "assets/workshop" }],
     "ignore": [
       { "type": "folder", "value": "tests" },
       { "type": "folder", "value": "scripts" },

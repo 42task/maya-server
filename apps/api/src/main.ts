@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { adminStatistics } from './admin-statistics.ts';
 import { schedulePlayEventCleanup } from './play-events.ts';
 import { createApp, proxyHops } from './app.ts';
 import { MysqlStore } from './store.ts';
@@ -35,6 +36,7 @@ const app = createApp({ store, tickets, wechat, rokid: developerSk ? new RokidHt
   designFeedback: new DesignFeedbackStore(store, appSecret),
   announcements: new AnnouncementStore(store, admins, appSecret),
   gameplayTelemetry,
+  statistics: range => adminStatistics(store, appId, range),
   adminLogin: { repository: admins, codeProvider: wechat, rootPhone: configuredRootPhone, envVersion: loginEnv },
   production: process.env.NODE_ENV === 'production', trustProxy: trustedProxyHops, gitCommit });
 const server = app.listen(Number(process.env.PORT || 8080), process.env.HOST || '0.0.0.0', () => console.log('Maya API listening'));

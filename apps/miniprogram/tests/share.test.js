@@ -1,6 +1,8 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
 const { load } = require("./helpers");
+const invites = require("../utils/invites");
+const desk = require("../utils/desk-share");
 const REF = "a".repeat(32);
 const card = extra => Object.assign({ shareCode: REF, userId: "owner", nickname: "卡片主人", likeCount: 3, invitedCount: 2, likedByMe: false }, extra);
 const identity = userId => ({ accessToken: "private-session-token", user: { id: userId || "friend", phoneVerified: false } });
@@ -23,7 +25,8 @@ function fixture(options) {
     "../../utils/session": session,
     "../../utils/profile": require("../utils/profile"),
     "../../utils/home-tab": homeTab,
-    "../../utils/invites": { valid: value => typeof value === "string" && /^[a-f0-9]{32}$/i.test(value), remember: (ref, existing) => { calls.remember.push({ ref, existing }); } },
+    "../../utils/desk-share": desk,
+    "../../utils/invites": { ...invites, remember: (ref, existing) => { calls.remember.push({ ref, existing }); } },
   }, {
     Page(value) { definition = value; },
     wx: {
@@ -62,8 +65,8 @@ test("an account confirmed bound can create its own card without another login",
   assert.equal(calls.logins.length, 0); assert.equal(calls.mine, 1);
   assert.equal(p.data.owner, true); assert.equal(p.data.canCreate, false);
   assert.deepEqual(Array.from(calls.shareMenu[1].menus), ["shareAppMessage", "shareTimeline"]);
-  assert.equal(p.onShareAppMessage().path, "/pages/share/index?ref=" + "b".repeat(32));
-  assert.equal(p.onShareTimeline().query, "ref=" + "b".repeat(32));
+  assert.equal(p.onShareAppMessage().path, invites.appMessage("b".repeat(32), "week", "likes").path);
+  assert.equal(p.onShareTimeline().query, invites.timeline("b".repeat(32), "week", "likes").query);
   await p.onLike(); assert.equal(calls.likes.length, 0);
 });
 
@@ -97,7 +100,7 @@ test("a share card displays only the public avatar and falls back when an old av
   const { p } = fixture({ api: { shareCard: async () => card({ avatarUrl: avatar }) } });
   await p.onLoad({ ref: REF }); assert.equal(p.data.card.avatarSrc, avatar);
   p.avatarLoadError({ currentTarget: { dataset: { src: avatar } } });
-  assert.equal(p.data.card.avatarSrc, "/assets/maya-programmer.png");
+  assert.equal(p.data.card.avatarSrc, "/assets/workshop/maya-programmer.png");
 });
 
 test("timeline single-page preview uses no session, storage, login, or navigation, including direct button calls", async () => {
@@ -149,9 +152,9 @@ test("a bound user sharing a friend's card keeps the original ref and uses only 
   await p.onLoad({ ref: REF, token: "secret", inviteCode: "b".repeat(32), phone: "13800000000" });
   const friend = p.onShareAppMessage(), timeline = p.onShareTimeline();
   assert.equal(calls.binding[0].auth, "optional"); assert.equal(calls.binding[0].recoverSession, false);
-  assert.equal(friend.path, "/pages/share/index?ref=" + REF);
-  assert.equal(timeline.query, "ref=" + REF); assert.equal(timeline.path, undefined);
-  assert.equal(friend.imageUrl, "/assets/maya-programmer.png"); assert.equal(timeline.imageUrl, friend.imageUrl);
+  assert.equal(friend.path, invites.appMessage(REF, "all", "score").path);
+  assert.equal(timeline.query, invites.timeline(REF, "all", "score").query); assert.equal(timeline.path, undefined);
+  assert.equal(friend.imageUrl, "/assets/workshop/maya-programmer.png"); assert.equal(timeline.imageUrl, friend.imageUrl);
   assert.doesNotMatch(JSON.stringify({ friend, timeline }), /secret|private-session-token|13800000000/);
 });
 
@@ -228,28 +231,29 @@ test("discovering one's own identity after explicit login prevents a self-like",
   await p.onLike(); assert.equal(p.data.owner, true); assert.equal(calls.likes.length, 0); assert.match(p.data.notice, /不能给自己点赞/);
 });
 
-test("join opens Home after explicit login and only the invitation link opens the ranking tab", async () => {
+test("join opens Home after explicit login and social links open the ranking tab without login", async () => {
   const { p, calls, homeTab } = fixture(); await p.onLoad({ ref: REF });
   p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
+  assert.equal(homeTab.takeBoard()?.metric, "likes");
   assert.equal(homeTab.takeBoard(), null);
   p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
   assert.equal(homeTab.takeBoard()?.metric, "invites");
   p.onViewBoard({ currentTarget: { dataset: { metric: "not-a-metric" } } });
   assert.equal(calls.logins.length, 0);
-  assert.deepEqual(calls.navigation.map(value => value.url), ["/pages/leaderboard/index"]);
-  await p.onJoin(); assert.equal(calls.logins.length, 1); assert.equal(calls.navigation[1].url, "/pages/index/index");
+  assert.deepEqual(calls.navigation.map(value => value.url), ["/pages/leaderboard/index", "/pages/leaderboard/index"]);
+  await p.onJoin(); assert.equal(calls.logins.length, 1); assert.equal(calls.navigation[2].url, "/pages/index/index");
   assert.equal(homeTab.takeAction(), "join");
   assert.deepEqual(calls.remember, [{ ref: REF, existing: false }]);
 });
 
 test("failed native tab navigation clears only its own handoff", async () => {
   const { p, calls, homeTab } = fixture(); await p.onLoad({ ref: REF });
-  p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
+  p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
   p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
   calls.navigation[0].fail();
   assert.equal(p.data.error, "");
   assert.equal(homeTab.takeBoard()?.metric, "invites");
-  p.onViewBoard({ currentTarget: { dataset: { metric: "invites" } } });
+  p.onViewBoard({ currentTarget: { dataset: { metric: "likes" } } });
   calls.navigation[2].fail();
   assert.equal(homeTab.takeBoard(), null);
   assert.match(p.data.error, /暂时无法打开排行榜/);
@@ -320,4 +324,99 @@ test("invalid refs make no requests, network card errors retry, and missing card
   await f.p.onLoad({ ref: REF }); assert.equal(f.p.data.canRetry, true); await f.p.loadCard(); assert.equal(f.p.data.card.likeCount, 3); assert.equal(f.p.data.canRetry, false);
   const missing = fixture({ api: { async shareCard() { throw Object.assign(new Error("卡片不存在"), { status: 404 }); } } });
   await missing.p.onLoad({ ref: REF }); assert.equal(missing.p.data.canRetry, false); assert.match(missing.p.data.error, /卡片不存在/);
+});
+
+const scene = { room: "reef", lamp: 1, screen: 2, plant: 0, outfit: "debut" };
+const encoded = () => desk.encodeDesk(scene);
+
+test("a desk appears only after the original card is verified, including anonymous Moments preview", async () => {
+  const request = deferred();
+  let preview = true;
+  const f = fixture({ scene: 1154, session: { load() { if (preview) assert.fail("no session in preview"); return null; } },
+    api: { shareCard: () => request.promise } });
+  const loading = f.p.onLoad({ ref: REF, desk: encoded() });
+  assert.equal(f.p.data.shareDesk, null);
+  request.resolve(card());
+  await loading;
+  assert.deepEqual(f.p.data.shareDesk, scene);
+  assert.equal(f.p.onShareTimeline(), undefined);
+  await f.p.onLike();
+  assert.equal(f.calls.likes.length, 0);
+  f.p.onHide();
+  preview = false;
+  f.setScene(1155);
+  await f.p.onShow();
+  assert.deepEqual(f.p.data.shareDesk, scene);
+  await f.p.onLike();
+  assert.equal(f.calls.likes[0].ref, REF);
+  assert.equal(f.p.data.card.likedByMe, true);
+  assert.deepEqual(f.p.data.shareDesk, scene);
+});
+
+test("missing, mismatched and malformed links never attach a desk to another card", async () => {
+  for (const ref of [undefined, "bad"]) {
+    const f = fixture({ bound: true, identity: identity() });
+    await f.p.onLoad({ ref, desk: encoded() });
+    await f.p.onCreateMine();
+    assert.equal(f.p.data.shareDesk, null);
+    assert.ok(!f.p.onShareAppMessage()?.path.includes("desk="));
+  }
+  const mismatch = fixture({ api: { shareCard: async () => card({ shareCode: "c".repeat(32) }) } });
+  await mismatch.p.onLoad({ ref: REF, desk: encoded() });
+  assert.equal(mismatch.p.data.shareDesk, null);
+  assert.equal(mismatch.p.data.card, null);
+  const old = fixture({ bound: true, identity: identity() });
+  await old.p.onLoad({ ref: REF, desk: "https://invalid.test/private.png" });
+  assert.equal(old.p.data.card.shareCode, REF);
+  assert.equal(old.p.data.shareDesk, null);
+  assert.doesNotMatch(JSON.stringify(old.p.onShareAppMessage()), /invalid.test|desk=/);
+});
+
+test("forwarding keeps the original ref and snapshot, accepts only matching covers and falls back on reentry", async () => {
+  const f = fixture({ bound: true, identity: identity() });
+  await f.p.onLoad({ ref: REF, desk: encoded(), period: "week", metric: "invites", token: "secret" });
+  const fallback = f.p.onShareAppMessage().imageUrl;
+  const detail = { scene, friend: "wxfile://friend.png", timeline: "wxfile://timeline.png" };
+  f.p.coverReady({ detail: { ...detail, scene: { ...scene, room: "day" } } });
+  assert.equal(f.p.onShareAppMessage().imageUrl, fallback);
+  f.p.coverReady({ detail: { ...detail, timeline: "" } });
+  assert.equal(f.p.onShareAppMessage().imageUrl, detail.friend);
+  assert.equal(f.p.onShareTimeline().imageUrl, fallback);
+  f.p.coverReady({ detail });
+  const friend = f.p.onShareAppMessage(), timeline = f.p.onShareTimeline();
+  assert.equal(friend.imageUrl, detail.friend);
+  assert.equal(timeline.imageUrl, detail.timeline);
+  for (const query of [friend.path.split("?")[1], timeline.query]) {
+    const params = new URLSearchParams(query);
+    assert.equal(params.get("ref"), REF);
+    assert.equal(params.get("period"), "week");
+    assert.equal(params.get("metric"), "invites");
+    assert.equal(params.get("desk"), encoded());
+    assert.ok(!params.has("token"));
+  }
+  f.p.onHide();
+  f.p.coverReady({ detail });
+  await f.p.onShow();
+  assert.equal(f.p.onShareAppMessage().imageUrl, fallback);
+  f.setIdentity(identity("changed"));
+  f.p.coverReady({ detail });
+  assert.equal(f.p.onShareAppMessage(), undefined);
+});
+
+test("the reusable desk renders only bundled room, installed items and duck, then clears on removal", () => {
+  let definition;
+  load("components/shared-desk/index.js", { "../../utils/desk-share": desk },
+    { Component(value) { definition = value; } });
+  const view = { setData(values) { this.images = values.images; } };
+  const update = definition.properties.scene.observer.bind(view);
+  update(scene);
+  assert.match(view.images.room, /room-reef\.png$/);
+  assert.match(view.images.lamp, /lamp-1\.png$/);
+  assert.match(view.images.screen, /screen-2\.png$/);
+  assert.ok(!view.images.plant);
+  assert.match(view.images.duck, /duck-debut\.png$/);
+  update({ ...scene, room: "../bad" });
+  assert.equal(view.images, null);
+  update(null);
+  assert.equal(view.images, null);
 });

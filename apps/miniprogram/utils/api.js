@@ -35,12 +35,18 @@ module.exports = {
     let path = "/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" +
       encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric);
     if (includeSelf) path += "&includeSelf=true";
-    if (includeSelf && includeContacts && options.auth !== "none") path += "&includeContacts=true";
+    if (includeSelf && includeContacts && (metric === "score" || metric === "invites") && options.auth !== "none") path += "&includeContacts=true";
     return request.get(path, { auth: "optional", ...options });
   },
   leaderboardPlayerPhone: (userId, metric, period) => request.post(
     "/leaderboard/players/" + encodeURIComponent(userId) + "/phone", { metric, period }, boardAccess
   ),
+  cartridges: before => request.get(gamePath + "/cartridges" + (before ? "?before=" + encodeURIComponent(before) : ""), boardAccess),
+  growth: () => request.get(gamePath + "/growth", boardAccess),
+  setChallenge: payload => request.post(gamePath + "/growth/challenge", payload, boardAccess),
+  chooseRoom: room => request.post(gamePath + "/growth/room", { room }, boardAccess),
+  equipTitle: titleId => request.post(gamePath + "/growth/title", { titleId }, boardAccess),
+  upgradeWorkshop: (previous, part) => request.post(gamePath + "/growth/upgrade", { previous, part }, boardAccess),
   personalBest: (period = "all") => request.get(gamePath + "/runs?period=" + encodeURIComponent(period) + "&limit=1", { auth: "optional", recoverSession: false }),
   announcements: cursor => request.get(gamePath + "/announcements" + boardQuery(cursor), { auth: "none" }),
   designFeedback: ({ anonymous = false, cursor, category } = {}) =>

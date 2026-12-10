@@ -1,0 +1,188 @@
+<view class="work">
+  <view class="line hud">
+    <text class="heading">码鸭工位 <text wx:if="{{desk}}" class="num">LV.{{desk.level}}</text></text>
+    <text wx:if="{{desk && !desk.firstPlay}}" class="parts">{{desk.builds.length === 9 ? '全套满级' : '零件 × ' + desk.spare}}</text>
+  </view>
+  <view wx:if="{{error}}" class="line alert" role="alert">{{error}}<button bindtap="refresh">重试</button></view>
+  <view wx:elif="{{!desk}}" class="note loading">读取战绩中…</view>
+  <block wx:if="{{desk}}">
+    <button wx:if="{{desk.challenge && !error}}" class="goal-strip line {{desk.challenge.done ? 'reached' : ''}}" bindtap="openGoal" disabled="{{saving}}">
+      <text>本周{{desk.challenge.name}} <text class="num">{{desk.challenge.value}}/{{desk.challenge.goal}}</text>{{desk.challenge.done ? ' 已达成' : ''}}</text>
+      <text class="goal-link">{{desk.challenge.done ? '换目标' : '调整'}} ▶</text>
+    </button>
+    <button wx:elif="{{desk.reveal.weekly && desk.comeback && !error}}" class="goal-strip line" bindtap="openGoal" disabled="{{saving}}">
+      <text>{{desk.comeback.label}}最高 <text class="num">{{desk.comeback.best}}</text> 分</text>
+      <text class="goal-link">定本周目标 ▶</text>
+    </button>
+    <view class="scene {{desk.firstPlay ? 'empty-room' : ''}}" id="desk-scene">
+      <image class="room" mode="scaleToFill" src="/assets/workshop/room-{{desk.room}}.png" aria-hidden="{{true}}" />
+      <view wx:if="{{!desk.firstPlay}}" class="slots">
+        <button wx:for="{{desk.items}}" wx:key="id" class="slot {{desk.focus.id === item.id ? 'chosen' : ''}}" data-id="{{item.id}}" bindtap="select" aria-pressed="{{desk.focus.id === item.id}}" aria-label="{{item.name + (item.level ? item.level + '级' : '未安装')}}">
+          <image class="sprite {{item.level ? '' : 'ghost'}}" mode="aspectFit" src="{{item.image}}" />
+          <view class="caption"><text wx:if="{{desk.focus.id === item.id}}">▶ </text>{{item.name}} {{item.level || '＋'}}</view>
+        </button>
+      </view>
+    </view>
+    <view wx:if="{{desk.firstPlay}}" class="status first-hint">打完首局，下拉刷新领零件。</view>
+    <block wx:else>
+    <view class="status">
+      <view class="line">
+        <text class="num">EXP {{desk.points}}</text>
+        <view class="track" aria-label="当前等级进度"><view class="fill" style="width:{{desk.percent}}%"></view></view>
+        <text>差 {{desk.levelLeft}} 升级</text>
+      </view>
+      <button wx:if="{{recap}}" class="receipt" bindtap="toggleReceipt" aria-expanded="{{receiptOpen}}">
+        <view class="receipt-head"><text>{{receiptOpen ? recap : '上次成长记录'}}</text><text>{{receiptOpen ? '−' : '＋'}}</text></view>
+        <view wx:if="{{receiptOpen && breakdown}}" class="receipt-detail">{{breakdown}}</view>
+      </button>
+      <view wx:if="{{message}}" class="success" role="status">{{message}}</view>
+    </view>
+    <view wx:if="{{desk.builds.length !== 9}}" class="line action">
+      <image class="preview" mode="aspectFit" src="{{desk.focus.preview}}" />
+      <view class="grow">
+        <view class="strong">{{desk.focus.name}} · {{desk.focus.title}}</view>
+        <view class="note">{{desk.focus.level === 3 ? '已满级，试试其他物件' : desk.spare ? (desk.focus.level ? '可升级或换件' : '点桌上物件切换') : desk.partHint}}</view>
+      </view>
+      <button wx:if="{{desk.focus.level < 3 && desk.spare}}" class="build" bindtap="upgrade" loading="{{saving}}" disabled="{{saving || !desk.spare || !!error}}">{{desk.focus.level ? '升级' : '安装'}} · 1 零件</button>
+    </view>
+    </block>
+  </block>
+  <slot />
+  <block wx:if="{{desk}}">
+    <block wx:if="{{!desk.firstPlay}}">
+    <view wx:if="{{desk.stamps}}" id="attendance" class="attendance">
+      <button class="stamp-toggle line" bindtap="toggleCalendar" aria-expanded="{{calendar}}">
+        <text>{{desk.stamps.done ? '今日已打卡' : '每日打卡 · 首局成长 +5'}}</text>
+        <text class="note">本周 {{desk.stamps.total}} 天 {{calendar ? '−' : '＋'}}</text>
+      </button>
+      <view wx:if="{{calendar}}" class="calendar">
+        <view class="week-strip">
+          <view wx:for="{{desk.stamps.days}}" wx:key="label" class="stamp {{item.today ? 'today' : ''}}" aria-label="{{'周' + item.label + (item.today ? '，今天，' : '，') + item.status}}">
+            <text>{{item.today ? '今' : item.label}}</text>
+            <image wx:if="{{item.done}}" class="seal" src="/assets/workshop/duck-debut.png" mode="aspectFit" aria-hidden="{{true}}" />
+            <text wx:else class="blank">{{item.today ? '＋' : '·'}}</text>
+          </view>
+        </view>
+        <view class="strong">{{desk.stamps.hint}}</view>
+        <view class="note">每分成长 +1，每天首局 +5。每周打卡 2、3、5 天得铜、银、金章，可间断。</view>
+      </view>
+    </view>
+    <view wx:else class="note rules">冲分每分 +1，每天首局再加 5 点。</view>
+    </block>
+    <button wx:if="{{desk.reveal.scenes}}" class="room-switch line" bindtap="toggleRooms" aria-expanded="{{roomOpen}}">
+      <text>{{desk.roomName}} · 换景</text><text class="note">{{desk.nextRoom || '场景已集齐'}} {{roomOpen ? '−' : '＋'}}</text>
+    </button>
+    <view wx:if="{{desk.reveal.scenes && roomOpen}}" class="rooms">
+      <button wx:for="{{desk.rooms}}" wx:key="id" class="room-choice" data-id="{{item.id}}" bindtap="chooseRoom" disabled="{{item.locked || item.active || saving || !!error}}">
+        <image class="thumbnail" mode="scaleToFill" src="/assets/workshop/room-{{item.image}}.png" />
+        <text>{{item.name}}</text>
+        <text class="note">{{item.active ? '使用中' : item.locked ? 'Lv.' + item.level + ' 解锁' : '搬入 ▶'}}</text>
+      </button>
+    </view>
+
+    <button wx:if="{{desk.reveal.weekly || expanded}}" id="weekly-goal" class="menu" bindtap="toggle" aria-expanded="{{expanded}}">
+      <view class="line"><text>{{desk.choices.length ? '本周挑战' : '本周勋章'}} <text class="num">{{desk.choices.length ? '勋章 ' : ''}}{{desk.stars}}/9</text></text><text>{{expanded ? '−' : '＋'}}</text></view>
+      <view wx:if="{{!desk.challenge && !desk.comeback}}" class="hint">{{desk.hint}}</view>
+    </button>
+    <block wx:if="{{expanded}}">
+      <view wx:if="{{error}}" class="line alert" role="alert">{{error}}<button bindtap="refresh">刷新</button></view>
+      <view wx:if="{{desk.challenge}}" class="line">
+        <button class="edit-goal" bindtap="toggleEditor" disabled="{{saving}}" aria-expanded="{{editing}}">{{editing ? '收起编辑' : '换个目标'}}</button>
+        <button class="clear-goal" bindtap="clearGoal" disabled="{{saving || !!error}}">取消当前目标</button>
+      </view>
+      <view wx:if="{{draft && (!desk.challenge || editing)}}" class="challenge-editor">
+        <view class="strong">{{desk.challenge ? '选择新目标' : '给眼镜定个目标'}}</view>
+        <view class="kinds">
+          <button wx:for="{{desk.choices}}" wx:key="kind" class="kind {{draft.kind === item.kind ? 'picked' : ''}}" bindtap="chooseKind" data-id="{{item.kind}}" aria-pressed="{{draft.kind === item.kind}}">{{item.name}}</button>
+        </view>
+        <view wx:if="{{desk.comeback && draft.kind === 'score'}}" class="note">{{desk.comeback.monday}} 那周最高 {{desk.comeback.best}} 分，目标可改。</view>
+        <view wx:else class="note">本周{{draft.name}} {{draft.value}}{{draft.capped ? '，已达上限' : '，目标要更高'}}</view>
+        <view wx:if="{{!draft.capped}}" class="line goal-entry">
+          <input type="number" maxlength="5" class="goal-input num" value="{{draft.text}}" bindinput="editGoal" disabled="{{saving}}" aria-label="{{draft.name + '目标'}}" />
+          <text>{{draft.unit}}</text>
+          <button class="build" bindtap="saveGoal" disabled="{{!draft.valid || saving || !!error}}">{{desk.challenge ? '替换目标' : '定下目标'}}</button>
+        </view>
+        <view class="note">每周一重置（北京时间）</view>
+      </view>
+      <view wx:for="{{desk.medals}}" wx:key="name" class="line medal">
+        <view>{{item.name}}<view class="note">{{item.rule}}</view></view>
+        <view class="right"><text class="tier t{{item.tier}}">{{item.badge}}</text><view class="note">{{item.value}} / {{item.goal}} {{item.unit}}</view></view>
+      </view>
+      <view class="note">每周一收录上周卡带。</view>
+      <button class="board" bindtap="board">去周榜追分 ▶</button>
+    </block>
+    <button wx:if="{{desk.reveal.album || album || desk.tracking || (desk.firstPlay && desk.unlocked)}}" id="wardrobe" class="menu" bindtap="toggleAlbum" aria-expanded="{{album}}">
+      <view class="line"><text>成就图鉴 <text class="num">{{desk.unlocked}}/{{desk.achievements.length}}</text><text wx:if="{{desk.unread}}" class="new-count">{{desk.unread}} 套新装扮</text></text><text>{{album ? '−' : '＋'}}</text></view>
+      <view class="hint">{{desk.tracking ? desk.nextOutfit : (desk.fresh || desk.nextOutfit)}}</view>
+    </button>
+    <view wx:if="{{album && portrait}}" class="wardrobe">
+      <view class="roster">
+        <button wx:for="{{desk.achievements}}" wx:key="id" wx:if="{{fullAlbum || item.inPreview || item.id === portrait.id}}" class="duck {{item.id === portrait.id ? 'cursor' : ''}}" data-id="{{item.id}}" bindtap="inspectOutfit" aria-pressed="{{item.id === portrait.id}}" aria-label="{{item.title + (item.unread ? '，新装扮' : '') + (item.equipped ? '，已穿戴' : item.date ? '，已解锁' : '，未解锁')}}">
+          <image wx:if="{{item.image}}" class="mini-duck {{item.date ? '' : 'locked'}}" src="{{item.image}}" mode="aspectFit" />
+          <text wx:else>？</text>
+          <text wx:if="{{item.unread}}" class="new-mark">新</text>
+          <text wx:if="{{item.equipped || item.tracked}}" class="duck-mark">{{item.equipped ? '✓' : '★'}}</text>
+        </button>
+      </view>
+      <button wx:if="{{desk.hasMoreOutfits && !fullAlbum}}" class="all-outfits" bindtap="showAllOutfits">查看全部 {{desk.achievements.length}} 套 ＋</button>
+      <view class="line portrait">
+        <image wx:if="{{portrait.image}}" class="large-duck" src="{{portrait.image}}" mode="aspectFit" />
+        <view class="grow">
+          <view class="strong">{{portrait.title}}</view>
+          <view class="note">{{portrait.rule}} {{portrait.date ? portrait.goal + ' · 已达成' : portrait.value + ' / ' + portrait.goal}}</view>
+          <view wx:if="{{portrait.date}}" class="note">{{portrait.date}} 解锁</view>
+          <block wx:else>
+            <view class="track"><view class="fill" style="width:{{portrait.percent}}%"></view></view>
+            <view class="note">{{portrait.step ? portrait.step.hint : ('还差 ' + portrait.remaining)}}</view>
+          </block>
+        </view>
+      </view>
+      <view wx:if="{{error}}" class="line alert" role="alert">{{error}}<button bindtap="refresh">刷新</button></view>
+      <block wx:if="{{portrait.date}}">
+        <view class="note">穿戴后，称号和装扮会显示在分数榜。头像保持不变。</view>
+        <button class="equip {{portrait.equipped ? 'worn' : ''}}" disabled="{{saving || !!error}}" data-id="{{portrait.id}}" bindtap="equip">{{portrait.equipped ? '穿戴中 · 换回原装' : '穿戴这套'}}</button>
+      </block>
+      <block wx:else>
+        <button wx:if="{{portrait.step && portrait.step.action}}" class="board outfit-step" data-id="{{portrait.id}}" bindtap="followOutfit" disabled="{{saving || !!error}}">{{portrait.step.label}} ▶</button>
+        <block wx:if="{{portrait.id === 'author' || portrait.id === 'neighbor'}}">
+          <view class="note">内容审核通过并公开后，回到工位刷新。重复发布不会增加冲分成绩。</view>
+          <button class="board outfit-step" data-id="{{portrait.id}}" disabled="{{saving || !!error}}" bindtap="forum">{{portrait.id === 'author' ? '去论坛发主题' : '去论坛回帖'}} ▶</button>
+        </block>
+        <view wx:if="{{portrait.tracked}}" class="note">已在首页追踪</view>
+        <button class="equip" disabled="{{saving}}" bindtap="wish">{{portrait.tracked ? '★ 已标记 · 取消' : '☆ 标记为想要'}}</button>
+      </block>
+      <view wx:if="{{desk.title && !portrait.equipped}}" class="note" role="status">当前穿戴　{{desk.title}}</view>
+    </view>
+    <button wx:if="{{desk.reveal.shelf || shelf}}" class="menu" bindtap="toggleShelf" aria-expanded="{{shelf}}">
+      <view class="line"><text>我的卡带</text><text>{{shelf ? '−' : '＋'}}</text></view>
+    </button>
+    <view wx:if="{{shelf}}" class="shelf">
+      <view class="note">每个有联网战绩的星期生成一盘。最高勋章决定封面，点旧卡带，挑战当时的自己。</view>
+      <block wx:for="{{tapes}}" wx:key="monday">
+      <button class="tape" bindtap="openTape" data-id="{{item.monday}}" aria-expanded="{{opened === item.monday}}">
+        <view class="line">
+          <image class="cart" src="{{item.image}}" mode="aspectFit" />
+          <view class="grow"><view class="num">{{item.dates}}</view><view class="note">最高 {{item.bestScore}} 分　{{item.runs}} 局</view></view>
+          <text>{{opened === item.monday ? '−' : '＋'}}</text>
+        </view>
+        <view wx:if="{{opened === item.monday}}" class="record">
+          <view>出勤 {{item.activeDays}} 天　连击 {{item.maxCombo}}　Boss {{item.bossCleared}}</view>
+          <view class="note">{{item.badges}}</view>
+        </view>
+      </button>
+      <view wx:if="{{opened === item.monday && replay}}" class="tape-replay">
+        <view wx:if="{{error}}" class="line alert" role="alert">{{error}}<button bindtap="refresh">刷新工位</button></view>
+        <block wx:else>
+          <view class="{{replay.beaten ? 'strong' : ''}}" role="status">{{replay.line}}</view>
+          <button wx:if="{{replay.goal}}" class="build" bindtap="challengeTape" disabled="{{saving}}" loading="{{saving}}">挑战 {{replay.goal}} 分 ▶</button>
+        </block>
+      </view>
+      </block>
+      <view wx:if="{{tapeBusy}}" role="status">读取卡带中…</view>
+      <button wx:elif="{{tapeError}}" class="more" bindtap="loadShelf">{{tapeError}} · 重试</button>
+      <button wx:elif="{{before}}" class="more" bindtap="loadShelf">更早的卡带 ↓</button>
+      <view wx:elif="{{!tapes.length}}" class="loading">戴上眼镜完成一局联网冲分，收下第一盘卡带。</view>
+    </view>
+    <view wx:if="{{desk.reveal.next && !album && !expanded && !shelf}}" class="next-feature">下一项 · {{desk.reveal.next}}</view>
+  </block>
+</view>

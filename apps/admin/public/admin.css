@@ -81,3 +81,41 @@
 .announcement-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .announcement-content { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .announcement > button { margin-top: 10px; }
+
+.stats-filter { display: flex; flex-wrap: wrap; align-items: end; gap: 10px; }
+.stats-filter .field { margin: 0; min-width: 0; }
+.stats-filter input { height: 44px; min-width: 0; }
+.stats-filter button { min-height: 44px; }
+.stats-controls .metric-tabs { border-top: 1px solid var(--line); padding-top: 16px; }
+.stats-result { margin-top: 6px; }
+.stats-view { display: grid; grid-template-columns: minmax(0,1fr); gap: 20px; }
+.stats-warning { padding: 12px; border-left: 3px solid #976321; background: #fff5df; color: #654218; }
+.stats-view > .muted, .stats-section .muted { font-size: 14px; }
+.stats-view .stat { min-width: 0; overflow-wrap: anywhere; }
+.stats-view .stat strong { margin-top: 4px; }
+.stats-section { min-width: 0; }
+.stats-section h3 { margin: 0 0 3px; font-size: 17px; }
+.stats-section .panel { margin-top: 10px; }
+.stats-section .table-wrap { max-height: 440px; }
+.stats-section th { position: sticky; top: 0; z-index: 1; }
+.stats-section th, .stats-section td { padding: 10px 15px; font-variant-numeric: tabular-nums; }
+.stats-section .table-wrap:focus-visible { outline: 3px solid #68b98c; outline-offset: -3px; }
+.stats-section th:first-child { left: 0; z-index: 2; }
+.stats-section td:first-child { position: sticky; left: 0; background: white; max-width: 150px; overflow-wrap: anywhere; white-space: normal; }
+.stats-section tbody tr:hover { background: #f4f8f5; }
+.stats-trend .table-wrap { max-height: 342px; }
+.stats-trend th:not(:first-child) { width: 42%; }
+.stats-bar { display: flex; align-items: center; gap: 10px; }
+.stats-bar progress { flex: 1; width: 60px; min-width: 45px; height: 10px; accent-color: var(--green); }
+.stats-bar span { min-width: 3ch; text-align: right; }
+.stats-trend td:last-child progress { accent-color: #416b9d; }
+@media (max-width: 540px) {
+  .stats-filter .field { flex: 1 1 calc(50% - 6px); }
+  .stats-filter button { flex: auto; font-size: 13px; padding: 7px; }
+  .stats-view .cards { gap: 9px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .stats-view .stat { padding: 13px; }
+  .stats-view .stat strong { font-size: 24px; }
+  .stats-section th, .stats-section td { padding: 9px; }
+  .stats-bar { gap: 4px; }
+  .stats-bar progress { width: 35px; min-width: 22px; }
+}

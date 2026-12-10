@@ -147,7 +147,7 @@ test("the native tab bar has three labeled tabs with local icons and the design 
   const app = require("../app.json");
   assert.equal(app.tabBar.custom, undefined);
   assert.deepEqual(app.tabBar.list.map(({ pagePath, text }) => [pagePath, text]), [
-    ["pages/index/index", "首页"], ["pages/leaderboard/index", "排行"], ["pages/design-feedback/index", "设计"],
+    ["pages/index/index", "首页"], ["pages/leaderboard/index", "排行"], ["pages/design-feedback/index", "讨论"],
   ]);
   for (const tab of app.tabBar.list) {
     assert.ok(app.pages.includes(tab.pagePath));
@@ -221,6 +221,8 @@ test("a legacy rank link previews three anonymous ranks before opening the ranki
   const navigation = [];
   const reads = [];
   const items = Array.from({ length: 5 }, (_, index) => ({ userId: `player-${index}`, rank: index + 1, count: 15 - index }));
+  items[0].nickname = "阿鸭１３８ ００１３ ８０００";
+  items[0].phoneNumber = "+12025550123";
   const homeTab = load("utils/home-tab.js");
   const p = page({
     "../../utils/api": {
@@ -235,6 +237,8 @@ test("a legacy rank link previews three anonymous ranks before opening the ranki
   await p.onShow();
   assert.deepEqual(reads, [["all", "invites", "none"]]);
   assert.deepEqual(Array.from(p.data.rankPreview.items, row => row.rank), [1, 2, 3]);
+  assert.equal(p.data.rankPreview.items[0].nickname, "阿鸭****8000");
+  assert.equal(p.data.rankPreview.items[0].phoneNumber, undefined);
   assert.deepEqual(navigation, []);
   assert.equal(homeTab.takeBoard(), null);
 
@@ -247,4 +251,22 @@ test("a legacy rank link previews three anonymous ranks before opening the ranki
   assert.equal(homeTab.takeBoard(), null);
   assert.equal(p.data.rankPreview, null);
   assert.equal(reads.length, 1);
+});
+
+test("a guest opens the score week directly and a failed tab switch cancels that request", () => {
+  const home = load("utils/home-tab.js");
+  const tabs = [];
+  const p = page({
+    "../../utils/api": {}, "../../utils/session": { load: () => null },
+    "../../utils/home-tab": home, "../../utils/binding-image": {},
+  }, { wx: { switchTab: opts => tabs.push(opts), showToast() {} } });
+  p.openWeeklyBoard();
+  assert.equal(tabs[0].url, home.BOARD_PATH);
+  assert.deepEqual({ ...home.takeBoard() }, { metric: "score", period: "week" });
+  p.openWeeklyBoard();
+  tabs[1].fail();
+  assert.equal(home.takeBoard(), null);
+  p.setData({ singlePage: true });
+  p.openWeeklyBoard();
+  assert.equal(tabs.length, 2);
 });

@@ -3,7 +3,7 @@ const session = require("./session");
 const request = require("./request");
 const { ApiError } = require("./transport");
 
-const FALLBACK_AVATAR = "/assets/maya-programmer.png";
+const FALLBACK_AVATAR = "/assets/workshop/maya-programmer.png";
 const MAX_BYTES = 2097152;
 const avatarPrefix = config.API_BASE.replace(/\/$/, "") + "/avatars/";
 const cosOrigin = typeof config.AVATAR_COS_ORIGIN === "string" &&
@@ -16,6 +16,20 @@ function nickname(value) {
   const result = value.trim();
   if (!result || Array.from(result).length > 24) throw new Error("请输入 1 至 24 个字的昵称");
   return result;
+}
+
+// Older boards can contain a phone number in a public nickname, including
+// full-width digits and separators copied from a contacts app.
+function boardNickname(value) {
+  if (typeof value !== "string") return "玩家";
+  const name = value.trim().replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g, "");
+  // Mirror the API's international and mainland mobile patterns. Keep short
+  // player numbers, years and other ordinary numeric nicknames intact.
+  const gap = "[\\s().（）．·‐‑‒–—―﹣－-]*";
+  const digit = "[0-9０-９]";
+  const phone = new RegExp("[+＋]" + gap + "[1-9１-９](?:" + gap + digit + "){6,14}|" +
+    "[1１]" + gap + "[3-9３-９](?:" + gap + digit + "){9}", "g");
+  return name.replace(phone, raw => "****" + raw.normalize("NFKC").replace(/\D/g, "").slice(-4)) || "玩家";
 }
 
 function validAvatarUrl(value) {
@@ -142,4 +156,4 @@ async function uploadAvatar(filePath, nextNickname, context = {}) {
   }
 }
 
-module.exports = { nickname, avatarSrc, readUser, inspectAvatar, uploadAvatar, removeTemp, FALLBACK_AVATAR };
+module.exports = { nickname, boardNickname, avatarSrc, readUser, inspectAvatar, uploadAvatar, removeTemp, FALLBACK_AVATAR };

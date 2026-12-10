@@ -1,0 +1,1 @@
+.postcard { position: fixed; left: -600px; top: 0; width: 500px; height: 500px; pointer-events: none; }

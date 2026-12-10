@@ -31,16 +31,19 @@
   <view class="community-header">
     <view class="board-hero">
       <view class="hero-avatar" aria-hidden="{{true}}">
-        <image class="hero-duck" src="/assets/maya-feedback.png" mode="aspectFit" />
+        <image class="hero-duck" src="/assets/workshop/maya-feedback.png" mode="aspectFit" />
       </view>
       <view class="hero-copy">
-        <view class="hero-title" aria-role="heading">码鸭设计社区</view>
-        <view class="hero-description">游戏设计与玩家反馈</view>
+        <view class="hero-title" aria-role="heading">码鸭讨论区</view>
       </view>
+      <button wx:if="{{!singlePage && canPost && hasGroupQr}}" class="join-design-group" bindtap="openDesignGroup" aria-label="加入游戏设计群" disabled="{{submitting || !!votingId}}">加群</button>
       <button class="header-search" bindtap="toggleSearch" aria-label="{{searchOpen ? '收起搜索' : '搜索留言'}}" aria-expanded="{{searchOpen}}">
         <image class="header-search-icon" src="/assets/board-search.png" mode="aspectFit" aria-hidden="{{true}}" />
         <text>搜索</text>
       </button>
+    </view>
+    <view wx:if="{{!singlePage && canPost && wecomJoinGroupUrl}}" class="group-join-row">
+      <wecom-join-group url="{{wecomJoinGroupUrl}}" contact-text="加入群聊" />
     </view>
     <view wx:if="{{searchOpen}}" class="search-row">
       <input class="search-input" value="{{searchDraft}}" placeholder="标题、昵称或完整手机号" placeholder-class="search-placeholder" aria-label="搜索标题、昵称或完整手机号" maxlength="120" confirm-type="search" bindinput="inputSearch" bindconfirm="search" />
@@ -63,7 +66,7 @@
     <official-announcements wx:if="{{tab === 'official'}}" id="community-announcements" compact="{{true}}" focus-id="{{announcementFocusId}}" />
     <view wx:if="{{tab === 'public' && !searchOpen && !searchQuery && !searching && !searchError && !composerOpen}}" class="community-news">
       <button class="news-banner" data-tab="official" bindtap="selectTab" aria-label="查看官方通告">
-        <image class="news-fallback-art" src="/assets/maya-feedback.png" mode="aspectFit" aria-hidden="{{true}}" />
+        <image class="news-fallback-art" src="/assets/workshop/maya-feedback.png" mode="aspectFit" aria-hidden="{{true}}" />
         <image class="news-art" src="/assets/design-news-banner.jpg" mode="aspectFill" aria-hidden="{{true}}" />
         <view class="news-banner-copy">
           <text class="news-banner-title">官方通告</text>
@@ -94,7 +97,7 @@
       </view>
     </block>
     <view wx:if="{{tab !== 'official' && state === 'loading'}}" class="board-state state-copy">
-      <text wx:if="{{!searching}}" aria-role="status">正在打开留言板…</text>
+      <text wx:if="{{!searching}}" aria-role="status">正在打开讨论区…</text>
     </view>
     <view wx:elif="{{tab !== 'official' && state === 'failed'}}" class="board-state">
       <view class="state-copy" aria-role="alert">{{error}}</view>
@@ -138,7 +141,7 @@
         </view>
         <view wx:if="{{error}}" class="form-error" aria-role="alert">{{error}}</view>
       </view>
-      <view wx:elif="{{!canPost && !singlePage && tab === 'public'}}" class="participation-note">
+      <view wx:elif="{{!canPost && !singlePage && tab === 'public'}}" id="participation" class="participation-note">
         <text>绑定眼镜后可留言和回复</text>
         <button class="text-action" bindtap="goHome">去绑定</button>
       </view>
@@ -146,14 +149,17 @@
       <view wx:if="{{voteError}}" class="form-error" aria-role="alert">{{voteError}}</view>
       <view wx:if="{{tab !== 'official' && deleteError}}" class="form-error" aria-role="alert">{{deleteError}}</view>
       <block wx:if="{{tab === 'public'}}">
+        <view wx:if="{{neighborGuide && !neighborGuide.first && !composerOpen}}" id="neighbor-start" class="neighbor-guide" aria-role="status">{{nextCursor ? '往下加载，选其他玩家的主题回复。' : '暂时没有其他玩家的主题，稍后再来看看。'}}</view>
         <view wx:if="{{!items.length && !searching && !searchError}}" class="feed-empty" aria-role="status">{{searchQuery ? '没有符合条件的留言' : (browseCategory === 'all' ? '暂无公开留言' : '这个分类暂无留言')}}</view>
         <view wx:for="{{items}}" wx:for-item="note" wx:key="id" class="posted-note">
+          <view wx:if="{{neighborGuide && neighborGuide.first === note.id && !composerOpen}}" id="neighbor-start" class="neighbor-guide" aria-role="status">选其他玩家的主题聊两句。回复公开后，回图鉴查看进度。</view>
           <template is="author" data="{{note: note}}" />
           <view class="posted-title" aria-role="heading">{{note.titleLabel}}</view>
           <text class="posted-copy {{note.canExpand && !expandedPosts[note.id] ? 'posted-copy-collapsed' : ''}}" user-select="{{true}}">{{note.canExpand && !expandedPosts[note.id] ? note.previewContent : note.content}}</text>
           <button wx:if="{{note.canExpand}}" class="text-action expand-post" data-id="{{note.id}}" bindtap="togglePostContent" aria-expanded="{{!!expandedPosts[note.id]}}" aria-label="{{(expandedPosts[note.id] ? '收起《' : '查看全文《') + note.titleLabel + '》'}}">{{expandedPosts[note.id] ? '收起' : '全文'}}</button>
           <view class="thread-actions">
             <template is="reactions" data="{{note: note, votingId: votingId, submitting: submitting, singlePage: singlePage}}" />
+            <button wx:if="{{neighborGuide && canPost && !composerOpen && !note.repliesOpen && !neighborGuide.own[note.id]}}" class="text-action neighbor-reply" data-id="{{note.id}}" bindtap="selectReply" disabled="{{submitting || !!votingId || !!deletingId}}" aria-label="{{'回复《' + note.titleLabel + '》'}}">写回复</button>
             <button class="text-action icon-action reply-toggle {{note.repliesOpen ? 'reply-toggle-open' : ''}}" data-id="{{note.id}}" bindtap="toggleReplies" aria-label="{{(note.repliesOpen ? '收起回复，' : '查看回复，') + note.replyCount + ' 条'}}" aria-expanded="{{note.repliesOpen}}">
               <image class="action-icon" src="/assets/board-reply.png" mode="aspectFit" aria-hidden="{{true}}" />
               <text>{{note.replyCount}}</text>
@@ -182,6 +188,10 @@
         </view>
       </block>
       <block wx:elif="{{tab === 'mine'}}">
+        <view wx:if="{{!singlePage && mine.length && !composerOpen}}" class="album-link">
+          <text wx:if="{{albumHint}}" aria-role="status">{{albumHint.text}}</text>
+          <button class="text-action" bindtap="visitAlbum" disabled="{{submitting}}">回工位看图鉴 ›</button>
+        </view>
         <view wx:if="{{!mine.length}}" class="feed-empty" aria-role="status">暂无投稿</view>
         <view wx:for="{{mine}}" wx:key="id" class="posted-note">
           <view class="posted-heading post-review-heading">
@@ -197,5 +207,18 @@
         </view>
       </block>
     </block>
+  </view>
+
+  <view wx:if="{{!singlePage && canPost && designGroupOpen}}" class="design-group-overlay">
+    <view class="design-group-shade" bindtap="closeDesignGroup" aria-hidden="{{true}}"></view>
+    <view class="design-group-dialog" aria-role="dialog" aria-label="加入游戏设计群">
+      <view class="design-group-title">加入游戏设计群</view>
+      <block wx:if="{{designGroupImage && !designGroupQrError}}">
+        <image class="design-group-code" src="{{designGroupImage}}" mode="widthFix" show-menu-by-longpress="{{true}}" bindtap="previewDesignGroupCode" binderror="designGroupQrLoadError" aria-label="企业微信群二维码，长按识别或点击放大" />
+        <view class="state-copy">长按识别二维码，或用微信扫一扫。</view>
+      </block>
+      <view wx:elif="{{designGroupQrError}}" class="state-copy" role="status">二维码暂时加载失败，请稍后再试。</view>
+      <button class="design-group-close" bindtap="closeDesignGroup">关闭</button>
+    </view>
   </view>
 </view>

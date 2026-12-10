@@ -1,3 +1,4 @@
+import { statisticsRange, type adminStatistics } from './admin-statistics.ts';
 import { playEvent } from './play-events.ts';
 import { challengeInput } from './weekly-challenge.ts';
 import { titleInput } from './achievements.ts';
@@ -19,7 +20,7 @@ export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' 
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
 export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'remove' | 'react' | 'queue' | 'retry' | 'decide'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions; gameplayTelemetry?: Pick<GameplayTelemetryStore, 'save'> }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions; gameplayTelemetry?: Pick<GameplayTelemetryStore, 'save'>; statistics?: (range: ReturnType<typeof statisticsRange>) => ReturnType<typeof adminStatistics> }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -711,6 +712,13 @@ export function createApp(o: AppOptions) {
   }));
   route('post', '/admin/logout', async (req, res) => { const s = await admin(req); await o.store.revoke(s.hash); setAdminCookie(res, '', 0); return { ok: true }; });
   route('get', '/admin/overview', async req => { await admin(req); return o.store.overview(); });
+  route('get', '/admin/statistics', async req => {
+    const session = await admin(req);
+    const range = statisticsRange(req.query);
+    await o.tickets.limit('admin-statistics:' + (session.userId || session.hash), 12, 60);
+    if (!o.statistics) throw new ApiError(503, 'STATISTICS_UNAVAILABLE', '统计暂不可用');
+    return o.statistics(range);
+  });
   route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...presentUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt })) }; });
   route('get', '/admin/runs', async req => {
     await admin(req); return { items: (await o.store.runs(limitParam(req.query.limit, 100, 100))).map(r => withAvatar({ id: r.id, userId: r.userId, nickname: r.nickname, score: r.score, status: r.status, createdAt: r.createdAt, avatarUrl: r.avatarUrl })) };

@@ -58,7 +58,7 @@ function pollFixture(api, options = {}) {
     Date: { now: () => time, parse: Date.parse },
     setInterval(fn) { interval = fn; return fn; },
     clearInterval(id) { if (id === interval) interval = undefined; },
-    wx: { showShareMenu() {}, showModal(value) { modal = value; } },
+    wx: { showShareMenu() {}, showModal(value) { modal = value; }, pageScrollTo: options.pageScrollTo },
   }, options.session);
   p.syncIdentity();
   return {
@@ -84,7 +84,7 @@ const selectedCandidate = item => ({ currentTarget: { dataset: { requestId: item
 test("the secure QR gives way to scanned numbers and confirms only the selected request", async () => {
   const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
   const qrGate = template.match(
-    /<block wx:if="{{([^}]+)}}">\s*<button[^>]*bindtap="toggleLegacyBindingCode".*?<\/button>\s*<block wx:if="{{([^}]+)}}">.*?<image class="qr-image"/s
+    /<block wx:if="{{([^}]+)}}">\s*<block wx:if="{{([^}]+)}}">\s*<view class="comic-copy">.*?<image class="qr-image".*?<button[^>]*bindtap="toggleLegacyBindingCode"[^>]*>.*?<\/button>\s*<\/block>/s
   );
   assert.ok(qrGate, "the scan options and binding QR share a fallback gate");
 
@@ -366,7 +366,11 @@ test("a guest sees the three-page binding comic without generating a code", asyn
   assert.equal(p.data.bindingComicPage, 0);
   p.previousBindingComicPage();
   assert.equal(p.data.bindingComicPage, 0);
+  assert.equal(p.data.bindingHelpOpen, false);
+  p.toggleBindingHelp();
+  assert.equal(p.data.bindingHelpOpen, true);
   p.nextBindingComicPage();
+  assert.equal(p.data.bindingHelpOpen, false);
   assert.equal(p.data.bindingComicPage, 1);
   p.nextBindingComicPage();
   p.nextBindingComicPage();
@@ -912,4 +916,71 @@ test("a pending unlink cannot turn a different bound account's home card into a 
   assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.bindingComicVisible, false);
   assert.notEqual(p.data.notice, "已解除眼镜绑定");
+});
+
+test("a confirmed binding returns to the visible group once, without moving returning players", () => {
+  const scrolls = [], rendered = [];
+  const p = page({
+    "../../utils/api": {}, "../../utils/session": { load: () => null }, "../../utils/binding-image": {},
+  }, { wx: { pageScrollTo: opts => scrolls.push({ ...opts }) } });
+  p.setData({ user: { id: "u1" }, wecomJoinGroupUrl: "https://work.weixin.qq.com/gm/test" });
+  p.setData = (patch, done) => { Object.assign(p.data, patch); if (done) rendered.push(done); };
+  const flush = () => rendered.splice(0).forEach(done => done());
+  p.setBindingStatus(true, "device");
+  flush();
+  assert.equal(scrolls.length, 0);
+  p.setBindingStatus(false, null);
+  p.setBindingStatus(true, "device");
+  assert.equal(scrolls.length, 0);
+  flush();
+  p.setBindingStatus(true, "device");
+  flush();
+  assert.deepEqual(scrolls, [{ scrollTop: 0, duration: 0 }]);
+  p.setBindingStatus(false, null);
+  p.setBindingStatus(true, "rokid");
+  p._active = false;
+  flush();
+  assert.equal(scrolls.length, 1);
+});
+
+test("binding polling reveals the group above a received card without waiting for another page visit", async () => {
+  let bound = false;
+  const scrolls = [];
+  const { p, startBinding, tick } = pollFixture({
+    me: async () => ({ ...bindingStatus(false), deviceBound: bound }),
+  }, { pageScrollTo: options => scrolls.push([options.scrollTop, p.data.glassesBound, p.data.bindingComicVisible]) });
+  p.setData = (patch, rendered) => { Object.assign(p.data, patch); rendered?.(); };
+  p.setData({ wecomJoinGroupUrl: "configured", receivedShareCode: "a".repeat(32) });
+  await startBinding();
+  assert.deepEqual(scrolls, []);
+  bound = true;
+  await tick(2000);
+  assert.deepEqual(scrolls, [[0, true, false]]);
+  await p.refreshIdentity();
+  assert.equal(scrolls.length, 1);
+  p.onHide();
+});
+
+test("a remote unlink returns to binding and the owner can still remove their public outfit", async () => {
+  let dialog;
+  const writes = [];
+  const p = pageFixture({
+    me: async () => ({ ...bindingStatus(true), hasPublicOutfit: true }),
+    equipTitle: async id => { writes.push(id); return { titleId: null }; },
+  }, undefined, { wx: { showModal: opts => { dialog = opts; } } });
+  p.syncIdentity();
+  await p.refreshIdentity();
+  p.workshopUnbound({ detail: { owner: "another-account" } });
+  assert.equal(p.data.glassesBound, true);
+  p.workshopUnbound({ detail: { owner: "u1" } });
+  assert.equal(p.data.glassesBound, false);
+  assert.equal(p.data.bindingComicVisible, true);
+  assert.equal(p.data.profileStats.hasPublicOutfit, true);
+  p.removePublicOutfit();
+  await dialog.success({ confirm: false });
+  assert.deepEqual(writes, []);
+  p.removePublicOutfit();
+  await dialog.success({ confirm: true });
+  assert.deepEqual(writes, [null]);
+  assert.equal(p.data.profileStats.hasPublicOutfit, false);
 });

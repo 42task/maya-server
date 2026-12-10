@@ -1,6 +1,7 @@
 const homeTab = require("../../utils/home-tab");
 
 Component({
+  properties: { onBoard: Boolean },
   data: { boardOpening: false, boardError: "" },
 
   lifetimes: {
