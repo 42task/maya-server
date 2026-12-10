@@ -287,6 +287,7 @@ test("a visitor or Moments viewer reads only the anonymous board without a perso
     assert.equal(pending.length, 1);
     assert.equal(pending[0].options.auth, "none");
     assert.equal(pending[0].options.includeSelf, undefined);
+    assert.equal(pending[0].options.includeContacts, undefined);
     pending[0].resolve(response("all", 42));
     await opening;
     assert.equal(p.data.me, null);
@@ -301,15 +302,20 @@ test("an expired bearer falls back to anonymous ranks without exposing the previ
   assert.equal(pending[0].options.auth, "optional");
   assert.equal(pending[0].options.recoverSession, false);
   assert.equal(pending[0].options.includeSelf, true);
+  assert.equal(pending[0].options.includeContacts, true);
   pending[0].reject(Object.assign(new Error("expired"), { status: 401 }));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(pending[1].options.auth, "none");
   assert.equal(pending[1].options.includeSelf, undefined);
-  pending[1].resolve(response("week", 66));
+  assert.equal(pending[1].options.includeContacts, undefined);
+  pending[1].resolve({ ...response("week", 66), canCallPlayers: true,
+    items: [{ ...response("week", 66).items[0], phoneNumber: sampleNumber }] });
   await loading;
   assert.equal(p.data.me, null);
   assert.equal(p.data.selfUserId, "");
   assert.equal(p.data.rankItems[0].score, 66);
+  assert.equal(p.data.canCallPlayers, false);
+  assert.equal(p.data.rankItems[0].phoneNumber, undefined);
 });
 
 test("an older token response cannot overwrite a newer view for the same account", async () => {
@@ -364,9 +370,10 @@ test("the private player phone lookup posts the selected ranking filters without
   ]]);
 });
 
-const rankedPlayer = { userId: "2", nickname: "玩家乙", rank: 1, score: 30 };
-const rankTap = (user = rankedPlayer.userId) => ({ currentTarget: { dataset: { user } } });
 const sampleNumber = "+12025550100";
+const anotherNumber = "+12025550101";
+const rankedPlayer = { userId: "2", nickname: "玩家乙", rank: 1, score: 30, phoneNumber: sampleNumber };
+const rankTap = (user = rankedPlayer.userId) => ({ currentTarget: { dataset: { user } } });
 
 function callFixture(options = {}) {
   const modals = [], lookups = [], calls = [], toasts = [];
@@ -388,18 +395,26 @@ async function showCallBoard(view, result) {
   await opening;
 }
 
-test("Root confirms a visible player before looking up their number and opening the dialer", async () => {
+test("Root sees the player number and must confirm it before opening the dialer", async () => {
   const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
-  assert.match(template, /<button wx:if="{{canCallPlayers && item\.userId !== selfUserId}}"[\s\S]*?bindtap="callRankPlayer"/);
+  const phoneButton = template.match(/<button wx:if="{{([^}]+)}}" class="rank-phone"[\s\S]*?<\/button>/);
+  assert.ok(phoneButton);
+  assert.match(phoneButton[0], /bindtap="callRankPlayer"[\s\S]*>{{item\.phoneNumber}}<\/button>/);
+  assert.doesNotMatch(template, /<button[^>]*class="rank-row/);
   const view = callFixture();
   await showCallBoard(view, { canCallPlayers: true });
   assert.equal(view.p.data.privateView, false, "Root can call even without a private rank");
   assert.equal(view.p.data.canCallPlayers, true);
+  const item = view.p.data.rankItems[0];
+  assert.equal(item.phoneNumber, sampleNumber);
+  assert.equal(runInNewContext(phoneButton[1], { ...view.p.data, item }), true);
+  assert.equal(runInNewContext(phoneButton[1], { ...view.p.data, item, canCallPlayers: false }), false);
 
   const calling = view.p.callRankPlayer(rankTap());
   await view.p.callRankPlayer(rankTap());
   assert.equal(view.modals.length, 1);
   assert.match(view.modals[0].content, /玩家乙/);
+  assert.ok(view.modals[0].content.includes(sampleNumber));
   assert.equal(view.lookups.length, 0);
   assert.equal(view.calls.length, 0);
   assert.equal(view.p.data.callingPlayer, true);
@@ -409,7 +424,7 @@ test("Root confirms a visible player before looking up their number and opening 
   view.lookups[0].resolve({ phoneNumber: sampleNumber });
   await calling;
   assert.deepEqual(view.calls, [sampleNumber]);
-  assert.equal(JSON.stringify(view.p.data).includes(sampleNumber), false);
+  assert.equal(view.p.data.rankItems[0].phoneNumber, sampleNumber);
   assert.equal(view.p.data.callingPlayer, false);
 
   const canceled = view.p.callRankPlayer(rankTap());
@@ -420,7 +435,7 @@ test("Root confirms a visible player before looking up their number and opening 
   assert.equal(view.p.data.callingPlayer, false);
 });
 
-test("only Root can call another visible player, even if an anonymous response provides the flag", async () => {
+test("only Root sees verified numbers and can call visible players other than themselves", async () => {
   for (const [options, board] of [
     [{}, { privateView: true }],
     [{ identity: null }, { canCallPlayers: true }],
@@ -429,17 +444,30 @@ test("only Root can call another visible player, even if an anonymous response p
     const view = callFixture(options);
     await showCallBoard(view, board);
     assert.equal(view.p.data.canCallPlayers, false);
+    assert.equal(view.p.data.items[0].phoneNumber, undefined);
+    assert.equal(view.p.data.rankItems[0].phoneNumber, undefined);
     await view.p.callRankPlayer(rankTap());
     assert.equal(view.modals.length, 0);
   }
   const view = callFixture();
-  await showCallBoard(view, { canCallPlayers: true, items: [
-    rankedPlayer, response("week", 20).items[0], { userId: "3", rank: 3, score: 18 },
-    { userId: "4", rank: 4, score: 16 }
+  const self = { ...response("week", 20).items[0], phoneNumber: anotherNumber };
+  await showCallBoard(view, { canCallPlayers: true, me: self, items: [
+    rankedPlayer, self, { userId: "3", rank: 3, score: 18, phoneNumber: "not-verified" },
+    { userId: "4", rank: 4, score: 16, phoneNumber: anotherNumber }
   ] });
+  assert.equal(view.p.data.me.phoneNumber, undefined);
+  assert.equal(view.p.data.rankItems[1].phoneNumber, undefined);
+  assert.equal(view.p.data.rankItems[2].phoneNumber, undefined);
   await view.p.callRankPlayer(rankTap("u1"));
+  await view.p.callRankPlayer(rankTap("3"));
   await view.p.callRankPlayer(rankTap("4"));
   assert.equal(view.modals.length, 0);
+  view.p.toggleBoardExpanded();
+  const call = view.p.callRankPlayer(rankTap("4"));
+  assert.ok(view.modals[0].content.includes(anotherNumber));
+  view.modals[0].success({ confirm: false });
+  await call;
+  assert.equal(view.lookups.length, 0);
 });
 
 test("a changed ranking, a hidden page or a different session discards a pending call", async () => {
@@ -447,6 +475,7 @@ test("a changed ranking, a hidden page or a different session discards a pending
   await showCallBoard(changed, { canCallPlayers: true });
   const staleConfirmation = changed.p.callRankPlayer(rankTap());
   const replacement = changed.p.selectBoardPeriod(change("all"));
+  assert.equal(changed.p.data.rankItems.length, 0);
   changed.modals[0].success({ confirm: true });
   await staleConfirmation;
   assert.equal(changed.lookups.length, 0);
@@ -467,25 +496,34 @@ test("a changed ranking, a hidden page or a different session discards a pending
     await calling;
     assert.equal(view.calls.length, 0);
     assert.equal(view.toasts.length, 0);
+    assert.equal(JSON.stringify(view.p.data).includes(sampleNumber), false);
   }
 });
 
-test("a revoked or missing phone lookup never calls and shows concise feedback", async () => {
-  const view = callFixture();
-  await showCallBoard(view, { canCallPlayers: true });
+test("a changed, missing or revoked phone is hidden and never dialed", async () => {
   for (const [status, message] of [
+    [200, "号码已变更，请刷新排行榜"],
     [404, "暂无可拨打的已验证手机号"],
+    [401, "拨号权限已失效，请刷新排行榜"],
     [403, "拨号权限已失效，请刷新排行榜"],
   ]) {
+    const view = callFixture();
+    await showCallBoard(view, { canCallPlayers: true, items: [
+      rankedPlayer, { userId: "3", rank: 2, score: 18, phoneNumber: anotherNumber }
+    ] });
     const calling = view.p.callRankPlayer(rankTap());
-    view.modals.at(-1).success({ confirm: true });
+    view.modals[0].success({ confirm: true });
     await new Promise(resolve => setImmediate(resolve));
-    view.lookups.at(-1).reject(Object.assign(new Error("details"), { status }));
+    if (status === 200) view.lookups[0].resolve({ phoneNumber: anotherNumber });
+    else view.lookups[0].reject(Object.assign(new Error("details"), { status }));
     await calling;
     assert.equal(view.calls.length, 0);
     assert.equal(view.toasts.at(-1), message);
+    assert.equal(view.p.data.rankItems[0].phoneNumber, undefined);
+    const stillAuthorized = status === 200 || status === 404;
+    assert.equal(view.p.data.canCallPlayers, stillAuthorized);
+    assert.equal(view.p.data.rankItems[1].phoneNumber, stillAuthorized ? anotherNumber : undefined);
+    await view.p.callRankPlayer(rankTap());
+    assert.equal(view.modals.length, 1);
   }
-  assert.equal(view.p.data.canCallPlayers, false);
-  await view.p.callRankPlayer(rankTap());
-  assert.equal(view.modals.length, 2);
 });

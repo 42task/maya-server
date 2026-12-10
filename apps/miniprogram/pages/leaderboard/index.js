@@ -6,9 +6,14 @@ const homeTab = require("../../utils/home-tab");
 
 const periods = ["week", "all"];
 const signedInRead = { auth: "optional", recoverSession: false };
-const privateBoardRead = { ...signedInRead, includeSelf: true };
+const privateBoardRead = { ...signedInRead, includeSelf: true, includeContacts: true };
 const anonymousRead = { auth: "none" };
 const preview = options => typeof invites.isPreview === "function" && invites.isPreview(options);
+const isPhoneNumber = value => typeof value === "string" && /^\+[1-9]\d{6,14}$/.test(value);
+
+function withoutPhoneNumber({ phoneNumber, ...rank }) {
+  return rank;
+}
 
 function matchesIdentity(identity) {
   const current = session.load();
@@ -137,11 +142,17 @@ Page({
       if (!current()) return;
       if (!result || result.period !== boardPeriod || (result.metric !== boardMetric && !(boardMetric === "score" && result.metric === undefined)) ||
           !Array.isArray(result.items)) throw new Error("排行榜响应无效，请重试");
-      const items = result.items.map(item => ({ ...item, avatarSrc: profile.avatarSrc(item.avatarUrl) }));
       const canCallPlayers = Boolean(selfUserId && result.canCallPlayers === true);
+      const items = result.items.map(item => {
+        const rank = { ...withoutPhoneNumber(item), avatarSrc: profile.avatarSrc(item.avatarUrl) };
+        if (canCallPlayers && item.userId !== selfUserId && isPhoneNumber(item.phoneNumber)) {
+          rank.phoneNumber = item.phoneNumber;
+        }
+        return rank;
+      });
       this._callViewer = canCallPlayers ? identity : null;
       this.setData({ items, rankItems: this.data.boardExpanded ? items : items.slice(0, 3), selfUserId,
-        me: selfUserId && result.me?.userId === selfUserId ? result.me : null,
+        me: selfUserId && result.me?.userId === selfUserId ? withoutPhoneNumber(result.me) : null,
         privateView: Boolean(selfUserId && result.privateView === true), canCallPlayers });
     } catch (error) {
       if (current()) this.setData({ boardError: error.message || "排行榜暂时不可用" });
@@ -150,46 +161,65 @@ Page({
     }
   },
 
+  hidePlayerPhones(userId) {
+    if (!userId) this._callViewer = null;
+    const items = this.data.items.map(item => !userId || item.userId === userId ? withoutPhoneNumber(item) : item);
+    this.setData({ items, rankItems: this.data.boardExpanded ? items : items.slice(0, 3),
+      canCallPlayers: Boolean(userId && this.data.canCallPlayers) });
+  },
+
+  hasCurrentCallViewer(identity) {
+    if (!identity || this._callViewer !== identity) return false;
+    if (matchesIdentity(identity)) return true;
+    this.hidePlayerPhones();
+    return false;
+  },
+
   async callRankPlayer(event) {
     const { user } = event.currentTarget.dataset;
     const identity = this._callViewer;
-    if (!this._active || this.data.singlePage || !identity || this._playerCall ||
-        user === identity.user.id || !matchesIdentity(identity)) return;
+    if (!this._active || this.data.singlePage || this._playerCall || !this.hasCurrentCallViewer(identity) ||
+        user === identity.user.id) return;
     const player = this.data.rankItems.find(item => item.userId === user);
-    if (!player) return;
+    if (!isPhoneNumber(player?.phoneNumber)) return;
 
     const { boardMetric, boardPeriod } = this.data;
     const revision = this._boardRevision;
     const attempt = {};
     const current = () => this._playerCall === attempt && this._active && !this.data.singlePage &&
-      this._callViewer === identity && revision === this._boardRevision && matchesIdentity(identity) &&
-      this.data.rankItems.some(item => item.userId === user);
+      revision === this._boardRevision && this.hasCurrentCallViewer(identity) &&
+      this.data.rankItems.some(item => item.userId === user && item.phoneNumber === player.phoneNumber);
     this._playerCall = attempt;
     this.setData({ callingPlayer: true });
     try {
       const confirmed = await new Promise(resolve => wx.showModal({
         title: "拨打电话",
-        content: "要拨打「" + (player.nickname || "玩家") + "」的电话吗？",
+        content: "要拨打「" + (player.nickname || "玩家") + "」的电话 " + player.phoneNumber + " 吗？",
         confirmText: "拨打",
         success: result => resolve(result.confirm === true),
         fail: () => resolve(false)
       }));
-      if (!confirmed || !current()) return;
-      const { phoneNumber } = await api.leaderboardPlayerPhone(user, boardMetric, boardPeriod);
+      if (!current() || !confirmed) return;
+      const result = await api.leaderboardPlayerPhone(user, boardMetric, boardPeriod);
       if (!current()) return;
-      if (typeof phoneNumber !== "string" || !/^\+[1-9]\d{6,14}$/.test(phoneNumber)) {
-        wx.showToast({ title: "暂无可拨打的已验证手机号", icon: "none" });
+      const phoneNumber = result?.phoneNumber;
+      if (phoneNumber !== player.phoneNumber) {
+        this.hidePlayerPhones(user);
+        wx.showToast({ title: isPhoneNumber(phoneNumber) ? "号码已变更，请刷新排行榜" : "暂无可拨打的已验证手机号",
+          icon: "none" });
         return;
       }
       await new Promise((resolve, reject) => wx.makePhoneCall({ phoneNumber, success: resolve, fail: reject }));
     } catch (error) {
       if (!current() || /cancel/i.test(error?.errMsg || "")) return;
       if (error?.status === 401 || error?.status === 403) {
-        this._callViewer = null;
-        this.setData({ canCallPlayers: false });
+        this.hidePlayerPhones();
         wx.showToast({ title: "拨号权限已失效，请刷新排行榜", icon: "none" });
+      } else if (error?.status === 404) {
+        this.hidePlayerPhones(user);
+        wx.showToast({ title: "暂无可拨打的已验证手机号", icon: "none" });
       } else {
-        wx.showToast({ title: error?.status === 404 ? "暂无可拨打的已验证手机号" : "暂时无法拨号", icon: "none" });
+        wx.showToast({ title: "暂时无法拨号", icon: "none" });
       }
     } finally {
       if (this._playerCall === attempt) {

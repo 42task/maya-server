@@ -124,16 +124,29 @@ export class AdminLoginStore {
     await this.requireAdmin(this.pool, appId, userId);
   }
 
-  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
-    app(appId); user(callerId); user(targetId);
-    // Read the target and the caller's still-active grant in one statement.
-    const row = (await this.rows(this.pool, `SELECT target.phone FROM game_admin_authority a
+  async leaderboardPlayerPhones(appId: string, callerId: string, targetIds: readonly string[]): Promise<Map<string, string>> {
+    app(appId); user(callerId);
+    const phones = new Map<string, string>();
+    if (!targetIds.length) return phones;
+    for (const targetId of targetIds) user(targetId);
+    const placeholders = targetIds.map(() => '?').join(',');
+    // Read the verified targets and the caller's still-active grant in one statement.
+    const rows = await this.rows(this.pool, `SELECT target.id, target.phone FROM game_admin_authority a
       JOIN game_user caller ON caller.id=a.user_id AND caller.appid=a.appid
-      JOIN game_user target ON target.id=? AND target.appid=a.appid AND target.id<>caller.id
+      JOIN game_user target ON target.appid=a.appid AND target.id<>caller.id
       WHERE a.appid=? AND a.user_id=? AND a.active=1
         AND caller.phone IS NOT NULL AND caller.phone_verified_at IS NOT NULL
-        AND target.phone IS NOT NULL AND target.phone_verified_at IS NOT NULL`, [targetId, appId, callerId]))[0];
-    return typeof row?.phone === 'string' ? normalizePhone(row.phone) : null;
+        AND target.phone IS NOT NULL AND target.phone_verified_at IS NOT NULL
+        AND target.id IN (${placeholders})`, [appId, callerId, ...targetIds]);
+    for (const row of rows) {
+      const phone = typeof row.phone === 'string' ? normalizePhone(row.phone) : null;
+      if (phone) phones.set(String(row.id), phone);
+    }
+    return phones;
+  }
+
+  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
+    return (await this.leaderboardPlayerPhones(appId, callerId, [targetId])).get(targetId) ?? null;
   }
 
   async revokeAdmin(appId: string, userId: string): Promise<void> {

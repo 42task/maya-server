@@ -78,4 +78,13 @@ test("分享接口保留公开预览的匿名模式，点赞提交空正文并�
   assert.equal(signedInQuery.get("includeSelf"), "true");
   assert.equal(calls[3].options.auth, "optional");
   assert.equal(calls[3].options.recoverSession, false);
+  assert.equal(signedInQuery.has("includeContacts"), false);
+  await api.leaderboard("all", "score", { includeSelf: true, includeContacts: true, auth: "optional" });
+  const contactQuery = new URL("https://example.test" + calls[4].path).searchParams;
+  assert.equal(contactQuery.get("includeSelf"), "true");
+  assert.equal(contactQuery.get("includeContacts"), "true");
+  assert.equal(Object.hasOwn(calls[4].options, "includeContacts"), false);
+  await api.leaderboard("all", "score", { includeSelf: true, includeContacts: true, auth: "none" });
+  const anonymousQuery = new URL("https://example.test" + calls[5].path).searchParams;
+  assert.equal(anonymousQuery.has("includeContacts"), false);
 });

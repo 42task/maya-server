@@ -531,8 +531,16 @@ export function createApp(o: AppOptions) {
     const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period, includeSelfForAppId)
       : await o.store.inviteLeaderboard(userId, limit, period, includeSelfForAppId);
     const canCallPlayers = Boolean(userId && includeSelfForAppId && await hasLeaderboardCallPermission(userId));
+    const repository = o.adminLogin?.repository;
+    const phones = repository && userId && canCallPlayers && req.query.includeContacts === 'true'
+      ? await repository.leaderboardPlayerPhones(o.appId, userId, board.items.slice(0, leaderboardPageSize).map(row => row.userId))
+      : null;
+    const items = board.items.map(row => {
+      const phoneNumber = phones?.get(row.userId);
+      return withAvatar(phoneNumber ? { ...row, phoneNumber } : row);
+    });
     return { ...board, ...(canCallPlayers ? { canCallPlayers: true } : {}),
-      items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
+      items, me: board.me ? withAvatar(board.me) : null, metric, period };
   });
   route('post', '/leaderboard/players/:id/phone', async req => {
     const { user } = await account(req, ['mini']);

@@ -31,10 +31,13 @@ module.exports = {
   ownShareCard: options => request.get("/shares/me", options),
   shareCard: (code, options) => request.get("/shares/" + encodeURIComponent(code), Object.assign({ auth: "optional", recoverSession: false }, options)),
   likeShare: (code, options) => request.post("/shares/" + encodeURIComponent(code) + "/likes", {}, options),
-  leaderboard: (period = "all", metric = "score", { includeSelf = false, ...options } = {}) => request.get(
-    "/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" + encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric) + (includeSelf ? "&includeSelf=true" : ""),
-    { auth: "optional", ...options }
-  ),
+  leaderboard(period = "all", metric = "score", { includeSelf = false, includeContacts = false, ...options } = {}) {
+    let path = "/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" +
+      encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric);
+    if (includeSelf) path += "&includeSelf=true";
+    if (includeSelf && includeContacts && options.auth !== "none") path += "&includeContacts=true";
+    return request.get(path, { auth: "optional", ...options });
+  },
   leaderboardPlayerPhone: (userId, metric, period) => request.post(
     "/leaderboard/players/" + encodeURIComponent(userId) + "/phone", { metric, period }, boardAccess
   ),

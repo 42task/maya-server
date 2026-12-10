@@ -129,20 +129,27 @@
   border-bottom: 1px solid var(--home-line);
 }
 
-.rank-row-callable {
-  border-radius: 0;
-  background: transparent;
-  color: inherit;
-  text-align: left;
-  line-height: 1.5;
+.rank-phone {
+  align-self: flex-start;
+  max-width: 100%;
+  min-height: var(--compact-control-height);
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: var(--home-mint);
+  color: var(--home-ink);
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 20px;
+  overflow-wrap: anywhere;
 }
 
-.rank-row-pressed { background: var(--home-mint); }
-.rank-call-label { flex-shrink: 0; color: var(--home-ink); font-size: 13px; font-weight: 600; }
+.rank-phone-pressed { background: var(--home-line); }
 
 .rank-avatar { width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; }
 .rank-number { min-width: 22px; flex-shrink: 0; color: var(--home-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
-.rank-player { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; }
+.rank-player { display: flex; flex: 1; min-width: 0; flex-direction: column; gap: 2px; padding: 3px 0; }
+.rank-player-name { display: flex; min-width: 0; align-items: center; gap: 6px; }
 .rank-name { min-width: 0; overflow: hidden; font-size: 15px; white-space: nowrap; text-overflow: ellipsis; }
 .rank-score { flex-shrink: 0; font-size: 16px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .self-row { border-bottom-color: var(--self-line); border-radius: 8px; background: var(--self-surface); color: var(--self-ink); }

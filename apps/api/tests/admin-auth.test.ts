@@ -291,23 +291,44 @@ test('leaderboard contact discloses only the selected verified number to a curre
     assert.equal(optedIn.data.canCallPlayers, true);
     assert.equal(optedIn.data.privateView, undefined, 'Root has no personal rank in this fixture');
     assert.equal(JSON.stringify(optedIn.data).includes(phone), false);
+
+    const optedContacts = await f.req(path + '&includeSelf=true&includeContacts=true', { token: root.accessToken });
+    assert.equal(optedContacts.status, 200);
+    assert.equal(optedContacts.data.canCallPlayers, true);
+    assert.equal(optedContacts.response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(optedContacts.data.items.filter((item: any) => Object.hasOwn(item, 'phoneNumber'))
+      .map((item: any) => [item.userId, item.phoneNumber]), [[target.user.id, phone]]);
+
     const result = await contact(target.user.id, { token: root.accessToken }, { metric, period });
     assert.equal(result.status, 200);
     assert.deepEqual(result.data, { phoneNumber: phone });
     assert.equal(result.response.headers.get('cache-control'), 'no-store');
   }
 
-  const publicBoard = '/leaderboard?includeSelf=true';
-  assert.equal((await f.req('/leaderboard', { token: root.accessToken })).data.canCallPlayers, undefined);
-  assert.equal((await f.req(publicBoard)).data.canCallPlayers, undefined);
-  assert.equal((await f.req(publicBoard, { token: target.accessToken })).data.canCallPlayers, undefined);
+  await rankPlayer(f.store, root.user.id, 20);
+  const publicBoard = '/leaderboard?includeSelf=true&includeContacts=true';
+  const withOwnRank = await f.req(publicBoard, { token: root.accessToken });
+  assert.equal(withOwnRank.data.me.userId, root.user.id);
+  assert.equal(Object.hasOwn(withOwnRank.data.me, 'phoneNumber'), false);
+  assert.equal(Object.hasOwn(withOwnRank.data.items.find((item: any) => item.userId === root.user.id), 'phoneNumber'), false);
+  for (const [path, options] of [
+    ['/leaderboard?includeContacts=true', { token: root.accessToken }],
+    [publicBoard, {}],
+    [publicBoard, { token: target.accessToken }],
+  ] as const) {
+    const board = await f.req(path, options);
+    assert.equal(board.data.canCallPlayers, undefined);
+    assert.equal(board.data.items.some((item: any) => Object.hasOwn(item, 'phoneNumber')), false);
+  }
   assert.equal((await contact(target.user.id)).status, 401);
   assert.equal((await contact(target.user.id, { token: target.accessToken })).status, 403);
   for (const kind of ['admin', 'device'] as const) {
     const token = secret(), expiresAt = new Date(Date.now() + 60_000).toISOString();
     await f.store.createSession({ hash: hash(token), kind, userId: root.user.id, agentDeviceId: null, expiresAt });
     const options = kind === 'admin' ? { cookie: 'leqi_admin=' + token } : { token };
-    assert.equal((await f.req(publicBoard, options)).data.canCallPlayers, undefined);
+    const board = await f.req(publicBoard, options);
+    assert.equal(board.data.canCallPlayers, undefined);
+    assert.equal(board.data.items.some((item: any) => Object.hasOwn(item, 'phoneNumber')), false);
     assert.equal((await contact(target.user.id, options)).status, 401);
   }
 
@@ -318,7 +339,9 @@ test('leaderboard contact discloses only the selected verified number to a curre
   }
   assert.equal((await contact(target.user.id, { token: root.accessToken }, { metric: 'likes', period: 'all' })).status, 422);
   f.repository.authorities.get(APP_ID)!.active = false;
-  assert.equal((await f.req(publicBoard, { token: root.accessToken })).data.canCallPlayers, undefined);
+  const revokedBoard = await f.req(publicBoard, { token: root.accessToken });
+  assert.equal(revokedBoard.data.canCallPlayers, undefined);
+  assert.equal(revokedBoard.data.items.some((item: any) => Object.hasOwn(item, 'phoneNumber')), false);
   assert.equal((await contact(target.user.id, { token: root.accessToken })).status, 403);
 });
 
@@ -331,6 +354,11 @@ test('leaderboard contact is limited to the visible top 50 and to ten lookup req
     const player = await f.store.login(APP_ID, 'top-' + index);
     await rankPlayer(f.store, player.id, 2);
   }
+  const expandedBoard = await f.req('/leaderboard?period=week&limit=100&includeSelf=true&includeContacts=true',
+    { token: root.accessToken });
+  const outsideRow = expandedBoard.data.items.find((item: any) => item.userId === outside.user.id);
+  assert.equal(outsideRow.rank, 51);
+  assert.equal(Object.hasOwn(outsideRow, 'phoneNumber'), false);
   const requestPhone = () => f.req('/leaderboard/players/' + outside.user.id + '/phone',
     { method: 'POST', token: root.accessToken, body: { metric: 'score', period: 'week' } });
   for (let index = 0; index < 10; index++) assert.equal((await requestPhone()).status, 404);

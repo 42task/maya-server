@@ -33,12 +33,21 @@ export class MemoryAdminLogin implements AdminLoginRepository {
       throw new ApiError(403, 'ADMIN_REQUIRED', '当前微信账号无权登录管理后台');
     }
   }
-  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
+  async leaderboardPlayerPhones(appId: string, callerId: string, targetIds: readonly string[]): Promise<Map<string, string>> {
+    const phones = new Map<string, string>();
     const authority = this.authorities.get(appId);
     if (!authority?.active || authority.userId !== callerId || this.store.accountApps.get(callerId) !== appId ||
-        !this.store.accounts.get(callerId)?.phone || targetId === callerId || this.store.accountApps.get(targetId) !== appId) return null;
-    const phone = this.store.accounts.get(targetId)?.phone;
-    return phone ? normalizePhone(phone) : null;
+        !this.store.accounts.get(callerId)?.phone) return phones;
+    for (const targetId of targetIds) {
+      if (targetId === callerId || this.store.accountApps.get(targetId) !== appId) continue;
+      const verifiedPhone = this.store.accounts.get(targetId)?.phone;
+      const phone = verifiedPhone ? normalizePhone(verifiedPhone) : null;
+      if (phone) phones.set(targetId, phone);
+    }
+    return phones;
+  }
+  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
+    return (await this.leaderboardPlayerPhones(appId, callerId, [targetId])).get(targetId) ?? null;
   }
   async createChallenge(value: CreateAdminChallenge): Promise<AdminChallenge> {
     const entry: Entry = { ...value, userId: null, status: 'pending', expiresAt: new Date(Date.now() + 300_000).toISOString() };
