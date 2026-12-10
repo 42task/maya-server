@@ -188,6 +188,73 @@
   gap: 12px;
 }
 
+.f-code-promo {
+  position: relative;
+  display: flex;
+  box-sizing: border-box;
+  align-items: center;
+  width: 100% !important;
+  min-height: 142px;
+  margin: 14px 0 !important;
+  padding: 14px 16px;
+  overflow: hidden;
+  border-radius: 16px;
+  background: #4820a4;
+  background: radial-gradient(ellipse at 92% 58%, #6233c9 0%, #4820a4 48%, #341276 87%);
+  color: #fffdf8;
+  text-align: left;
+}
+
+.f-code-promo-pressed { opacity: .88; }
+
+.f-code-promo-copy { position: relative; z-index: 1; }
+
+.f-code-promo-product,
+.f-code-promo-value {
+  display: block;
+  color: #eee6ff;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.f-code-promo-title {
+  margin: 2px 0 4px;
+  font-size: 25px;
+  font-weight: 800;
+  line-height: 1.16;
+  white-space: nowrap;
+}
+
+.f-code-promo-highlight { color: #f4ff70; }
+
+.f-code-promo-link {
+  display: inline-block;
+  margin-top: 7px;
+  padding: 3px 9px;
+  border: 1px solid rgba(244, 255, 112, .55);
+  border-radius: 18px;
+  color: #f4ff70;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+
+.f-code-promo-art {
+  position: absolute;
+  top: 50%;
+  right: 9px;
+  width: 42%;
+  max-width: 168px;
+  height: 100%;
+  transform: translateY(-50%);
+}
+
+@media (max-width: 360px) {
+  .f-code-promo-title { font-size: 21px; }
+  .f-code-promo-art { right: 8px; width: 38%; }
+}
+
 .binding-status {
   color: #365c43;
   font-size: 13px;

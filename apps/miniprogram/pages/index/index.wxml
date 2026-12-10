@@ -23,7 +23,7 @@
   <view wx:if="{{requestNotice}}" class="notice" role="status">{{requestNotice}}</view>
 </template>
 
-<view class="page">
+<view class="page" aria-hidden="{{fCodeOpen}}">
   <view wx:if="{{!singlePage && user && bindingStatusKnown && glassesBound}}" class="intro">
     <view class="card-identity">
       <image class="card-avatar" src="{{userAvatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-kind="user" data-src="{{userAvatarSrc}}" aria-hidden="{{true}}" />
@@ -190,5 +190,16 @@
     <navigator class="account-history text-button" url="/pages/personal/index?period={{boardPeriod}}">我的战绩</navigator>
   </view>
 
+  <button wx:if="{{!singlePage}}" class="f-code-promo" bindtap="openFCode" hover-class="f-code-promo-pressed" aria-expanded="{{fCodeOpen}}" aria-label="每周榜一赢 F 码，Rokid Color 购机可抵 300 元，查看活动详情">
+    <view class="f-code-promo-copy">
+      <text class="f-code-promo-product">Rokid Color</text>
+      <view class="f-code-promo-title">每周榜一赢 <text class="f-code-promo-highlight">F 码</text></view>
+      <text class="f-code-promo-value">购机可抵 ¥300</text>
+      <text class="f-code-promo-link">了解 F 码 ›</text>
+    </view>
+    <image class="f-code-promo-art" src="/assets/f-code-ticket.png" mode="aspectFit" aria-hidden="{{true}}" />
+  </button>
+
   <official-announcements wx:if="{{!singlePage}}" id="official-announcements" />
 </view>
+<f-code-campaign wx:if="{{!singlePage && fCodeOpen}}" bind:close="closeFCode" />
