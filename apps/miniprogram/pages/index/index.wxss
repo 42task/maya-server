@@ -523,6 +523,13 @@
   border-top: 1px solid var(--home-line);
 }
 
+.group-join-row {
+  margin-top: 12px;
+  padding: 0 7px;
+  border-radius: 10px;
+  background: #3291e8;
+}
+
 .footer-actions {
   display: flex;
   flex-wrap: wrap;

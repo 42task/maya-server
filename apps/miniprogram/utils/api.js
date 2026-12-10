@@ -35,6 +35,9 @@ module.exports = {
     "/leaderboard?gameId=" + encodeURIComponent(config.GAME_ID) + "&limit=50&period=" + encodeURIComponent(period) + "&metric=" + encodeURIComponent(metric) + (includeSelf ? "&includeSelf=true" : ""),
     { auth: "optional", ...options }
   ),
+  leaderboardPlayerPhone: (userId, metric, period) => request.post(
+    "/leaderboard/players/" + encodeURIComponent(userId) + "/phone", { metric, period }, boardAccess
+  ),
   personalBest: (period = "all") => request.get(gamePath + "/runs?period=" + encodeURIComponent(period) + "&limit=1", { auth: "optional", recoverSession: false }),
   announcements: cursor => request.get(gamePath + "/announcements" + boardQuery(cursor), { auth: "none" }),
   designFeedback: ({ anonymous = false, cursor, category } = {}) =>

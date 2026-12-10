@@ -15,6 +15,7 @@ function fixture(period, options = {}) {
         return new Promise((resolve, reject) => pending.push({ period, metric, options, resolve, reject }));
       },
       me: async () => ({ user: identity.user, deviceBound: true }),
+      leaderboardPlayerPhone: options.playerPhone || (() => assert.fail("unexpected phone lookup")),
       personalBest: () => assert.fail("public rankings must not read private score history"),
     },
     "../../utils/session": {
@@ -23,7 +24,7 @@ function fixture(period, options = {}) {
     },
     "../../utils/invites": { isPreview: () => !!options.preview },
     ...(options.homeTab ? { "../../utils/home-tab": options.homeTab } : {}),
-  }, undefined, "leaderboard");
+  }, options.wx ? { wx: options.wx } : undefined, "leaderboard");
   if (period) p.setData({ boardPeriod: period });
   return { p, pending, changeIdentity(value) { identity = value; } };
 }
@@ -348,4 +349,143 @@ test("a cached ranking tab consumes only fresh handoffs and a metric-only link p
   await cached;
   assert.equal(homeTab.takeBoard(), null);
   assert.equal(homeTab.takeAction(), "join");
+});
+
+test("the private player phone lookup posts the selected ranking filters without recovering login", async () => {
+  const calls = [];
+  const api = load("utils/api.js", {
+    "./request": { post: async (...args) => calls.push(args) },
+    "./config": { GAME_ID: "leqi-manufacturing" },
+  });
+  await api.leaderboardPlayerPhone("id/2", "invites", "week");
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [[
+    "/leaderboard/players/id%2F2/phone", { metric: "invites", period: "week" },
+    { auth: "optional", recoverSession: false },
+  ]]);
+});
+
+const rankedPlayer = { userId: "2", nickname: "玩家乙", rank: 1, score: 30 };
+const rankTap = (user = rankedPlayer.userId) => ({ currentTarget: { dataset: { user } } });
+const sampleNumber = "+12025550100";
+
+function callFixture(options = {}) {
+  const modals = [], lookups = [], calls = [], toasts = [];
+  const { p, pending, changeIdentity } = fixture("week", {
+    ...options,
+    playerPhone: (...args) => new Promise((resolve, reject) => lookups.push({ args, resolve, reject })),
+    wx: {
+      showModal: modal => modals.push(modal),
+      makePhoneCall: options => { calls.push(options.phoneNumber); options.success(); },
+      showToast: options => toasts.push(options.title),
+    },
+  });
+  return { p, pending, changeIdentity, modals, lookups, calls, toasts };
+}
+
+async function showCallBoard(view, result) {
+  const opening = view.p.onShow();
+  view.pending.at(-1).resolve({ ...response("week", 20), items: [rankedPlayer], ...result });
+  await opening;
+}
+
+test("Root confirms a visible player before looking up their number and opening the dialer", async () => {
+  const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
+  assert.match(template, /<button wx:if="{{canCallPlayers && item\.userId !== selfUserId}}"[\s\S]*?bindtap="callRankPlayer"/);
+  const view = callFixture();
+  await showCallBoard(view, { canCallPlayers: true });
+  assert.equal(view.p.data.privateView, false, "Root can call even without a private rank");
+  assert.equal(view.p.data.canCallPlayers, true);
+
+  const calling = view.p.callRankPlayer(rankTap());
+  await view.p.callRankPlayer(rankTap());
+  assert.equal(view.modals.length, 1);
+  assert.match(view.modals[0].content, /玩家乙/);
+  assert.equal(view.lookups.length, 0);
+  assert.equal(view.calls.length, 0);
+  assert.equal(view.p.data.callingPlayer, true);
+  view.modals[0].success({ confirm: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(view.lookups[0].args, ["2", "score", "week"]);
+  view.lookups[0].resolve({ phoneNumber: sampleNumber });
+  await calling;
+  assert.deepEqual(view.calls, [sampleNumber]);
+  assert.equal(JSON.stringify(view.p.data).includes(sampleNumber), false);
+  assert.equal(view.p.data.callingPlayer, false);
+
+  const canceled = view.p.callRankPlayer(rankTap());
+  view.modals[1].success({ confirm: false });
+  await canceled;
+  assert.equal(view.lookups.length, 1);
+  assert.equal(view.calls.length, 1);
+  assert.equal(view.p.data.callingPlayer, false);
+});
+
+test("only Root can call another visible player, even if an anonymous response provides the flag", async () => {
+  for (const [options, board] of [
+    [{}, { privateView: true }],
+    [{ identity: null }, { canCallPlayers: true }],
+    [{ identity: null, preview: true }, { canCallPlayers: true }],
+  ]) {
+    const view = callFixture(options);
+    await showCallBoard(view, board);
+    assert.equal(view.p.data.canCallPlayers, false);
+    await view.p.callRankPlayer(rankTap());
+    assert.equal(view.modals.length, 0);
+  }
+  const view = callFixture();
+  await showCallBoard(view, { canCallPlayers: true, items: [
+    rankedPlayer, response("week", 20).items[0], { userId: "3", rank: 3, score: 18 },
+    { userId: "4", rank: 4, score: 16 }
+  ] });
+  await view.p.callRankPlayer(rankTap("u1"));
+  await view.p.callRankPlayer(rankTap("4"));
+  assert.equal(view.modals.length, 0);
+});
+
+test("a changed ranking, a hidden page or a different session discards a pending call", async () => {
+  const changed = callFixture();
+  await showCallBoard(changed, { canCallPlayers: true });
+  const staleConfirmation = changed.p.callRankPlayer(rankTap());
+  const replacement = changed.p.selectBoardPeriod(change("all"));
+  changed.modals[0].success({ confirm: true });
+  await staleConfirmation;
+  assert.equal(changed.lookups.length, 0);
+  changed.pending.at(-1).resolve(response("all", 20));
+  await replacement;
+
+  for (const invalidate of [
+    view => view.p.onHide(),
+    view => view.changeIdentity({ accessToken: "renewed-token", user: { id: "u1" } }),
+  ]) {
+    const view = callFixture();
+    await showCallBoard(view, { canCallPlayers: true });
+    const calling = view.p.callRankPlayer(rankTap());
+    view.modals[0].success({ confirm: true });
+    await new Promise(resolve => setImmediate(resolve));
+    invalidate(view);
+    view.lookups[0].resolve({ phoneNumber: sampleNumber });
+    await calling;
+    assert.equal(view.calls.length, 0);
+    assert.equal(view.toasts.length, 0);
+  }
+});
+
+test("a revoked or missing phone lookup never calls and shows concise feedback", async () => {
+  const view = callFixture();
+  await showCallBoard(view, { canCallPlayers: true });
+  for (const [status, message] of [
+    [404, "暂无可拨打的已验证手机号"],
+    [403, "拨号权限已失效，请刷新排行榜"],
+  ]) {
+    const calling = view.p.callRankPlayer(rankTap());
+    view.modals.at(-1).success({ confirm: true });
+    await new Promise(resolve => setImmediate(resolve));
+    view.lookups.at(-1).reject(Object.assign(new Error("details"), { status }));
+    await calling;
+    assert.equal(view.calls.length, 0);
+    assert.equal(view.toasts.at(-1), message);
+  }
+  assert.equal(view.p.data.canCallPlayers, false);
+  await view.p.callRankPlayer(rankTap());
+  assert.equal(view.modals.length, 2);
 });

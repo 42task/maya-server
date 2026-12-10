@@ -23,6 +23,7 @@ export function proxyHops(value: string | undefined): 0 | 1 | 2 {
 const PREFIX = '/api/v1';
 const COOKIE = 'leqi_admin';
 const day = 86_400_000;
+const leaderboardPageSize = 50;
 let activeAvatarUploads = 0;
 const uploadingAvatarUsers = new Set<string>();
 function acquireAvatarSlot(userId: string) {
@@ -505,6 +506,17 @@ export function createApp(o: AppOptions) {
     const [bestScore, board] = await Promise.all([o.store.bestScore(user.id), o.store.leaderboard(user.id, 1)]);
     return { runId, score: result.score, bestScore, rank: board.me?.rank ?? null, weekly };
   });
+  async function hasLeaderboardCallPermission(userId: string) {
+    if (!o.adminLogin) return false;
+    try {
+      await o.adminLogin.repository.assertAdmin(o.appId, userId);
+      return true;
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'ADMIN_REQUIRED') throw error;
+      return false;
+    }
+  }
+
   route('get', '/leaderboard', async req => {
     if (req.query.gameId && req.query.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const period = periodParam(req.query.period);
@@ -513,12 +525,34 @@ export function createApp(o: AppOptions) {
     const viewer = req.headers.authorization ? await account(req) : null;
     const userId = viewer?.user.id ?? null;
     const includeSelfForAppId = viewer?.session.kind === 'mini' && req.query.includeSelf === 'true' ? o.appId : undefined;
-    const limit = limitParam(req.query.limit, 50, 100);
+    const limit = limitParam(req.query.limit, leaderboardPageSize, 100);
     // Older mini builds still request this option. Share likes remain available on player cards.
     if (metric === 'likes') return { metric, period, items: [], me: null };
     const board = metric === 'score' ? await o.store.leaderboard(userId, limit, period, includeSelfForAppId)
       : await o.store.inviteLeaderboard(userId, limit, period, includeSelfForAppId);
-    return { ...board, items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
+    const canCallPlayers = Boolean(userId && includeSelfForAppId && await hasLeaderboardCallPermission(userId));
+    return { ...board, ...(canCallPlayers ? { canCallPlayers: true } : {}),
+      items: board.items.map(row => withAvatar(row)), me: board.me ? withAvatar(board.me) : null, metric, period };
+  });
+  route('post', '/leaderboard/players/:id/phone', async req => {
+    const { user } = await account(req, ['mini']);
+    const repository = o.adminLogin?.repository;
+    if (!repository || !await hasLeaderboardCallPermission(user.id)) {
+      throw new ApiError(403, 'ADMIN_REQUIRED', '只有 Root 可以拨打榜单玩家电话');
+    }
+    await o.tickets.limit('leaderboard-phone:' + user.id, 10, 60);
+    const { metric, period } = req.body;
+    if (metric !== 'score' && metric !== 'invites') throw new ApiError(422, 'INVALID_METRIC', '请选择成绩榜或邀请榜');
+    if (period !== 'all' && period !== 'week') throw new ApiError(422, 'INVALID_PERIOD', '请选择总榜或本周榜');
+    const targetId = req.params.id;
+    const unavailable = () => new ApiError(404, 'LEADERBOARD_PLAYER_UNAVAILABLE', '当前榜单玩家暂无可拨打的号码');
+    if (typeof targetId !== 'string' || !/^[1-9][0-9]{0,19}$/.test(targetId) || targetId === user.id) throw unavailable();
+    const board = metric === 'score' ? await o.store.leaderboard(user.id, leaderboardPageSize, period, o.appId)
+      : await o.store.inviteLeaderboard(user.id, leaderboardPageSize, period, o.appId);
+    if (!board.items.some(item => item.userId === targetId)) throw unavailable();
+    const phoneNumber = await repository.leaderboardPlayerPhone(o.appId, user.id, targetId);
+    if (!phoneNumber) throw unavailable();
+    return { phoneNumber };
   });
   route('post', '/admin/login', async (req, res) => {
     if (o.adminLogin) throw new ApiError(404, 'NOT_FOUND', '请使用微信小程序扫码登录');

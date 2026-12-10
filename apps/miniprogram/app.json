@@ -32,6 +32,12 @@
       }
     ]
   },
+  "plugins": {
+    "wecomGroup": {
+      "version": "1.0.13",
+      "provider": "wx4d2deeab3aed6e5a"
+    }
+  },
   "style": "v2",
   "lazyCodeLoading": "requiredComponents",
   "sitemapLocation": "sitemap.json"

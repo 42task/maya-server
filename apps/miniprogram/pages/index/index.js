@@ -1,4 +1,5 @@
 const api = require("../../utils/api");
+const config = require("../../utils/config");
 const session = require("../../utils/session");
 const bindingImage = require("../../utils/binding-image");
 const invites = require("../../utils/invites");
@@ -65,6 +66,7 @@ Page({
     boardPeriod: "week",
     boardMetric: "score",
     singlePage: false,
+    wecomJoinGroupUrl: config.WECOM_JOIN_GROUP_URL || "",
     fCodeOpen: false,
     rankPreview: null,
     receivedShareCode: "",

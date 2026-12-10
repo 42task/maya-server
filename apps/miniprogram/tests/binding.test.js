@@ -232,6 +232,35 @@ test("home shows the comic or bound account card before the official announcemen
   assert.equal(visible(announcements[1]), false);
 });
 
+test("the home group entry passes its configured URL to the approved plugin inside the bound account card", () => {
+  const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
+  const card = template.match(/<view wx:if="{{([^}]+)}}" class="intro">([\s\S]+?)\n  <view wx:if="{{singlePage}}"/);
+  const entry = card[2].match(/<view wx:if="{{([^}]+)}}" class="group-join-row">\s*<wecom-join-group url="{{wecomJoinGroupUrl}}" contact-text="加入群聊"\s*\/>/);
+  const { usingComponents } = require("../pages/index/index.json");
+  const { plugins } = require("../app.json");
+  assert.equal(usingComponents["wecom-join-group"], "plugin://wecomGroup/cell");
+  assert.equal(plugins.wecomGroup.provider, "wx4d2deeab3aed6e5a");
+
+  const joinUrl = "https://work.weixin.qq.com/gm/test";
+  const p = page({
+    "../../utils/config": { WECOM_JOIN_GROUP_URL: joinUrl },
+    "../../utils/api": {},
+    "../../utils/session": { load: () => null },
+    "../../utils/binding-image": {},
+  });
+  assert.equal(p.data.wecomJoinGroupUrl, joinUrl);
+  const visible = () => Boolean(runInNewContext(`(${card[1]}) && (${entry[1]})`, p.data));
+  assert.equal(visible(), false);
+  p.setData({ user: { id: "u1" }, bindingStatusKnown: true, glassesBound: false });
+  assert.equal(visible(), false);
+  p.setData({ glassesBound: true });
+  assert.equal(visible(), true);
+  p.setData({ singlePage: true });
+  assert.equal(visible(), false);
+  p.setData({ singlePage: false, wecomJoinGroupUrl: "" });
+  assert.equal(visible(), false);
+});
+
 test("unlink confirmation stays closed until the binding is verified", async () => {
   const { p, modal } = pollFixture({ me: async () => bindingStatus(true) });
   await p.refreshIdentity();

@@ -261,3 +261,80 @@ test('failed admin authorization is rate limited by mini user for both scan and 
   assert.equal((await f.mini(challenge.id, 'scan', root.accessToken)).status, 200);
   assert.equal((await f.mini(challenge.id, 'confirm', root.accessToken, { approved: true })).status, 200);
 });
+
+
+async function rankPlayer(store: MemoryStore, userId: string, score: number) {
+  const runHash = hash('leaderboard-contact-' + userId);
+  const runId = await store.createRun(userId, runHash);
+  await store.finishRun(runId, userId, runHash, { score, attempted: score, cleared: score, bossCleared: 0,
+    maxCombo: 1, perfects: 0, durationMs: 0 });
+}
+
+test('leaderboard contact discloses only the selected verified number to a currently authorized Root mini session', async t => {
+  const f = await fixture(t);
+  const root = await f.login('caller', true);
+  assert.equal((await f.repository.bootstrap(APP_ID, (await f.store.user(root.user.id))!.phone!))?.userId, root.user.id);
+  const target = await f.login('target'), unverified = await f.login('unverified'), unranked = await f.login('unranked');
+  const foreign = await f.store.login('wx0000000000000001', 'foreign-target');
+  const phone = '+12025550123';
+  for (const userId of [target.user.id, unranked.user.id, foreign.id]) await f.store.updatePhone(userId, phone);
+  for (const userId of [target.user.id, unverified.user.id, foreign.id]) {
+    await rankPlayer(f.store, userId, 10);
+    f.store.referrals.set('qualified-' + userId, { inviterId: userId, qualifiedAt: new Date().toISOString() });
+  }
+  const contact = (userId: string, options: { token?: string; cookie?: string } = {}, body = { metric: 'score', period: 'all' }) =>
+    f.req('/leaderboard/players/' + userId + '/phone', { method: 'POST', body, ...options });
+
+  for (const metric of ['score', 'invites']) for (const period of ['week', 'all']) {
+    const path = '/leaderboard?metric=' + metric + '&period=' + period;
+    const optedIn = await f.req(path + '&includeSelf=true', { token: root.accessToken });
+    assert.equal(optedIn.data.canCallPlayers, true);
+    assert.equal(optedIn.data.privateView, undefined, 'Root has no personal rank in this fixture');
+    assert.equal(JSON.stringify(optedIn.data).includes(phone), false);
+    const result = await contact(target.user.id, { token: root.accessToken }, { metric, period });
+    assert.equal(result.status, 200);
+    assert.deepEqual(result.data, { phoneNumber: phone });
+    assert.equal(result.response.headers.get('cache-control'), 'no-store');
+  }
+
+  const publicBoard = '/leaderboard?includeSelf=true';
+  assert.equal((await f.req('/leaderboard', { token: root.accessToken })).data.canCallPlayers, undefined);
+  assert.equal((await f.req(publicBoard)).data.canCallPlayers, undefined);
+  assert.equal((await f.req(publicBoard, { token: target.accessToken })).data.canCallPlayers, undefined);
+  assert.equal((await contact(target.user.id)).status, 401);
+  assert.equal((await contact(target.user.id, { token: target.accessToken })).status, 403);
+  for (const kind of ['admin', 'device'] as const) {
+    const token = secret(), expiresAt = new Date(Date.now() + 60_000).toISOString();
+    await f.store.createSession({ hash: hash(token), kind, userId: root.user.id, agentDeviceId: null, expiresAt });
+    const options = kind === 'admin' ? { cookie: 'leqi_admin=' + token } : { token };
+    assert.equal((await f.req(publicBoard, options)).data.canCallPlayers, undefined);
+    assert.equal((await contact(target.user.id, options)).status, 401);
+  }
+
+  for (const userId of [root.user.id, unverified.user.id, unranked.user.id, foreign.id, '99999']) {
+    const result = await contact(userId, { token: root.accessToken });
+    assert.equal(result.status, 404);
+    assert.equal(result.data.error.code, 'LEADERBOARD_PLAYER_UNAVAILABLE');
+  }
+  assert.equal((await contact(target.user.id, { token: root.accessToken }, { metric: 'likes', period: 'all' })).status, 422);
+  f.repository.authorities.get(APP_ID)!.active = false;
+  assert.equal((await f.req(publicBoard, { token: root.accessToken })).data.canCallPlayers, undefined);
+  assert.equal((await contact(target.user.id, { token: root.accessToken })).status, 403);
+});
+
+test('leaderboard contact is limited to the visible top 50 and to ten lookup requests per minute', async t => {
+  const f = await fixture(t), root = await f.login('caller', true), outside = await f.login('outside');
+  await f.repository.bootstrap(APP_ID, (await f.store.user(root.user.id))!.phone!);
+  await f.store.updatePhone(outside.user.id, '+12025550123');
+  await rankPlayer(f.store, outside.user.id, 1);
+  for (let index = 0; index < 50; index++) {
+    const player = await f.store.login(APP_ID, 'top-' + index);
+    await rankPlayer(f.store, player.id, 2);
+  }
+  const requestPhone = () => f.req('/leaderboard/players/' + outside.user.id + '/phone',
+    { method: 'POST', token: root.accessToken, body: { metric: 'score', period: 'week' } });
+  for (let index = 0; index < 10; index++) assert.equal((await requestPhone()).status, 404);
+  const throttled = await requestPhone();
+  assert.equal(throttled.status, 429);
+  assert.equal(throttled.data.error.code, 'TOO_MANY_REQUESTS');
+});

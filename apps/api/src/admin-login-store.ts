@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { Pool, PoolConnection, RowDataPacket } from 'mysql2/promise';
-import { ApiError } from './domain.ts';
+import { ApiError, normalizePhone } from './domain.ts';
 
 export type AdminLoginStatus = 'pending' | 'scanned' | 'confirmed' | 'cancelled' | 'consumed' | 'expired';
 export interface AdminAuthority { appId: string; userId: string; active: boolean; createdAt: string }
@@ -122,6 +122,18 @@ export class AdminLoginStore {
   async assertAdmin(appId: string, userId: string): Promise<void> {
     app(appId); user(userId);
     await this.requireAdmin(this.pool, appId, userId);
+  }
+
+  async leaderboardPlayerPhone(appId: string, callerId: string, targetId: string): Promise<string | null> {
+    app(appId); user(callerId); user(targetId);
+    // Read the target and the caller's still-active grant in one statement.
+    const row = (await this.rows(this.pool, `SELECT target.phone FROM game_admin_authority a
+      JOIN game_user caller ON caller.id=a.user_id AND caller.appid=a.appid
+      JOIN game_user target ON target.id=? AND target.appid=a.appid AND target.id<>caller.id
+      WHERE a.appid=? AND a.user_id=? AND a.active=1
+        AND caller.phone IS NOT NULL AND caller.phone_verified_at IS NOT NULL
+        AND target.phone IS NOT NULL AND target.phone_verified_at IS NOT NULL`, [targetId, appId, callerId]))[0];
+    return typeof row?.phone === 'string' ? normalizePhone(row.phone) : null;
   }
 
   async revokeAdmin(appId: string, userId: string): Promise<void> {

@@ -129,6 +129,17 @@
   border-bottom: 1px solid var(--home-line);
 }
 
+.rank-row-callable {
+  border-radius: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  line-height: 1.5;
+}
+
+.rank-row-pressed { background: var(--home-mint); }
+.rank-call-label { flex-shrink: 0; color: var(--home-ink); font-size: 13px; font-weight: 600; }
+
 .rank-avatar { width: 26px; height: 26px; flex-shrink: 0; border-radius: 50%; }
 .rank-number { min-width: 22px; flex-shrink: 0; color: var(--home-muted); font-size: 14px; font-variant-numeric: tabular-nums; }
 .rank-player { display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; }

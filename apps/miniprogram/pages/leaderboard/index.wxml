@@ -1,3 +1,13 @@
+<template name="rank-entry">
+  <text class="rank-number">{{item.rank < 10 ? '0' + item.rank : item.rank}}</text>
+  <image class="rank-avatar" src="{{item.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-user="{{item.userId}}" data-src="{{item.avatarSrc}}" />
+  <view class="rank-player">
+    <text class="rank-name">{{item.nickname || '玩家'}}</text>
+    <text wx:if="{{selfUserId && item.userId === selfUserId}}" class="rank-self-badge">我</text>
+  </view>
+  <text class="rank-score">{{boardMetric === 'score' ? item.score : item.count}}<text wx:if="{{boardMetric !== 'score'}}" class="rank-unit"> 人</text></text>
+</template>
+
 <view class="leaderboard {{me ? 'leaderboard-with-my-rank' : ''}}">
   <view class="metric-tabs" aria-role="tablist" aria-label="排行榜类型">
     <button class="metric-tab {{boardMetric === 'score' ? 'metric-tab-active' : ''}}" data-metric="score" bindtap="selectBoardMetric" aria-role="tab" aria-selected="{{boardMetric === 'score'}}">冲分</button>
@@ -28,15 +38,18 @@
   <view wx:if="{{boardLoading && !items.length}}" class="board-status" role="status">正在加载{{boardPeriod === 'week' ? '本周榜' : '总榜'}}…</view>
   <view wx:if="{{!boardLoading && !items.length && !boardError}}" class="board-status">{{boardMetric === 'score' ? '暂无成绩' : '暂无邀请'}}</view>
   <view class="rank-list">
-    <view wx:for="{{rankItems}}" wx:key="userId" class="rank-row {{selfUserId && item.userId === selfUserId ? 'self-row' : ''}}">
-      <text class="rank-number">{{item.rank < 10 ? '0' + item.rank : item.rank}}</text>
-      <image class="rank-avatar" src="{{item.avatarSrc}}" mode="aspectFit" binderror="avatarLoadError" data-user="{{item.userId}}" data-src="{{item.avatarSrc}}" />
-      <view class="rank-player">
-        <text class="rank-name">{{item.nickname || '玩家'}}</text>
-        <text wx:if="{{selfUserId && item.userId === selfUserId}}" class="rank-self-badge">我</text>
+    <block wx:for="{{rankItems}}" wx:key="userId">
+      <button wx:if="{{canCallPlayers && item.userId !== selfUserId}}" class="rank-row rank-row-callable"
+        data-user="{{item.userId}}" bindtap="callRankPlayer" disabled="{{callingPlayer}}"
+        hover-class="rank-row-pressed"
+        aria-label="{{'第 ' + item.rank + ' 名，' + (item.nickname || '玩家') + '，' + (boardMetric === 'score' ? item.score + ' 分' : item.count + ' 人') + '，拨打电话'}}">
+        <template is="rank-entry" data="{{item, selfUserId, boardMetric}}" />
+        <text class="rank-call-label" aria-hidden="{{true}}">拨号</text>
+      </button>
+      <view wx:else class="rank-row {{selfUserId && item.userId === selfUserId ? 'self-row' : ''}}">
+        <template is="rank-entry" data="{{item, selfUserId, boardMetric}}" />
       </view>
-      <text class="rank-score">{{boardMetric === 'score' ? item.score : item.count}}<text wx:if="{{boardMetric !== 'score'}}" class="rank-unit"> 人</text></text>
-    </view>
+    </block>
   </view>
   <button wx:if="{{items.length > 3}}" class="text-button expand-board" bindtap="toggleBoardExpanded">{{boardExpanded ? '收起榜单' : '查看完整榜单'}}</button>
 </view>

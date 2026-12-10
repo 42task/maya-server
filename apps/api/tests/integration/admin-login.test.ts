@@ -91,6 +91,16 @@ test('real MySQL admin bootstrap and browser-bound approval remain explicit, one
   await login.assertAdmin(appId, alice.id);
   await assert.rejects(login.assertAdmin(appId, bob.id), errorCode('ADMIN_REQUIRED'));
   await assert.rejects(login.assertAdmin(wrongAppId, alice.id), errorCode('ADMIN_REQUIRED'));
+  const foreignPlayer = await store.login(wrongAppId, 'admin-login-test-foreign-player');
+  userIds.push(foreignPlayer.id);
+  await store.updatePhone(foreignPlayer.id, otherPhone);
+  const unverifiedPlayer = await player('leaderboard-phone-unverified');
+  await pool.execute('UPDATE game_user SET phone=? WHERE id=?', [otherPhone, unverifiedPlayer.id]);
+  assert.equal(await login.leaderboardPlayerPhone(appId, alice.id, bob.id), otherPhone);
+  assert.equal(await login.leaderboardPlayerPhone(appId, bob.id, alice.id), null);
+  assert.equal(await login.leaderboardPlayerPhone(appId, alice.id, alice.id), null);
+  assert.equal(await login.leaderboardPlayerPhone(appId, alice.id, foreignPlayer.id), null);
+  assert.equal(await login.leaderboardPlayerPhone(appId, alice.id, unverifiedPlayer.id), null);
   const audits = await store.rows('SELECT action FROM game_admin_authority_audit WHERE appid=?', [appId]);
   assert.deepEqual(audits.map(row => row.action), ['root-phone-bootstrap']);
 
@@ -171,6 +181,7 @@ test('real MySQL admin bootstrap and browser-bound approval remain explicit, one
   await login.scan(pendingRevocation.id, alice.id, appId);
   await login.confirm(pendingRevocation.id, alice.id, appId, true);
   await login.revokeAdmin(appId, alice.id);
+  assert.equal(await login.leaderboardPlayerPhone(appId, alice.id, bob.id), null);
   await assert.rejects(login.assertAdmin(appId, alice.id), errorCode('ADMIN_REQUIRED'));
   await assert.rejects(login.consume(claim(pendingRevocation)), errorCode('ADMIN_REQUIRED'));
   await assert.rejects(login.scan(pendingRevocation.id, alice.id, appId), errorCode('ADMIN_REQUIRED'));

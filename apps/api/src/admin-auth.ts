@@ -4,7 +4,7 @@ import { normalizePhone, ApiError, hash, secret, type Session, type Tickets, typ
 import type { AdminLoginStore, CachedAdminQr } from './admin-login-store.ts';
 
 export type AdminLoginRepository = Pick<AdminLoginStore,
-  'authority' | 'bootstrap' | 'assertAdmin' | 'createChallenge' | 'challenge' | 'cacheQr' | 'scan' | 'confirm' | 'consume'>;
+  'authority' | 'bootstrap' | 'assertAdmin' | 'leaderboardPlayerPhone' | 'createChallenge' | 'challenge' | 'cacheQr' | 'scan' | 'confirm' | 'consume'>;
 export type AdminLoginEnv = 'release' | 'trial' | 'develop';
 export interface AdminCodeProvider { adminLoginCode(scene: string, env: AdminLoginEnv): Promise<CachedAdminQr> }
 export interface AdminLoginOptions {
