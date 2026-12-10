@@ -81,24 +81,42 @@ const candidate = (id, confirmationCode, kind, expiresAt = 60000) => ({
 });
 const selectedCandidate = item => ({ currentTarget: { dataset: { requestId: item.requestId } } });
 
-test("secure QR shows distinct candidate numbers and confirms the selected request only", async () => {
+test("the secure QR gives way to scanned numbers and confirms only the selected request", async () => {
+  const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
+  const qrGate = template.match(
+    /<block wx:if="{{([^}]+)}}">\s*<button[^>]*bindtap="toggleLegacyBindingCode".*?<\/button>\s*<block wx:if="{{([^}]+)}}">.*?<image class="qr-image"/s
+  );
+  assert.ok(qrGate, "the scan options and binding QR share a fallback gate");
+
   const first = candidate("a", "012345", "bind");
   const second = candidate("b", "880055", "bind");
   const ticket = "c".repeat(64);
   const listTickets = [], confirmed = [];
+  let scanned = false;
   let bound = false;
   const { p, tick, startBinding } = pollFixture({
     binding: async () => ({ ticket }),
     me: async () => bindingStatus(bound),
     bindingRequests: async activeTicket => {
       listTickets.push(activeTicket);
-      return { items: [first, second, candidate("d", "567890", "bind", 0), candidate("e", "123456", "upgrade")] };
+      return {
+        items: scanned ? [first, second, candidate("d", "567890", "bind", 0), candidate("e", "123456", "upgrade")] : []
+      };
     },
     confirmBindingRequest: async id => { confirmed.push(id); return { status: "confirmed" }; },
   });
+  const showsQr = () => qrGate.slice(1).every(condition => runInNewContext(condition, p.data));
   await startBinding();
   assert.deepEqual(listTickets, [ticket]);
+  assert.equal(showsQr(), true);
+
+  scanned = true;
+  await tick(2000);
+  assert.deepEqual(listTickets, [ticket, ticket]);
   assert.deepEqual(Array.from(p.data.bindingRequests, item => item.code), ["012 345", "880 055"]);
+  assert.equal(showsQr(), false);
+  await p.toggleLegacyBindingCode();
+  assert.equal(p.data.legacyBindingCode, false);
   assert.deepEqual(confirmed, []);
   assert.equal(JSON.stringify(p.data).includes(ticket), false);
   await p.confirmBindingRequest(selectedCandidate(candidate("d", "567890", "bind", 0)));
@@ -107,10 +125,68 @@ test("secure QR shows distinct candidate numbers and confirms the selected reque
   assert.deepEqual(confirmed, [second.requestId]);
   assert.equal(p.data.glassesBound, false);
   assert.match(p.data.bindingRequestNotice, /等待连接/);
+  assert.equal(showsQr(), false);
   bound = true;
-  await tick(2000);
+  await tick(4000);
   assert.equal(p.data.glassesBound, true);
   assert.equal(p.data.bindingRequestNotice, "");
+  p.onHide();
+});
+
+test("a failed request poll retains valid scan numbers and clears expired ones", async () => {
+  const request = candidate("a", "012345", "bind", 3000);
+  let failList = false;
+  const { p, tick, startBinding } = pollFixture({
+    binding: async () => ({ ticket: "c".repeat(64) }),
+    me: async () => bindingStatus(false),
+    bindingRequests: async () => {
+      if (failList) throw new Error("temporarily unavailable");
+      return { items: [request] };
+    },
+  });
+  await startBinding();
+  assert.equal(p.data.bindingRequests.length, 1);
+
+  failList = true;
+  await tick(2000);
+  assert.equal(p.data.bindingRequests.length, 1);
+  await tick(4000);
+  assert.equal(p.data.bindingRequests.length, 0);
+  assert.equal(p.data.qrPath, "/qr.png", "an unexpired QR is available again");
+  p.onHide();
+});
+
+test("a confirmed scan survives a status error after the QR has expired", async () => {
+  const request = candidate("a", "012345", "bind", 4000);
+  let binds = 0;
+  let failStatus = false;
+  let bound = false;
+  const { p, tick, startBinding, hasInterval } = pollFixture({
+    binding: async () => { binds++; return { ticket: "c".repeat(64) }; },
+    me: async () => {
+      if (failStatus) throw new Error("temporarily unavailable");
+      return bindingStatus(bound);
+    },
+    bindingRequests: async () => ({ items: [request] }),
+    confirmBindingRequest: async () => ({ status: "confirmed" }),
+  }, { validFor: 4000 });
+  await startBinding();
+  await p.confirmBindingRequest(selectedCandidate(request));
+
+  failStatus = true;
+  await tick(10000);
+  assert.equal(p.data.qrPath, "");
+  assert.match(p.data.bindingRequestNotice, /等待连接/);
+  assert.equal(p.data.error, "");
+  assert.equal(hasInterval(), true);
+  assert.equal(binds, 1);
+
+  failStatus = false;
+  bound = true;
+  await tick(12000);
+  assert.equal(p.data.glassesBound, true);
+  assert.equal(p.data.bindingRequestNotice, "");
+  assert.equal(hasInterval(), false);
   p.onHide();
 });
 

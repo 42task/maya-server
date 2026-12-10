@@ -37,7 +37,6 @@
         <view class="hero-title" aria-role="heading">码鸭设计社区</view>
         <view class="hero-description">游戏设计与玩家反馈</view>
       </view>
-      <button wx:if="{{!singlePage && canPost}}" class="join-design-group" bindtap="openDesignGroup" aria-label="加入游戏设计群" disabled="{{submitting || !!votingId}}">加群</button>
       <button class="header-search" bindtap="toggleSearch" aria-label="{{searchOpen ? '收起搜索' : '搜索留言'}}" aria-expanded="{{searchOpen}}">
         <image class="header-search-icon" src="/assets/board-search.png" mode="aspectFit" aria-hidden="{{true}}" />
         <text>搜索</text>
@@ -198,19 +197,5 @@
         </view>
       </block>
     </block>
-  </view>
-
-  <view wx:if="{{!singlePage && canPost && designGroupOpen}}" class="design-group-overlay">
-    <view class="design-group-shade" bindtap="closeDesignGroup" aria-hidden="{{true}}"></view>
-    <view class="design-group-dialog" aria-role="dialog" aria-label="加入游戏设计群">
-      <view class="design-group-title">加入游戏设计群</view>
-      <block wx:if="{{designGroupImage && !designGroupQrError}}">
-        <image class="design-group-code" src="{{designGroupImage}}" mode="widthFix" show-menu-by-longpress="{{true}}" bindtap="previewDesignGroupCode" binderror="designGroupQrLoadError" aria-label="企业微信群二维码，长按识别或点击放大" />
-        <view class="state-copy">长按识别二维码，或用微信扫一扫。</view>
-      </block>
-      <view wx:elif="{{designGroupQrError}}" class="state-copy" role="status">二维码暂时加载失败，请稍后再试。</view>
-      <view wx:else class="state-copy" role="status">群二维码暂未配置。</view>
-      <button class="design-group-close" bindtap="closeDesignGroup">关闭</button>
-    </view>
   </view>
 </view>

@@ -53,7 +53,7 @@
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   padding: 0 10px;
   border: 1px solid var(--home-line);
   border-radius: 10px;
@@ -274,14 +274,14 @@
 }
 
 .text-button {
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   padding: 0;
   border-radius: 0;
   background: transparent;
   color: var(--home-muted);
   font-size: 14px;
   font-weight: 500;
-  line-height: 44px;
+  line-height: var(--compact-control-height);
 }
 
 .account-link {
@@ -293,13 +293,13 @@
 .panel-button {
   display: block;
   width: 100% !important;
-  min-height: 44px;
+  min-height: var(--control-height);
   padding: 0 14px;
   border-radius: 8px;
   box-sizing: border-box;
   font-size: 15px;
   font-weight: 600;
-  line-height: 44px;
+  line-height: var(--control-height);
 }
 
 .binding-comic {
@@ -375,16 +375,33 @@
 
 .comic-next {
   margin-left: auto !important;
-  min-height: 44px;
+  min-height: var(--control-height);
   padding: 0 22px;
   border-radius: 8px;
   font-size: 15px;
   font-weight: 600;
-  line-height: 44px;
+  line-height: var(--control-height);
 }
 
 .comic-scan { margin-top: 6px; }
 .comic-scan .comic-copy { margin-bottom: 10px; }
+
+.comic-scan .binding-candidate {
+  border-color: #e7d39b;
+  background: #fff6d8;
+}
+
+.comic-scan .binding-candidate-code {
+  font-size: 36px;
+  letter-spacing: 4px;
+  line-height: 44px;
+}
+
+.comic-scan .binding-confirm-button {
+  background: #ffda45;
+  color: #2b2009;
+  font-weight: 700;
+}
 
 .qr-area {
   margin: 0 calc(0px - var(--comic-inset)) 12px;
@@ -518,7 +535,7 @@
   overflow-wrap: anywhere;
 }
 
-.share-footer {
+.invite-summary {
   padding-top: 12px;
   border-top: 1px solid var(--home-line);
 }
@@ -530,48 +547,13 @@
   background: #3291e8;
 }
 
-.footer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.home-share,
-.footer-button {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 44px;
-  padding: 4px 6px;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 600;
-  line-height: 18px;
-}
-
-.home-share {
-  flex: 1 0 60px;
-  gap: 4px;
-  background: var(--home-ink);
-  color: var(--home-surface);
-}
-
-.home-share-pressed { background: #2d5e49; }
-.home-share-icon { width: 16px; height: 16px; flex-shrink: 0; }
-
-.footer-button {
-  flex: 1 0 86px;
-  background: var(--home-mint);
-  color: var(--home-ink);
-}
-
 .invite-count,
 .small {
   font-size: 12px;
   line-height: 19px;
 }
 
-.invite-count { margin-top: 8px; color: var(--home-muted); }
+.invite-count { color: var(--home-muted); }
 .page .muted { color: var(--home-muted); }
 .invite-error { margin-top: 6px; color: #8d3f27; }
 

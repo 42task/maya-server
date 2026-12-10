@@ -3,11 +3,11 @@
 .personal-description { margin-top: 4px; color: #647d69; line-height: 24px; }
 .personal-controls { display: flex; align-items: flex-start; justify-content: space-between; margin-top: 28px; border-bottom: 1px solid #aebaa7; }
 .personal-tabs { display: flex; gap: 24px; }
-.personal-tab { padding: 0 2px 6px; border-bottom: 2px solid transparent; border-radius: 0; color: #647d69; background: transparent; font-size: 18px; font-weight: 600; line-height: 34px; }
+.personal-tab { min-height: var(--compact-control-height); padding: 0 2px; border-bottom: 2px solid transparent; border-radius: 0; color: #647d69; background: transparent; font-size: 18px; font-weight: 600; line-height: calc(var(--compact-control-height) - 2px); }
 .personal-tab.is-selected { color: #173f31; border-bottom-color: #173f31; }
-.personal-refresh { min-height: 40px; padding: 0 4px; color: #44634d; background: transparent; font-size: 14px; line-height: 40px; }
+.personal-refresh { min-height: var(--compact-control-height); padding: 0 4px; color: #44634d; background: transparent; font-size: 14px; line-height: var(--compact-control-height); }
 .personal-status { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 144px; gap: 14px; padding: 12px 0; color: #44634d; text-align: center; line-height: 23px; }
-.personal-action { min-height: 40px; padding: 0 18px; border-radius: 6px; font-size: 15px; line-height: 40px; }
+.personal-action { min-height: var(--control-height); padding: 0 18px; border-radius: 6px; font-size: 15px; line-height: var(--control-height); }
 .personal-empty { gap: 6px; }
 .personal-run { display: flex; align-items: baseline; gap: 10px; padding: 13px 0 14px; border-bottom: 1px solid #aebaa7; }
 .personal-rank { width: 26px; flex-shrink: 0; color: #647d69; font-size: 16px; font-variant-numeric: tabular-nums; }

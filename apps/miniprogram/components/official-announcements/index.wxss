@@ -79,7 +79,7 @@
 .announcements-more { margin-top: 8px; }
 
 .announcements-button {
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   padding: 0 12px;
   margin: 0;
   border-radius: 8px;
@@ -87,7 +87,7 @@
   color: #173f31;
   font-size: 14px;
   font-weight: 600;
-  line-height: 44px;
+  line-height: var(--compact-control-height);
 }
 
 .announcements-button::after { border: 0; }

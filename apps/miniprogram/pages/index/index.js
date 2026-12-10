@@ -615,26 +615,27 @@ Page({
     if (session.load()?.user.id !== watch.userId) { this.syncIdentity(); return; }
     this.updateCountdown();
     const time = Date.now();
+    const requests = this.data.bindingRequests;
+    if (!watch.confirming && requests.length) {
+      const activeRequests = requests.filter(item => item.expiresAt > time);
+      if (activeRequests.length !== requests.length) this.setData({ bindingRequests: activeRequests });
+    }
     const readyToRenew = watch.kind === "bind" && time >= watch.expiresAt + bindingPollGraceMs;
     if (watch.inFlight || time < watch.nextCheckAt || (readyToRenew && this.data.busy)) return;
     watch.inFlight = true;
     watch.nextCheckAt = time + bindingPollIntervalMs;
     try {
-      const [status] = await Promise.all([
+      const [status] = await Promise.allSettled([
         watch.kind === "bind" ? this.refreshIdentity(watch) : undefined,
         this.pollBindingRequests(watch),
       ]);
-      // A candidate may still be receiving the approved binding after the QR is gone.
-      if (readyToRenew && status === false && this._bindingWatch === watch && !this.data.busy &&
-          !(watch.confirmedUntil > Date.now()) && !this.data.bindingRequests.length) {
-        this.clearBinding(true);
-        return this.createBinding();
-      }
-    } catch {
-      if (readyToRenew && this._bindingWatch === watch) {
-        this.clearBinding(true);
-        if (this.canCreateBinding()) this.setData({ error: "暂时无法刷新绑定码，请重试" });
-      }
+      // Keep comparison and redemption available after the QR expires.
+      if (!readyToRenew || this._bindingWatch !== watch || this.data.busy ||
+          watch.confirmedUntil > Date.now() || this.data.bindingRequests.length) return;
+      if (status.status === "fulfilled" && status.value !== false) return;
+      this.clearBinding(true);
+      if (status.status === "fulfilled") return this.createBinding();
+      if (this.canCreateBinding()) this.setData({ error: "暂时无法刷新绑定码，请重试" });
     } finally { watch.inFlight = false; }
   },
   canCompareBinding(watch) {
@@ -713,7 +714,8 @@ Page({
     }
   },
   toggleLegacyBindingCode() {
-    if (this.data.busy || !this.canCreateBinding() || this._bindingWatch?.confirmedUntil > Date.now()) return;
+    if (this.data.busy || !this.canCreateBinding() || this.data.bindingRequests.length ||
+        this._bindingWatch?.confirmedUntil > Date.now()) return;
     this.clearBinding(false);
     this.setData({ legacyBindingCode: !this.data.legacyBindingCode, error: "" });
     return this.createBinding();
@@ -774,10 +776,6 @@ Page({
         });
       },
     });
-  },
-  openMyShareCard() {
-    if (this.data.busy || !this.canShare()) return;
-    wx.navigateTo({ url: "/pages/share/index?period=" + this.data.boardPeriod + "&metric=" + this.data.boardMetric });
   },
   openReceivedShare() {
     if (this.data.singlePage || !this.data.receivedShareCode) return;
@@ -895,15 +893,6 @@ Page({
   onShareTimeline() {
     if (!this.canShare()) return;
     return invites.timeline(this.data.receivedShareCode || this.data.inviteCode, this.data.boardPeriod, this.data.boardMetric);
-  },
-  showTimelineHint() {
-    if (!this.canShare()) return;
-    wx.showModal({
-      title: "分享到朋友圈",
-      content: "请点右上角「···」，再选择「分享到朋友圈」。",
-      showCancel: false,
-      confirmText: "知道了",
-    });
   },
   logout() {
     const identity = session.load();

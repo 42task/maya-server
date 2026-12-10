@@ -53,14 +53,14 @@
 
 .campaign-close {
   flex: none;
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   margin: 0;
   padding: 0 9px;
   border-radius: 8px;
   background: transparent;
   color: #fffdf8;
   font-size: 14px;
-  line-height: 44px;
+  line-height: var(--compact-control-height);
 }
 
 .campaign-close::after,
@@ -116,11 +116,12 @@
 
 .campaign-action {
   display: flex;
-  min-height: 46px;
+  min-height: var(--control-height);
   align-items: center;
   justify-content: center;
   margin: 0;
-  padding: 7px 12px;
+  padding: 6px 12px;
+  box-sizing: border-box;
   border: 1px solid #321374;
   border-radius: 12px;
   background: #f4ff70;

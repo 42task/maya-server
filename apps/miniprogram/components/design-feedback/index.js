@@ -1,9 +1,7 @@
 const api = require("../../utils/api");
-const config = require("../../utils/config");
 const invites = require("../../utils/invites");
 const profile = require("../../utils/profile");
 const session = require("../../utils/session");
-const designGroupQrUrl = config.DESIGN_GROUP_QR_URL || "";
 const maxTitleLength = 60;
 const maxSearchLength = 60;
 const defaultCategory = "discussion";
@@ -129,7 +127,6 @@ Component({
       this._active = false;
       this._load = this._write = this._vote = this._delete = null;
       this._featuredRead = null;
-      this._designGroupOpening = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
       this._drafts = null;
@@ -153,9 +150,6 @@ Component({
     announcementFocusId: "",
     expandedPosts: {},
     canPost: false,
-    designGroupOpen: false,
-    designGroupImage: "",
-    designGroupQrError: false,
     items: [],
     mine: [],
     replyTarget: null,
@@ -199,7 +193,6 @@ Component({
       this._featuredRead = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
-      this.closeDesignGroup();
       this.setData({
         state: "loading", canPost: false, items: [], mine: [], submitting: false,
         composerOpen: false, votingId: "", deletingId: "", deleteError: "", notice: "", error: "", voteError: "", searching: false,
@@ -218,7 +211,6 @@ Component({
 
     expireViewer(viewer) {
       this._expiredViewer = viewer;
-      this.closeDesignGroup();
       this.setData({
         canPost: false, mine: [], tab: this.data.tab === "official" ? "official" : "public", composerOpen: false,
         items: this.data.items.map(withoutThreadViewerState)
@@ -232,7 +224,6 @@ Component({
       this._userId = userId;
       this._drafts = new Map();
       this._replyLoads?.clear();
-      this.closeDesignGroup();
       this.setData({
         items: [], mine: [], canPost: false, tab: this.data.tab === "official" ? "official" : "public", replyTarget: null, composerOpen: false,
         expandedPosts: {},
@@ -329,7 +320,6 @@ Component({
         if (!current()) return;
         const authenticated = Boolean(operation.userId && !this.isExpired(operation));
         const canPost = authenticated && result.canPost === true;
-        if (!canPost) this.closeDesignGroup();
         const mine = authenticated ? result.mine.map(decorateSubmission).sort(newestFirst) : [];
         const items = mergePages(cursor ? this.data.items : [], result.items.map(decorateThread));
         this.setData({
@@ -340,7 +330,6 @@ Component({
         });
       } catch (error) {
         if (!current()) return;
-        this.closeDesignGroup();
         if (cursor && error.status !== 401) {
           this.setData({ moreError: "暂时无法加载更多留言，请重试。" });
           return;
@@ -495,50 +484,6 @@ Component({
       }
     },
 
-    canJoinDesignGroup() {
-      const viewer = this.viewer();
-      return this._active && !this.data.singlePage && this.data.canPost &&
-        Boolean(this._userId && viewer.userId === this._userId && !this.isExpired(viewer));
-    },
-
-    openDesignGroup() {
-      if (!this.canJoinDesignGroup()) return;
-      this._designGroupOpening = {};
-      this.setData({ designGroupOpen: true, designGroupImage: designGroupQrUrl, designGroupQrError: false });
-    },
-
-    closeDesignGroup() {
-      this._designGroupOpening = null;
-      if (this.data.designGroupOpen)
-        this.setData({ designGroupOpen: false, designGroupImage: "", designGroupQrError: false });
-    },
-
-    designGroupQrLoadError() {
-      if (this.data.designGroupOpen && this.canJoinDesignGroup()) this.setData({ designGroupQrError: true });
-    },
-
-    previewDesignGroupCode() {
-      if (!designGroupQrUrl) return;
-      const opening = this._designGroupOpening;
-      const current = () => opening && this._designGroupOpening === opening && this.canJoinDesignGroup() &&
-        this.data.designGroupOpen && !this.data.designGroupQrError;
-      if (!current()) return;
-      const preview = path => {
-        if (current()) wx.previewImage({ current: path, urls: [path], showmenu: true });
-      };
-      if (/^https:\/\//i.test(designGroupQrUrl)) {
-        preview(designGroupQrUrl);
-        return;
-      }
-      wx.getImageInfo({
-        src: designGroupQrUrl,
-        success: result => preview(result.path),
-        fail: () => {
-          if (current()) wx.showToast({ title: "暂时无法放大群二维码", icon: "none" });
-        }
-      });
-    },
-
     selectTab(event) {
       const { tab, id } = event.currentTarget.dataset;
       if (!this._active || this.data.submitting || this.data.deletingId || (tab === this.data.tab && !(tab === "public" && this.data.searchOpen))) return;
@@ -661,7 +606,6 @@ Component({
             this.expireViewer(operation);
             this.setData({ notice: "登录已失效，草稿已保留。" });
           } else {
-            this.closeDesignGroup();
             this.setData({ canPost: false, tab: "public", composerOpen: false, notice: "绑定已解除，草稿已保留。" });
           }
         } else {

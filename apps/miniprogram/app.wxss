@@ -1,4 +1,11 @@
-page { background: #f7f5ef; color: #173f31; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; }
+page {
+  --control-height: 36px;
+  --compact-control-height: 30px;
+  background: #f7f5ef;
+  color: #173f31;
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+}
 button { font-family: inherit; margin: 0 !important; padding: 0; box-sizing: border-box; width: auto !important; min-width: 0 !important; }
 button::after { border: 0; }
 button[disabled] { opacity: .48; }

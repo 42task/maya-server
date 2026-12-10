@@ -2,7 +2,6 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { runInNewContext } = require("node:vm");
 const { load, page } = require("./helpers");
 
 function moduleFixture() {
@@ -69,7 +68,7 @@ test("sharing entry initializes its period and referral without logging an exist
   assert.equal(shown.length, 0);
 });
 
-test("home only exposes sharing for the current confirmed bound account", () => {
+test("home omits inline share buttons and limits the native menu to a confirmed bound account", () => {
   const actions = [];
   const invites = moduleFixture();
   const user = { id: "u1", phoneVerified: true };
@@ -80,25 +79,13 @@ test("home only exposes sharing for the current confirmed bound account", () => 
   }, { wx: {
     hideShareMenu: options => actions.push(["hide", options.menus.join(",")]),
     showShareMenu: options => actions.push(["show", options.menus.join(",")]),
-    navigateTo: value => actions.push(["navigate", value.url]),
-    showModal: () => actions.push(["hint"]),
   } });
   const template = fs.readFileSync(path.resolve(__dirname, "../pages/index/index.wxml"), "utf8");
-  const card = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
-  const footer = template.match(/<view class="share-footer">\s*<view class="footer-actions">([\s\S]*?)<\/view>/);
-  assert.ok(footer.index > card.index && footer.index < template.indexOf('preview-note'));
-  assert.match(footer[1], /class="home-share" open-type="share"/);
-  assert.match(footer[1], /src="\/assets\/share-up\.png"/);
-  assert.equal([...template.matchAll(/open-type="share"/g)].length, 1);
-  const footerVisible = () => Boolean(runInNewContext(card[1], p.data));
+  assert.doesNotMatch(template, /open-type="share"|我的分享卡片|分享到朋友圈/);
+  assert.match(template, /class="invite-summary"/);
   const assertRestricted = () => {
-    assert.equal(footerVisible(), false);
     assert.equal(p.onShareAppMessage(), undefined);
     assert.equal(p.onShareTimeline(), undefined);
-    const before = actions.length;
-    p.openMyShareCard();
-    p.showTimelineHint();
-    assert.equal(actions.length, before);
     assert.deepEqual(actions.at(-1), ["hide", "shareAppMessage,shareTimeline"]);
   };
   assertRestricted();
@@ -108,11 +95,8 @@ test("home only exposes sharing for the current confirmed bound account", () => 
   p.setBindingStatus(false, null);
   assertRestricted();
   p.setBindingStatus(true, "device");
-  assert.equal(footerVisible(), true);
   assert.deepEqual(actions.at(-1), ["show", "shareAppMessage,shareTimeline"]);
   assert.ok(p.onShareAppMessage().path);
-  p.openMyShareCard();
-  assert.match(actions.at(-1)[1], /\/pages\/share\/index/);
   p.setBindingStatus(false, null);
   assertRestricted();
 });

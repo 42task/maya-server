@@ -69,7 +69,7 @@ test("an unbound guest can follow a received share card and sees the binding gui
   p.onLoad({ ref, join: "1", period: "week", metric: "invites" });
   await p.onShow();
   assert.equal(p.data.bindingComicVisible, true);
-  p.openReceivedShare(); p.openMyShareCard();
+  p.openReceivedShare();
   assert.deepEqual(navigated, ["/pages/share/index?ref=" + ref + "&period=week&metric=invites"]);
 });
 
@@ -88,7 +88,7 @@ test("home Moments preview reads only the anonymous card and never inspects a lo
     "../../utils/binding-image": { remove: fail },
   }, { wx: { showShareMenu: fail, navigateTo: fail, switchTab: fail } });
   p.onLoad({ ref, join: "1", period: "week", metric: "likes" }); p._active = true;
-  await p.refresh(); await p.login(); await p.loadInvites(); p.toggleBindingPanel(); p.openMyShareCard(); p.openReceivedShare();
+  await p.refresh(); await p.login(); await p.loadInvites(); p.toggleBindingPanel(); p.openReceivedShare();
   assert.equal(p.data.singlePage, true); assert.equal(p.data.user, null); assert.equal(p.data.bindingPanelOpen, false);
   assert.equal(p.data.bindingComicVisible, false);
   assert.deepEqual(calls, [["card", ref, "none"]]);

@@ -12,7 +12,7 @@ const deferred = () => { let resolve; const promise = new Promise(done => { reso
 const ids = items => Array.from(items, item => item.id);
 const unauthorized = () => Object.assign(new Error("expired"), { status: 401 });
 
-function board({ userId = "player-1", preview = false, api, login, qrUrl = "", wx = {} } = {}) {
+function board({ userId = "player-1", preview = false, api, login, wx = {} } = {}) {
   let definition;
   const loginCalls = [];
   let accessToken = userId ? `${userId}-token` : null;
@@ -23,7 +23,6 @@ function board({ userId = "player-1", preview = false, api, login, qrUrl = "", w
       announcements: async () => ({ items: [], nextCursor: null }),
       ...api,
     },
-    "../../utils/config": { DESIGN_GROUP_QR_URL: qrUrl },
     "../../utils/invites": { isPreview: () => preview },
     "../../utils/profile": require("../utils/profile"),
     "../../utils/session": {
@@ -112,67 +111,6 @@ test("unbound logged-in players may vote and toggle, but cannot write a note or 
   await view.react(tap({ id: note.id, choice: "dislike" }));
   assert.equal(view.data.items[0].dislikes, 0);
   assert.deepEqual(votes, ["dislike", null]);
-});
-
-test("the enterprise group action sits in the board header and opens only for confirmed bound players", async () => {
-  const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
-  const button = markup.match(/<button wx:if="{{([^}]+)}}" class="join-design-group"/);
-  assert.ok(button.index < markup.indexOf('class="note-composer"'));
-  assert.equal(button[1], "!singlePage && canPost");
-
-  const qrUrl = "https://example.test/design-group.png";
-  const previews = [];
-  const wx = { previewImage: options => previews.push(options.current) };
-  const unbound = board({
-    qrUrl, wx, api: { designFeedback: async () => ({ items: [], mine: [], canPost: false }) }
-  });
-  await unbound.activate();
-  unbound.openDesignGroup();
-  assert.equal(unbound.data.designGroupOpen, false);
-  assert.equal(unbound.data.designGroupImage, "");
-
-  const bound = board({ qrUrl, wx });
-  await bound.activate();
-  bound.openDesignGroup();
-  assert.equal(bound.data.designGroupOpen, true);
-  assert.equal(bound.data.designGroupImage, qrUrl);
-  bound.previewDesignGroupCode();
-  assert.deepEqual(previews, [qrUrl]);
-  bound.changeUser("different-account");
-  bound.previewDesignGroupCode();
-  assert.deepEqual(previews, [qrUrl]);
-  await bound.loadBoard();
-  assert.equal(bound.data.designGroupOpen, false);
-  assert.equal(bound.data.designGroupImage, "");
-});
-
-test("a bundled group QR resolves only for the current dialog, and an unconfigured entry fetches no image", async () => {
-  const requests = [], previews = [];
-  const wx = {
-    getImageInfo: options => requests.push(options),
-    previewImage: options => previews.push(options.current)
-  };
-  const view = board({ qrUrl: "/assets/design-group-qr.png", wx });
-  await view.activate();
-  view.openDesignGroup();
-  view.previewDesignGroupCode();
-  view.closeDesignGroup();
-  view.openDesignGroup();
-  view.previewDesignGroupCode();
-  requests[0].success({ path: "/old.png" });
-  requests[1].success({ path: "/new.png" });
-  assert.deepEqual(previews, ["/new.png"]);
-  view.deactivate();
-  assert.equal(view.data.designGroupOpen, false);
-  assert.equal(view.data.designGroupImage, "");
-
-  const unconfigured = board({ wx });
-  await unconfigured.activate();
-  unconfigured.openDesignGroup();
-  assert.equal(unconfigured.data.designGroupOpen, true);
-  assert.equal(unconfigured.data.designGroupImage, "");
-  unconfigured.previewDesignGroupCode();
-  assert.equal(requests.length, 2);
 });
 
 test("separate reply draft preserves submission key on retry and stays private during review", async () => {
@@ -681,16 +619,14 @@ test("a renewed token restores private board access for the same account without
   assert.deepEqual(view.loginCalls, []);
 });
 
-test("a rejected vote immediately clears private data, posting and the open group QR", async () => {
+test("a rejected vote immediately clears private data and posting permission", async () => {
   const fallback = deferred();
   const voted = { ...note, dislikes: 1, myReaction: "dislike" };
-  const view = board({ qrUrl: "https://example.test/design-group.png", api: {
+  const view = board({ api: {
     designFeedback: ({ anonymous }) => anonymous ? fallback.promise : Promise.resolve(publicBoard([voted], [pendingReply], true)),
     reactToDesignFeedback: async () => { throw unauthorized(); }
   } });
   await view.activate();
-  view.openDesignGroup();
-  assert.equal(view.data.designGroupOpen, true);
   assert.equal(view.data.canPost, true);
   assert.deepEqual(ids(view.data.mine), [pendingReply.id]);
 
@@ -700,8 +636,6 @@ test("a rejected vote immediately clears private data, posting and the open grou
     assert.equal(view.data.tab, "public");
     assert.equal(view.data.canPost, false);
     assert.deepEqual(ids(view.data.mine), []);
-    assert.equal(view.data.designGroupOpen, false);
-    assert.equal(view.data.designGroupImage, "");
     assert.equal(view.data.items[0].myReaction, null);
   } finally {
     fallback.resolve(publicBoard([note]));

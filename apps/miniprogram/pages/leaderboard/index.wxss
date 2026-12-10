@@ -27,13 +27,13 @@
 .metric-tab {
   flex: 1;
   min-width: 0;
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   padding: 0 6px;
   border-radius: 7px;
   background: transparent;
   color: var(--home-muted);
   font-size: 14px;
-  line-height: 44px;
+  line-height: var(--compact-control-height);
 }
 
 .metric-tab-active {
@@ -54,14 +54,14 @@
 .board-tabs { display: flex; gap: 16px; margin-right: auto; }
 
 .board-tab {
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   padding: 0 2px;
   border-bottom: 2px solid transparent;
   border-radius: 0;
   background: transparent;
   color: var(--home-muted);
   font-size: 14px;
-  line-height: 44px;
+  line-height: calc(var(--compact-control-height) - 2px);
 }
 
 .board-tab-active {
@@ -71,12 +71,12 @@
 }
 
 .text-button {
-  min-height: 44px;
+  min-height: var(--compact-control-height);
   background: transparent;
   color: var(--home-ink);
   font-size: 14px;
   font-weight: 600;
-  line-height: 44px;
+  line-height: var(--compact-control-height);
 }
 
 .week-note { margin-top: 8px; color: var(--home-muted); font-size: 13px; line-height: 20px; }
