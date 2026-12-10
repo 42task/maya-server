@@ -229,10 +229,6 @@
       <button wx:if="{{profileCanRetry}}" class="text-button" loading="{{profileBusy}}" disabled="{{profileBusy}}" bindtap="retryProfileSave">重试更新</button>
       <view wx:if="{{profileNotice}}" class="notice" role="status">{{profileNotice}}</view>
     </view>
-    <view class="measure-choice">
-      <label>参与玩法改进 <switch checked="{{measure}}" bindchange="changeMeasure" color="#216a4f" aria-label="参与玩法改进" /></label>
-      <view class="small muted">自愿开启。按账号记录每天首次打开首页、周榜、更多、奖励规则、打卡或图鉴，以及首次安装和设置目标的时间，结合战绩分析回玩。记录保留 90 天。关闭后本机停止上报，不影响奖励。</view>
-    </view>
     <button wx:if="{{bindingStatusKnown && !glassesBound && profileStats.hasPublicOutfit}}" class="text-button" bindtap="removePublicOutfit" disabled="{{busy}}">摘下榜单公开装扮</button>
     <navigator class="account-history text-button" url="/pages/personal/index?period={{boardPeriod}}">我的战绩</navigator>
   </view>

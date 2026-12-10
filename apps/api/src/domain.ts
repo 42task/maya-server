@@ -130,7 +130,6 @@ export interface Store {
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;
   cartridges(userId: string, beforeUtc: string): Promise<ReturnType<typeof cartridgePage>>;
   resultChallenge(userId: string, runId: string, window: WeeklyResult): Promise<import('./weekly-challenge.ts').Challenge | null>;
-  recordPlayEvent(userId: string, event: import('./play-events.ts').PlayEvent): Promise<void>;
   growth(userId: string): Promise<Growth>;
   progress(userId: string, action?: import('./workshop.ts').WorkshopAction): Promise<import('./workshop.ts').Progress | { titleId: null }>;
 

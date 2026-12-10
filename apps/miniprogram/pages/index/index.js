@@ -1,7 +1,6 @@
 const likes = require("../../utils/like-progress");
 const { encodeDesk, parseDesk } = require("../../utils/desk-share");
 const { outfitSrc } = require("../../utils/outfits");
-const events = require("../../utils/play-events");
 const api = require("../../utils/api");
 const config = require("../../utils/config");
 const session = require("../../utils/session");
@@ -73,7 +72,7 @@ Page({
     boardMetric: "score",
     singlePage: false,
     wecomJoinGroupUrl: config.WECOM_JOIN_GROUP_URL || "",
-    measure: false, fCodeOpen: false,
+    fCodeOpen: false,
     rankPreview: null,
     receivedShareCode: "",
     receivedCard: null,
@@ -223,19 +222,10 @@ Page({
   openFCode() {
     if (this._active && !this.data.singlePage) {
       this.setData({ fCodeOpen: true });
-      events.record(this.data.user?.id, "prize_rules");
     }
   },
   closeFCode() {
     if (this.data.fCodeOpen) this.setData({ fCodeOpen: false });
-  },
-  changeMeasure(event) {
-    if (!this._active || this.data.singlePage) return;
-    const owner = this.data.user?.id;
-    if (!events.choose(owner, event.detail.value))
-      wx.showToast({ title: "设置未保存，请重试", icon: "none" });
-    this.setData({ measure: events.enabled(owner) });
-    if (this.data.measure) events.record(owner, "home_view");
   },
   syncIdentity() {
     const user = this.data.singlePage ? null : session.load()?.user || null;
@@ -254,8 +244,7 @@ Page({
         inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
       this.updateShareMenu();
     }
-    this.setData({ user, measure: events.enabled(user?.id), userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
-    if (this._active) events.record(user?.id, "home_view");
+    this.setData({ user, userAvatarSrc: profile.avatarSrc(user && user.avatarUrl) });
     if (!user) this.setData({ inviteCode: "", invitedCount: 0, inviteLoading: false, inviteError: "" });
     if (!this.data.nicknameDirty) this.setData({ nickname: user ? user.nickname || "" : "" });
     this.offerBindingComic();

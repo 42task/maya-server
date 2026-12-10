@@ -1,5 +1,4 @@
 const { sceneFor } = require("../../utils/desk-share");
-const events = require("../../utils/play-events");
 const api = require("../../utils/api");
 const session = require("../../utils/session");
 const invites = require("../../utils/invites");
@@ -123,7 +122,6 @@ Component({
       }
     },
     toggleCalendar() {
-      if (!this.data.calendar && this.data.desk?.stamps) events.record(this.data.owner, "calendar_open");
       this.setData({ calendar: !this.data.calendar });
     },
     showAllOutfits() { this.setData({ fullAlbum: true }); },
@@ -219,7 +217,6 @@ Component({
       const desk = read ? this.outfitDesk(this.snapshot, this.data.desk.focus.id, item.id) : this.data.desk;
       const portrait = desk.achievements.find(a => a.id === item.id);
       this.setData({ ...(read ? { desk } : {}), portrait, ...(opening ? { fullAlbum: false, album: true, expanded: false, shelf: false } : {}) }, done);
-      if (opening) events.record(this.data.owner, "album_open");
       if (read) this.notifyOutfit(desk);
     },
     inspectOutfit(event) {
@@ -259,7 +256,6 @@ Component({
         this.confirmGoal(step.kind, step.goal, step.target, "「" + item.title + "」" + step.hint + "。",
           () => !!this.lockedPortrait(item.id));
       } else if (step.action === "calendar") {
-        if (!this.data.calendar) events.record(this.data.owner, "calendar_open");
         this.setData({ album: false, calendar: true }, () =>
           this.scrollAfterRender("#attendance", token, () => this.data.calendar && !this.data.album));
       } else if (step.action === "build") {
@@ -320,8 +316,6 @@ Component({
           message: write === "upgrade" ? prior.focus.name + (prior.focus.level ? "已升级" : "已安装") + " · " + prior.focus.title :
             write === "room" ? "已搬入" + desk.roomName : "" });
         this.notifyOutfit(desk);
-        if (write === "upgrade" && !prior.builds && desk.builds.length) events.record(this.data.owner, "first_build");
-        if (write === "challenge" && payload.kind && desk.challenge) events.record(this.data.owner, "goal_set");
       } catch (error) {
         if (!current()) return;
         if (error?.code === "GLASSES_BINDING_REQUIRED") return this.bindingLost();

@@ -6,7 +6,7 @@ import mysql from 'mysql2/promise';
 import { createApp } from '../../src/app.ts';
 import { GAME_ID, hash, secret, type Metrics, type User } from '../../src/domain.ts';
 import { migrate } from '../../src/migrate.ts';
-import { purgePlayEvents, recordPlayEvent } from '../../src/play-events.ts';
+import { purgePlayEvents, purgeGlassesBatches } from '../../src/legacy-cleanup.ts';
 import { MysqlStore } from '../../src/store.ts';
 import { MemoryTickets, TestWeChat } from '../support/memory.ts';
 
@@ -470,22 +470,7 @@ test('weekly goal report includes nonplayers, counts owners once and reflects ca
   assert.deepEqual(await summary(), [1, 0, 1, 100]);
 });
 
-test('minimal event writes are idempotent across concurrent mini calls and account deletion cascades', async () => {
-  const owner = await player('play-events'), path = `/games/${GAME_ID}/play-events`;
-  await store.unbindDevice(owner.user.id, (await store.session(hash(owner.mini)))!);
-  const responses = await Promise.all(Array.from({ length: 8 }, () => req(path, owner.mini, { event: 'board_more' })));
-  for (const response of responses) assert.deepEqual(response, { status: 200, data: { ok: true } });
-  const events = () => store.rows('SELECT * FROM game_play_event WHERE user_id=?', [owner.user.id]);
-  const rows = await events();
-  assert.equal(rows.length, 1);
-  assert.deepEqual(Object.keys(rows[0]).sort(), ['event', 'event_day', 'first_at', 'user_id']);
-  assert.equal(rows[0].event, 'board_more');
-  await pool.execute('DELETE FROM game_session WHERE user_id=?', [owner.user.id]);
-  await pool.execute('DELETE FROM game_user WHERE id=?', [owner.user.id]);
-  assert.deepEqual(await events(), []);
-});
-
-test('event day rolls at Beijing midnight, retains earliest UTC time and purges only dates older than 90 days', async () => {
+test('legacy data expires on its original schedule', async () => {
   // Shadow the real table on one dedicated connection. Cleanup must never
   // affect unrelated records or leave the artificial clock in the pool.
   const db = await pool.getConnection();
@@ -495,14 +480,15 @@ test('event day rolls at Beijing midnight, retains earliest UTC time and purges 
       PRIMARY KEY (event_day,event,user_id))`);
     await db.query("SET time_zone='-05:00'");
     const setClock = (utc: string) => db.query('SET timestamp=?', [Date.parse(utc) / 1000]);
-    await setClock('2026-12-31T15:59:59.999Z');
-    await recordPlayEvent(db, '1', 'home_view');
-    await setClock('2026-12-31T16:00:01.000Z');
-    await recordPlayEvent(db, '1', 'home_view');
-    await setClock('2026-12-31T16:00:00.000Z');
-    await recordPlayEvent(db, '1', 'home_view');
-    await setClock('2026-12-31T16:00:02.000Z');
-    await recordPlayEvent(db, '1', 'home_view');
+    await db.query(`INSERT INTO game_play_event VALUES
+      (1,'2026-12-31','home_view','2026-12-31 15:59:59.999'),
+      (1,'2027-01-01','home_view','2026-12-31 16:00:00.000')`);
+    await db.query('CREATE TEMPORARY TABLE game_telemetry_batch (appid varchar(64),game_id varchar(64),received_at datetime(3))');
+    await db.query('INSERT INTO game_telemetry_batch VALUES (?,?,?), (?,?,?)',
+      ['legacy', GAME_ID, '2026-12-01', 'legacy', GAME_ID, '2026-12-31']);
+    await setClock('2027-01-01T00:00:00Z');
+    assert.equal(await purgeGlassesBatches(db, 'legacy'), 1);
+    assert.equal(await purgeGlassesBatches(db, 'legacy'), 0);
     const days = () => store.rows(`SELECT event_day,LEFT(DATE_FORMAT(first_at,'%Y-%m-%d %H:%i:%s.%f'),23) AS first_at
       FROM game_play_event ORDER BY event_day`, [], db);
     assert.deepEqual(await days(), [

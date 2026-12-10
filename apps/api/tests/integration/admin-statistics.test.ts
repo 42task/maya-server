@@ -1,10 +1,9 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { after, before, test } from 'node:test';
+import { after, afterEach, before, test } from 'node:test';
 import mysql from 'mysql2/promise';
 import { adminStatistics, statisticsRange } from '../../src/admin-statistics.ts';
 import { GAME_ID } from '../../src/domain.ts';
-import { GameplayTelemetryStore, telemetryBatch } from '../../src/gameplay-telemetry.ts';
 import { migrate } from '../../src/migrate.ts';
 import { MysqlStore } from '../../src/store.ts';
 
@@ -16,7 +15,6 @@ const pool = mysql.createPool({ host, database, port: Number(process.env.TEST_MY
   user: process.env.TEST_MYSQL_USER || 'leqi_test', password: process.env.TEST_MYSQL_PASSWORD || 'disposable-test-password',
   timezone: 'Z', dateStrings: true, supportBigNumbers: true, bigNumberStrings: true, connectTimeout: 2000 });
 const store = new MysqlStore(pool);
-const telemetry = new GameplayTelemetryStore(store);
 const id = () => randomBytes(16).toString('hex');
 const app = id(), other = id();
 const users: string[] = [];
@@ -32,51 +30,21 @@ before(async () => {
   today = Date.parse(row.today);
   await migrate(store);
 });
-after(async () => {
-  try {
-    await pool.execute('DELETE FROM game_telemetry_batch WHERE appid IN (?,?)', [app, other]);
-    await pool.execute('DELETE FROM game_admin_authority WHERE appid=?', [app]);
-    for (const user of users) {
-      for (const table of ['game_play_event', 'game_run', 'game_session'])
-        await pool.execute('DELETE FROM ' + table + ' WHERE user_id=?', [user]);
-      await pool.execute('DELETE FROM game_user WHERE id=?', [user]);
-    }
-  } finally { await pool.end(); }
+afterEach(async () => {
+  await pool.execute('DELETE FROM game_admin_authority WHERE appid=?', [app]);
+  // Remove replies before parents and both sides of cross-app likes before deleting users.
+  for (const user of users) {
+    await pool.execute('DELETE FROM game_design_feedback WHERE user_id=? AND parent_id IS NOT NULL', [user]);
+    await pool.execute('DELETE FROM game_share_like WHERE liker_id=? OR owner_id=?', [user, user]);
+  }
+  for (const user of users) {
+    for (const table of ['game_design_feedback', 'game_achievement', 'game_run', 'game_session'])
+      await pool.execute('DELETE FROM ' + table + ' WHERE user_id=?', [user]);
+    await pool.execute('DELETE FROM game_user WHERE id=?', [user]);
+  }
+  users.length = 0;
 });
-
-async function batch(play: string, received: Date, events: unknown[], appId = app, mode = 1) {
-  const value = telemetryBatch({ v: 1, id: id(), play, build: 'statistics-test', mode, events });
-  await telemetry.save(appId, value);
-  await pool.execute('UPDATE game_telemetry_batch SET received_at=? WHERE appid=? AND batch_id=?', [received, appId, value.id]);
-}
-
-test('glasses joins late and reordered batches before filtering each Beijing start day, without mixing apps or modes', async () => {
-  const play = id();
-  const start = [1, 1, 'tiles', 3, 2, 1, 11], result = [2, 1, 2, 10, 4, 1, 3];
-  await batch(play, midnight(-4, -1), [[0], result]);
-  await batch(play, midnight(-4), [start, [3, 1]]);
-  await batch(play, midnight(-3), [[0], start, result, [3, 1], [4, 1], [5, 0]]);
-  await batch(play, midnight(-4), [[0], start, [5, 1]], other);
-  await batch(play, midnight(-3), [[0], start], app, 2);
-  await batch(id(), midnight(-4), [result, [5, 1]]); // Orphan receipts have no attributable start.
-  await batch(id(), midnight(-32), [[0], start]); // Expired even if the prune job has not run.
-
-  const first = (await report(-5, -5)).glasses;
-  assert.deepEqual(first.daily, [{ day: date(-5), plays: 1, attempts: 0 }]);
-  assert.deepEqual(first.modes, [{ build: 'statistics-test', mode: 1, started: 1, firstAttempt: 1, firstResult: 1,
-    naturalEnd: 1, quit: 0, unknown: 0 }]);
-  assert.deepEqual(first.stages, []);
-  const next = (await report(-4, -4)).glasses;
-  assert.deepEqual(next, { plays: 0, attempts: 1, daily: [{ day: date(-4), plays: 0, attempts: 1 }], modes: [],
-    stages: [{ build: 'statistics-test', mode: 1, stage: 3, gameKey: 'tiles', tier: 2, attempts: 1,
-      passed: 1, failed: 0, timedOut: 0, abandoned: 0, unknown: 0, helped: 1, replayed: 1 }], truncated: false });
-  const later = (await report(-3, -3)).glasses;
-  assert.equal(later.plays, 1);
-  assert.equal(later.attempts, 1);
-  assert.equal(later.modes[0].unknown, 1);
-  assert.equal(later.stages[0].unknown, 1);
-  assert.equal((await report(-32, -32)).glasses.plays, 0);
-});
+after(async () => { await pool.end(); });
 
 async function player(appId = app) {
   const user = (await store.login(appId, id())).id;
@@ -86,74 +54,99 @@ async function player(appId = app) {
     [token, user, midnight(1)]);
   return {
     user,
-    visit: (day: number, event = 'home_view') => pool.execute(
-      'INSERT INTO game_play_event(user_id,event_day,event,first_at) VALUES (?,?,?,?)', [user, date(day), event, midnight(day)]),
     run: (day: number, status = 'finished', game = GAME_ID, ms = 0) => pool.execute(
       'INSERT INTO game_run(id,user_id,session_hash,game_id,status,finished_at) VALUES (?,?,?,?,?,?)',
-      [id(), user, token, game, status, midnight(day, ms)])
+      [id(), user, token, game, status, status === 'started' ? null : midnight(day, ms)]),
+    earn: (key: string, at: Date) => pool.execute(
+      'INSERT INTO game_achievement(user_id,achievement_id,unlocked_at) VALUES (?,?,?)', [user, key, at]),
+    like: (owner: string, at: Date) => pool.execute(
+      'INSERT INTO game_share_like(owner_id,liker_id,created_at) VALUES (?,?,?)', [owner, user, at]),
+    async post(at: Date, parent: string | null = null, status = 'approved') {
+      const key = id();
+      await pool.execute(`INSERT INTO game_design_feedback
+        (id,user_id,submission_id,nickname,content,parent_id,status,created_at,published_at)
+        VALUES (?,?,?,'test','test',?,?,?,?)`, [key, user, id(), parent, status, midnight(-80), at]);
+      return key;
+    },
   };
 }
 
-test('mini counts distinct visitors, excludes other apps and permanent admins, and follows valid cohorts beyond the report', async () => {
-  const a = await player(), b = await player(), old = await player(), admin = await player(), foreign = await player(other);
+const noActivity = { achievements: 0, earners: 0, posts: 0, replies: 0, likes: 0 };
+
+test('Beijing settlements count zero scores, distinct players and historical firsts across the report boundary', async () => {
+  const a = await player(), b = await player(), middle = await player(), old = await player();
+  const admin = await player(), foreign = await player(other);
   await pool.execute('INSERT INTO game_admin_authority(appid,user_id,active) VALUES (?,?,0)', [app, admin.user]);
   for (const excluded of [admin, foreign]) {
-    await excluded.visit(-9, 'album_open');
     await excluded.run(-9);
     await excluded.run(-8);
   }
-  await a.visit(-10); await a.visit(-9); await a.visit(-9, 'board_view'); await a.visit(-8);
-  await b.visit(-9);
-  await old.run(-11); await old.run(-9);
-  await a.run(-12, 'void'); await a.run(-11, 'finished', 'other-game');
-  await a.run(-9); await a.run(-8, 'finished', GAME_ID, -1); // Still the first day in Beijing.
-  await a.run(-8); await a.run(-8); await a.run(-2); // Repeated returns count once.
+  await old.run(-120); // A first settlement outside even the longest selectable history.
+  await old.run(-10); await old.run(-9);
+  await a.run(-12, 'void'); await a.run(-11, 'finished', 'other-game'); await a.run(-9, 'started');
+  await a.run(-9); await a.run(-8, 'finished', GAME_ID, -1); // Still the same Beijing day.
+  await a.run(-8); await a.run(-8); await a.run(-2); // Repeated D1 settlements count once.
   await b.run(-9); await b.run(-8, 'void'); await b.run(-2, 'finished', 'other-game');
-  const mini = (await report(-10, -9)).mini;
-  assert.equal(mini.users, 2);
-  assert.equal(mini.events, 4);
-  assert.deepEqual(mini.daily, [{ day: date(-10), users: 1, events: 1 }, { day: date(-9), users: 2, events: 3 }]);
-  assert.deepEqual(mini.byEvent.sort((a,b) => a.event.localeCompare(b.event)), [
-    { event: 'board_view', users: 1, events: 1 }, { event: 'home_view', users: 2, events: 3 }
-  ]);
-  assert.deepEqual(mini.retention, [{ day: date(-9), players: 2, d1: 1, d7: 1 }]);
+  await b.run(-1); // D8 does not erase the seven inactive days.
+  await middle.run(-9); await middle.run(-6); // D3 removes inactivity without a D1 or D7 hit.
+  assert.deepEqual(await report(-10, -9), {
+    from: date(-10), to: date(-9), players: 4, runs: 6,
+    daily: [{ day: date(-10), players: 1, runs: 1 }, { day: date(-9), players: 4, runs: 5 }],
+    retention: [{ day: date(-9), players: 3, d1: 1, d7: 1, inactive7: 1 }],
+    activity: noActivity, activityDaily: [],
+  });
 });
 
-test('zero-score first settlements qualify; completed empty returns are zero, today and future windows stay null', async () => {
+test('a full empty follow-up window yields zero returns; today is incomplete even after a return', async () => {
   const mature = await player(), seventhToday = await player(), firstToday = await player();
   await mature.run(-8);
   await seventhToday.run(-7); await seventhToday.run(0);
   await firstToday.run(-1); await firstToday.run(0);
-  assert.deepEqual((await report(-8, -1)).mini.retention, [
-    { day: date(-8), players: 1, d1: 0, d7: 0 },
-    { day: date(-7), players: 1, d1: 0, d7: null },
-    { day: date(-1), players: 1, d1: null, d7: null }
+  assert.deepEqual((await report(-8, -1)).retention, [
+    { day: date(-8), players: 1, d1: 0, d7: 0, inactive7: 1 },
+    { day: date(-7), players: 1, d1: 0, d7: null, inactive7: null },
+    { day: date(-1), players: 1, d1: null, d7: null, inactive7: null },
   ]);
 });
 
-test('all result codes, missing outcomes and quit remain distinct; limiting stage details preserves complete totals', async () => {
-  const play = id();
-  const events: number[][] = [[0], [3, 0]];
-  const attempts: (number | string)[][] = [];
-  for (let n = 1; n <= 6; n++) {
-    attempts.push([1, n, 'tiles', 1, 0, n, 1]);
-    if (n <= 5) attempts.push([2, n, n - 1, 10, 4, 1, 0]);
-  }
-  // 501 distinct stages fit in 13 ordinary bounded batches.
-  for (let stage = 2; stage <= 501; stage++)
-    attempts.push([1, stage + 5, 'tiles', stage, 0, 1, 1]);
-  const receipts = [...events, ...attempts, [5, 1]];
-  for (let i = 0; i < receipts.length; i += 40)
-    await batch(play, midnight(-14), receipts.slice(i, i + 40));
-  const { glasses } = await report(-14, -14);
-  assert.equal(glasses.truncated, true);
-  assert.equal(glasses.stages.length, 500);
-  assert.equal(glasses.attempts, 506);
-  assert.deepEqual(glasses.daily, [{ day: date(-14), plays: 1, attempts: 506 }]);
-  assert.deepEqual(glasses.modes, [{ build: 'statistics-test', mode: 1, started: 1, firstAttempt: 1, firstResult: 1,
-    naturalEnd: 0, quit: 1, unknown: 0 }]);
-  assert.deepEqual(glasses.stages.find(row => row.stage === 1), {
-    build: 'statistics-test', mode: 1, stage: 1, gameKey: 'tiles', tier: 0, attempts: 6,
-    passed: 2, failed: 1, timedOut: 1, abandoned: 1, unknown: 1, helped: 0, replayed: 0
+test('achievement and community totals use actual business dates, scope both ends and reflect hidden threads', async () => {
+  const a = await player(), b = await player(), admin = await player(), foreign = await player(other);
+  await pool.execute('INSERT INTO game_admin_authority(appid,user_id,active) VALUES (?,?,1)', [app, admin.user]);
+  const last = midnight(-5, -1), next = midnight(-5);
+  await a.earn('debut', last); await a.earn('combo', last); await a.earn('boss', next); await b.earn('builder', next);
+  await admin.earn('debut', last); await foreign.earn('debut', next);
+  await b.earn('precise', midnight(-4)); // Outside the inclusive range.
+  const thread = await a.post(last);
+  await b.post(next, thread);
+  const staffThread = await admin.post(midnight(-20));
+  await a.post(next, staffThread); // Same-app public parent, regardless of its author.
+  await admin.post(next, thread);
+  const foreignThread = await foreign.post(last);
+  await a.post(next, foreignThread);
+  await foreign.post(next, thread);
+  const rejected = await b.post(last, null, 'rejected');
+  await a.post(next, rejected);
+  await b.post(next, thread, 'review');
+  await a.like(b.user, last); await b.like(admin.user, next); // An ordinary player may like an admin.
+  await admin.like(a.user, last); await a.like(foreign.user, next); await foreign.like(b.user, next);
+  const data = await report(-6, -5);
+  assert.deepEqual(data.activity, { achievements: 4, earners: 2, posts: 1, replies: 2, likes: 2 });
+  assert.deepEqual(data.activityDaily, [
+    { day: date(-6), achievements: 2, earners: 1, posts: 1, replies: 0, likes: 1 },
+    { day: date(-5), achievements: 2, earners: 2, posts: 0, replies: 2, likes: 1 },
+  ]);
+  assert.equal(data.players, 0);
+  assert.deepEqual(data.daily, []);
+  await pool.execute('UPDATE game_design_feedback SET deleted_at=? WHERE id=?', [midnight(-1), thread]);
+  const hidden = await report(-6, -5);
+  assert.deepEqual(hidden.activity, { ...data.activity, posts: 0, replies: 1 });
+  assert.deepEqual(hidden.activityDaily, [
+    { ...data.activityDaily[0], posts: 0 }, { ...data.activityDaily[1], replies: 1 },
+  ]);
+});
+
+test('an empty application returns aggregate zeros with no synthetic cohort or activity rows', async () => {
+  assert.deepEqual(await report(-2, 0), {
+    from: date(-2), to: date(0), players: 0, runs: 0, daily: [], retention: [], activity: noActivity, activityDaily: [],
   });
 });

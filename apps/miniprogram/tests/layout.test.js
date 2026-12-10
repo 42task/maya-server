@@ -270,3 +270,28 @@ test("a guest opens the score week directly and a failed tab switch cancels that
   p.openWeeklyBoard();
   assert.equal(tabs.length, 2);
 });
+
+test("signed-in readers can use ranking controls and prize rules entirely offline", () => {
+  const calls = [];
+  const identity = { accessToken: "token", user: { id: "player" } };
+  const dependencies = {
+    "../../utils/session": { load: () => identity },
+    "../../utils/api": new Proxy({}, { get: (_, name) => () => calls.push(name) }),
+    "../../utils/binding-image": { remove() {} }
+  };
+  const wx = { request: () => calls.push("request"), uploadFile: () => calls.push("upload") };
+  const home = page(dependencies, { wx });
+  home.setData({ user: identity.user });
+  home.openFCode();
+  assert.equal(home.data.fCodeOpen, true);
+  home.closeFCode();
+  const board = page(dependencies, { wx }, "leaderboard");
+  board.setData({ selfUserId: identity.user.id, boardMetric: "score", boardPeriod: "week" });
+  board.toggleMore();
+  board.openFCode();
+  assert.equal(board.data.boardMore, true);
+  assert.equal(board.data.fCodeOpen, true);
+  board.closeFCode();
+  board.toggleMore();
+  assert.deepEqual(calls, []);
+});

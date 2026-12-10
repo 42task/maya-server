@@ -10,7 +10,6 @@ function load(file, dependencies, globals) {
       if (Object.hasOwn(dependencies || {}, name)) return dependencies[name];
       if (name === "../../utils/desk-share" || name === "./desk-share") return require("../utils/desk-share");
       if (name === "../../utils/like-progress") return require("../utils/like-progress");
-      if (name === "../../utils/play-events") return { enabled: () => false, record() {} };
       throw new Error("Unexpected import " + name);
     },
     Date, Promise, setInterval, clearInterval,

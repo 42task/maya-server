@@ -14,3 +14,9 @@ test('empty data, duplicate days and mixed snapshots cannot imply a change', () 
   assert.throws(() => trends([head,r,r].join('\n')));
   assert.throws(() => trends([head,r,row('02',1,0).replace('01-22','01-23')].join('\n')));
 });
+test('first-week returns and exact seventh-day returns use separate numerators', () => {
+  const report = trends([head,row('01',10,2),row('01',10,7).replace('play_d7','play_d1_7')].join('\n'));
+  assert.match(report,/眼镜第七日回玩.*2\/10 \(20.0%\)/);
+  assert.match(report,/首局后七天内回玩.*7\/10 \(70.0%\)/);
+  assert.equal(report.split('\n').filter(line => line.startsWith('|')).length, 7);
+});

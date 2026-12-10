@@ -1,5 +1,4 @@
 // Test-only adapters. Production always uses MySQL, Redis and WeChatHttp.
-import type { PlayEvent } from '../../src/play-events.ts';
 import { randomBytes } from 'node:crypto';
 import { ApiError, GAME_ID, cartridgePage, avatarPath, sameMetrics, weeklyCheckIn, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type Growth, type GrowthStats, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
@@ -20,12 +19,6 @@ export class MemoryStore implements Store {
     if (!saved || saved.weekStartsAt !== window.start || run?.userId !== id || run.gameId !== GAME_ID
       || run.status !== 'finished' || !run.finishedAt || run.finishedAt < window.start || run.finishedAt >= window.end) return null;
     return resolveChallenge(await this.growth(id), saved);
-  }
-  playEvents = new Map<string, number>();
-  async recordPlayEvent(id: string, event: PlayEvent) {
-    const now = Date.now();
-    const key = [id, new Date(now + 28800000).toISOString().slice(0, 10), event].join('/');
-    this.playEvents.set(key, Math.min(this.playEvents.get(key) ?? now, now));
   }
   async progress(id: string, action?: WorkshopAction) {
     if (!this.deviceBindings.has(id) && !this.rokidBindings.has(id)) {

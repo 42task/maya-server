@@ -1,5 +1,4 @@
 const likes = require("../../utils/like-progress");
-const events = require("../../utils/play-events");
 const api = require("../../utils/api");
 const session = require("../../utils/session");
 const invites = require("../../utils/invites");
@@ -312,13 +311,11 @@ Page({
       this.setData({ weekStart, sprintGoal: this._rankGoal });
     }
     if (this.data.boardMore && this._rankGoal?.rival) this.setData({ sprintGoal: this._rankGoal });
-    if (!this.data.boardMore) events.record(this.data.selfUserId, "board_more");
     this.setData({ boardMore: !this.data.boardMore, goalNotice: "" });
   },
   openFCode() {
     if (this._active && !this.data.singlePage && this.data.boardPeriod === "week" && this.data.boardMetric === "score") {
       this.setData({ fCodeOpen: true });
-      events.record(this.data.selfUserId, "prize_rules");
     }
   },
   closeFCode() { this.setData({ fCodeOpen: false }); },
@@ -354,7 +351,6 @@ Page({
         if (!result.confirm) { this.setData({ goalBusy: false }); return; }
         try {
           await api.setChallenge({ kind: "score", goal, weekStartsAt: weekStart });
-          if (active()) events.record(selfUserId, "goal_set");
           if (active()) this.setData({ goalBusy: false, goalNotice: "已设为本周目标 · 单局 " + goal + " 分" });
         } catch (error) {
           // A switch between boards does not restore a revoked binding. A fresh
@@ -420,7 +416,6 @@ Page({
       const me = selfUserId && result.me?.userId === selfUserId
         ? { ...publicRow(result.me), outfitSrc: sprite(result.me) } : null;
       if (boardMetric === "likes" && boardPeriod === "all" && me) likes.markSeen(wx, selfUserId, me.count);
-      if (boardMetric === "score" && boardPeriod === "week") events.record(selfUserId, "board_view");
       this._boardIdentity = selfUserId ? identity : null;
       this._rankGoal = boardMetric === "score" ? sprintGoal(me, result.nextHigherScore, boardPeriod) : null;
       this.setData({ weekStart: weekDates(result.window?.start) ? result.window.start : "", items, rankItems: this.data.boardExpanded ? items : items.slice(0, 3), selfUserId,

@@ -1,5 +1,4 @@
 import { statisticsRange, type adminStatistics } from './admin-statistics.ts';
-import { playEvent } from './play-events.ts';
 import { challengeInput } from './weekly-challenge.ts';
 import { titleInput } from './achievements.ts';
 import { roomInput, upgradeInput } from './workshop.ts';
@@ -12,7 +11,6 @@ import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { campaignUpdate } from './campaign.ts';
-import { telemetryBatch, type GameplayTelemetryStore } from './gameplay-telemetry.ts';
 import { DEVICE_PAIRING_TTL, deviceBodyDigest, deviceHash, deviceKey, devicePairingToken, signatureRequired, verifyDeviceSignature, type DeviceSecurityOptions } from './device-security.ts';
 import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, optionalFeedbackCategory, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
@@ -20,7 +18,7 @@ export type AvatarUploadRepository = Pick<AvatarUploadStore, 'create' | 'claim' 
 export type AnnouncementRepository = Pick<AnnouncementStore, 'list' | 'listAdmin' | 'start' | 'retry' | 'finish'>;
 export type DesignFeedbackRepository = Pick<DesignFeedbackStore, 'start' | 'finish' | 'list' | 'replies' | 'remove' | 'react' | 'queue' | 'retry' | 'decide'>;
 
-export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions; gameplayTelemetry?: Pick<GameplayTelemetryStore, 'save'>; statistics?: (range: ReturnType<typeof statisticsRange>) => ReturnType<typeof adminStatistics> }
+export interface AppOptions { store: Store; tickets: Tickets; wechat: WeChat; rokid?: RokidVerifier; appId: string; publicOrigin: string; adminPassword?: string; adminLogin?: AdminLoginOptions; production?: boolean; trustProxy?: boolean | number; gitCommit?: string; avatarDecoder?: (data: Buffer) => Promise<Buffer>; avatarStorage?: AvatarStorage; avatarUploads?: AvatarUploadRepository; designFeedback?: DesignFeedbackRepository; announcements?: AnnouncementRepository; deviceSecurity?: DeviceSecurityOptions; statistics?: (range: ReturnType<typeof statisticsRange>) => ReturnType<typeof adminStatistics> }
 export function proxyHops(value: string | undefined): 0 | 1 | 2 {
   if (value === undefined) return 0;
   if (!/^[012]$/.test(value)) throw new Error('TRUST_PROXY must be exactly 0, 1 or 2');
@@ -94,30 +92,14 @@ export function createApp(o: AppOptions) {
   app.set('trust proxy', o.trustProxy === true ? 1 : o.trustProxy || false);
   app.use((_req, res, next) => { res.set({ 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }); next(); });
   const ipLimit = (req: Request, scope: string, count: number) => o.tickets.limit(scope + ':' + hash(req.ip || 'unknown'), count, 60);
-  const telemetryJson = express.json({ limit: '12kb' });
-  app.post(PREFIX + '/games/:gameId/telemetry/batches', async (req, _res, next) => {
+  // Retired clients may retry indefinitely without an acknowledgement. Discard
+  // their request streams before JSON parsing, decompression or account lookup.
+  app.post([PREFIX + '/games/:gameId/play-events', PREFIX + '/games/:gameId/telemetry/batches'], (req, res) => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
-    await ipLimit(req, 'gameplay-telemetry-ingest', 60);
-    if (!req.is('application/json')) throw new ApiError(415, 'INVALID_JSON', '请提交 JSON 对象');
-    next();
-  }, (req, res, next) => telemetryJson(req, res, error => {
-    if (error?.status === 400) return next(new ApiError(400, 'INVALID_JSON', 'JSON 格式无效'));
-    if (error?.status === 415) return next(new ApiError(415, 'INVALID_JSON', 'JSON 编码格式不支持'));
-    next(error);
-  }), async (req, res) => {
-    const batch = telemetryBatch(req.body);
-    if (!o.gameplayTelemetry) throw new ApiError(503, 'TELEMETRY_UNAVAILABLE', '玩法统计暂不可用');
-    await o.gameplayTelemetry.save(o.appId, batch);
+    req.resume();
     res.json({ ok: true });
   });
   const isAvatarUpload = (req: Request) => req.method === 'POST' && req.path === PREFIX + '/me/avatar';
-  const eventPath = '/games/:gameId/play-events';
-  // JSON.parse collapses duplicate keys. A single allowed string field can
-  // never contain a comma, so detect additional pairs before decoding.
-  const extraEventFields = new WeakSet<object>();
-  app.post(PREFIX + eventPath, express.json({ limit: '256b', verify(req, _res, bytes) {
-    if (bytes.includes(',')) extraEventFields.add(req);
-  } }));
   const bodyDigests = new WeakMap<object, string>();
   const emptyBodyDigest = deviceBodyDigest(Buffer.alloc(0));
   const jsonBody = express.json({ limit: '12kb', verify(req, _res, raw) { bodyDigests.set(req, deviceBodyDigest(raw)); } });
@@ -528,14 +510,6 @@ export function createApp(o: AppOptions) {
     return announcementStore().list(o.appId, announcementCursor(req.query.cursor));
   });
 
-  route('post', eventPath, async req => {
-    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
-    const { user } = await account(req, ['mini']);
-    await o.tickets.limit('play-events:' + user.id, 60, 60);
-    const event = playEvent(req.body, extraEventFields.has(req) || req.originalUrl.includes('?'));
-    await o.store.recordPlayEvent(user.id, event);
-    return { ok: true };
-  });
   route('get', '/games/:gameId/cartridges', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user } = await account(req, ['mini']);

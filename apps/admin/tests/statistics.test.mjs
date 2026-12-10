@@ -9,8 +9,8 @@ function empty(request) {
   const { from, to } = Object.fromEntries(new URL(request.url, 'https://example.invalid').searchParams);
   return {
     from, to,
-    glasses: { plays: 0, attempts: 0, daily: [], modes: [], stages: [], truncated: false },
-    mini: { users: 0, events: 0, daily: [], byEvent: [], retention: [] },
+    players: 0, runs: 0, daily: [], retention: [],
+    activity: { achievements: 0, earners: 0, posts: 0, replies: 0, likes: 0 }, activityDaily: [],
   };
 }
 
@@ -45,55 +45,43 @@ test('ordinary admin sees Beijing dates, inclusive ranges and only the newest re
   requests[2].respond(empty(requests[2]));
   await setImmediate();
   assert.match(app.textContent, /2026-12-26 至 2027-01-01/);
-  assert.match(app.textContent, /没有可用的眼镜记录/);
+  assert.match(app.textContent, /所选日期暂无有效结算/);
   assert.doesNotMatch(app.textContent, /过时的权限错误|登录已过期/);
-  click('小程序与回玩');
-  assert.match(app.textContent, /未收到小程序事件/);
-  assert.match(app.textContent, /没有首次有效结算/);
   assert.equal(requests.length, 5);
 });
 
-test('glasses uses settled results for pass rate, keeps unknown outcomes and distinguishes expired days', async () => {
+test('daily activity fills missing dates, keeps distinct interval totals and works without any settled play', async () => {
   const { requests, submit, app, elements } = await open();
   requests[2].respond(empty(requests[2]));
-  submit('2026-11-30','2026-12-04');
+  submit('2026-10-12', '2026-10-14');
   const data = empty(requests[3]);
-  const stage = { build: '2.3', mode: 0, stage: 20, tier: 2, gameKey: 'jump', attempts: 8,
-    passed: 3, failed: 1, timedOut: 1, abandoned: 2, unknown: 1, helped: 2, replayed: 1 };
-  data.glasses = {
-    plays: 10, attempts: 16, daily: [{ day: data.to, plays: 10, attempts: 16 }],
-    modes: [{ build: '2.3', mode: 0, started: 10, firstAttempt: 9, firstResult: 8, naturalEnd: 5, quit: 2, unknown: 3 }],
-    stages: [stage, { ...stage, gameKey: 'endless-descent' }], truncated: true,
-  };
+  data.activity = { achievements: 8, earners: 3, posts: 1, replies: 4, likes: 6 };
+  data.activityDaily = [data.from, data.to].map((day, i) => ({ day, achievements: 4, earners: 2, posts: i, replies: 2, likes: 3 }));
   requests[3].respond(data); await setImmediate();
-  assert.match(app.textContent, /自然结束5主动退出2/);
-  assert.match(app.textContent, /已过保存期/);
-  assert.match(app.textContent, /最多 500 项/);
+  assert.match(app.textContent, /获成就人数3解锁成就数8公开主题1公开回复4新增好友赞6/);
+  assert.match(app.textContent, /没有首次有效结算/);
   const rows = elements('tbody').at(-1).children;
-  assert.match(rows[0].textContent, /战役/);
-  assert.equal(rows[0].children[6].textContent, '60.0%');
-  assert.equal(rows[1].children[6].textContent, '—');
-  assert.deepEqual(elements('progress').map(e => e.value), [10,16,0,0,0,0]);
+  assert.equal(rows.length, 3);
+  assert.equal(rows[1].textContent, '2026-10-1300000');
+  assert.doesNotMatch(app.textContent, /过保存期|上报|自愿开启/);
 });
 
-test('mini uses interval unique users, weighted mature cohorts and distinguishes zero from immature', async () => {
-  const { requests, click, app, elements } = await open();
-  click('小程序与回玩');
+test('settlements count active players once and weight completed return windows independently', async () => {
+  const { requests, app, elements } = await open();
   const data = empty(requests[2]);
-  data.mini = {
-    users: 6, events: 10, daily: [{ day: data.from, users: 5, events: 5 }, { day: data.to, users: 5, events: 5 }],
-    byEvent: [{ event: 'home_view', users: 6, events: 10 }],
-    retention: [{ day: data.from, players: 8, d1: 4, d7: 0 }, { day: '2026-12-29', players: 2, d1: 2, d7: null },
-      { day: data.to, players: 20, d1: null, d7: null }],
-  };
+  data.players = 32; data.runs = 48;
+  data.daily = [{ day: data.from, players: 10, runs: 13 }, { day: '2026-12-29', players: 6, runs: 8 },
+    { day: data.to, players: 21, runs: 27 }];
+  data.retention = [{ day: data.from, players: 8, d1: 4, d7: 0, inactive7: 3 },
+    { day: '2026-12-29', players: 2, d1: 2, d7: null, inactive7: null },
+    { day: data.to, players: 20, d1: null, d7: null, inactive7: null }];
   requests[2].respond(data); await setImmediate();
-  assert.match(app.textContent, /上报玩家6区间内去重/);
-  assert.match(app.textContent, /打开首页/);
-  assert.match(app.textContent, /眼镜次日回玩60.0%6 \/ 10 人/);
-  assert.match(app.textContent, /眼镜第 7 日回玩0.0%0 \/ 8 人/);
-  assert.match(elements('tbody').at(-1).children[0].textContent, /待观察待观察/);
-  click('眼镜玩法'); click('小程序与回玩');
-  assert.equal(requests.length, 3);
+  assert.match(app.textContent, /活跃人数32有效局数48首局人数30/);
+  assert.match(app.textContent, /次日回玩60.0%6 \/ 10 人/);
+  assert.match(app.textContent, /第 7 日回玩0.0%0 \/ 8 人/);
+  assert.match(app.textContent, /7 天未回玩37.5%3 \/ 8 人/);
+  assert.match(elements('tbody')[1].children[0].textContent, /待观察待观察待观察/);
+  assert.deepEqual(elements('progress').slice(0, 6).map(e => e.value), [21, 27, 20, 0, 0, 0]);
 });
 
 test('failed requests and mismatched ranges can retry, and leaving the page discards late results', async () => {
@@ -108,7 +96,7 @@ test('failed requests and mismatched ranges can retry, and leaving the page disc
   requests[5].respond({ items: [] });
   requests[4].respond(empty(requests[4])); await setImmediate();
   assert.match(app.textContent, /还没有玩家/);
-  assert.doesNotMatch(app.textContent, /没有可用的眼镜记录/);
+  assert.doesNotMatch(app.textContent, /所选日期暂无有效结算/);
 });
 
 test('NGINX serves the statistics script explicitly and the shell loads it before boot', async () => {
@@ -119,15 +107,10 @@ test('NGINX serves the statistics script explicitly and the shell loads it befor
   assert.match(config, /location \/ \{ return 404; \}/);
 });
 
-test('expired glasses history is unavailable rather than zero while settlement retention remains readable', async () => {
-  const { requests, submit, click, app } = await open();
-  requests[2].respond(empty(requests[2]));
-  submit('2026-10-12', '2026-10-12');
-  const data = empty(requests[3]);
-  data.mini.retention.push({ day: data.from, players: 10, d1: 3, d7: 1 });
-  requests[3].respond(data); await setImmediate();
-  assert.match(app.textContent, /已过眼镜记录的 30 天保存期/);
-  assert.doesNotMatch(app.textContent, /开局0/);
-  click('小程序与回玩');
-  assert.match(app.textContent, /眼镜第 7 日回玩10.0%/);
+test('privacy explains backend aggregation and retirement of both former collection paths', async () => {
+  const privacy = await readFile(new URL('../public/privacy.html', import.meta.url), 'utf8');
+  assert.match(privacy, /运营统计与体验改进/);
+  assert.match(privacy, /旧版客户端仍发送的此类数据会被丢弃/);
+  assert.match(privacy, /30 天.*90 个自然日/);
+  assert.doesNotMatch(privacy, /自愿参与玩法改进|玩法统计（自愿开启）/);
 });

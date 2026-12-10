@@ -32,8 +32,8 @@ async function fixture(t: TestContext, envVersion: AdminLoginEnv = 'release', ro
   } };
   const app = createApp({ store, tickets, wechat, appId: APP_ID, publicOrigin: ORIGIN, adminPassword: PASSWORD,
     statistics: async ({ from, to }) => ({ from, to,
-      glasses: { plays: 0, attempts: 0, daily: [], modes: [], stages: [], truncated: false },
-      mini: { users: 0, events: 0, daily: [], byEvent: [], retention: [] } }),
+      players: 0, runs: 0, daily: [], retention: [], activityDaily: [],
+      activity: { achievements: 0, earners: 0, posts: 0, replies: 0, likes: 0 } }),
     production: true, adminLogin: { repository, codeProvider, rootPhone: rootConfigured ? '+8613800138000' : undefined, envVersion } });
   const server = app.listen(0, '127.0.0.1'); await once(server, 'listening');
   const address = server.address(); assert.ok(address && typeof address !== 'string');
@@ -187,6 +187,8 @@ test('confirmed login is consumed once by its browser and rotates the prior admi
   assert.equal(stats.status, 200);
   assert.equal(stats.response.headers.get('cache-control'), 'no-store');
   assert.equal(Date.parse(stats.data.to) - Date.parse(stats.data.from), 13 * 86400000);
+  assert.deepEqual(stats.data, { from: stats.data.from, to: stats.data.to, players: 0, runs: 0, daily: [], retention: [],
+    activity: { achievements: 0, earners: 0, posts: 0, replies: 0, likes: 0 }, activityDaily: [] });
   assert.equal((await f.req('/admin/overview', { cookie: cookie + '; ' + cookie })).status, 401);
 });
 

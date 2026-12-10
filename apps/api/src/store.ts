@@ -1,4 +1,3 @@
-import { recordPlayEvent, type PlayEvent } from './play-events.ts';
 import { challengeStatus, resolveChallenge } from './weekly-challenge.ts';
 import { album, checkTitle, equippedOutfit } from './achievements.ts';
 import { workshop, install, rooms, visibleRoom, glassesRequired, type WorkshopAction, type Progress } from './workshop.ts';
@@ -59,9 +58,6 @@ export class MysqlStore implements Store {
     // MAX(score) sees a finish committed while a void operation waited for it.
     try { await db.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED'); await db.beginTransaction(); const value = await fn(db); await db.commit(); return value; }
     catch (error) { await db.rollback(); throw error; } finally { db.release(); }
-  }
-  recordPlayEvent(userId: string, event: PlayEvent) {
-    return recordPlayEvent(this.pool, userId, event);
   }
   async progress(userId: string, action?: WorkshopAction): Promise<Progress | { titleId: null }> {
     return this.transaction(async db => {

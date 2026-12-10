@@ -1,6 +1,6 @@
 # 码鸭制造后端与 Admin
 
-[眼镜玩法与小程序养成](docs/design/workshop.md) · [周冠军 F 码核对](docs/weekly-champions.md) · [留存、沉默及回流报告](docs/play-retention.md)
+[眼镜玩法与小程序养成](docs/design/workshop.md) · [周冠军 F 码核对](docs/weekly-champions.md) · [联网冲分回玩与回流报告](docs/play-retention.md)
 
 从 `main` 接手，见 [CODEX_HANDOFF.md](CODEX_HANDOFF.md)。
 
@@ -14,7 +14,7 @@ Node.js 24 / TypeScript / Express 5 API、原生 Admin、微信小程序、MySQL
 
 邀请只归因首次注册的新用户，完成手机号授权并首次成功绑定眼镜后立即计一次；重复绑定、解绑重绑及游戏成绩操作都不重复或撤销计数。MySQL 是业务数据源，Redis 保存临时票据、签名防重放记录和限流。
 
-Admin 使用小程序扫码并明确确认登录，浏览器只持有 HttpOnly / Secure / SameSite Cookie。`ROOT_PHONE` 只从本 AppID 已验证手机号对应的唯一账号初始化一次管理员；之后绑定账号身份，修改号码不会转移权限。提供脱敏用户、邀请数、榜单、成绩作废审计及眼镜会话撤销。分数做规则、身份、幂等与范围校验，不能保证完全防作弊。
+Admin 使用小程序扫码并明确确认登录，浏览器只持有 HttpOnly / Secure / SameSite Cookie。`ROOT_PHONE` 只从本 AppID 已验证手机号对应的唯一账号初始化一次管理员；之后绑定账号身份，修改号码不会转移权限。提供脱敏用户、邀请数、榜单、成绩作废审计及眼镜会话撤销。后台统计直接汇总有效结算、成就解锁、公开讨论和好友点赞。小程序浏览量和离线游戏时长无法从这些数据推算。分数做规则、身份、幂等与范围校验，不能保证完全防作弊。
 
 当前 Root 可在小程序成绩榜和邀请榜查看同 AppID 前 50 名其他玩家的已验证号码。公开榜不返回号码，拨号前再次校验权限。
 

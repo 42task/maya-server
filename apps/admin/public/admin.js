@@ -19,7 +19,7 @@ const app = document.querySelector('#app');
 const notice = document.querySelector('#notice');
 const pageInfo = {
   overview: ['运营总览', '查看玩家、身份绑定与成绩提交情况。'],
-  statistics: ['数据统计', '按北京时间统计，含起止日。今天的数据仍在更新。'],
+  statistics: ['数据统计', '仅汇总服务端业务记录，排除管理员。按北京时间统计，含起止日。今天的数据仍在更新。'],
   users: ['玩家', '展示最近 100 位玩家；手机号仅显示脱敏结果。'],
   runs: ['成绩', '展示最近 100 条已提交成绩；作废会重新计算玩家最佳成绩。'],
   leaderboard: ['排行榜', '按玩家最佳成绩排序，分数相同的玩家共享名次。'],
