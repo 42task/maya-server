@@ -20,7 +20,7 @@ const notice = document.querySelector('#notice');
 const pageInfo = {
   overview: ['运营总览', '查看玩家、身份绑定与成绩提交情况。'],
   statistics: ['数据统计', '仅汇总服务端业务记录，排除管理员。按北京时间统计，含起止日。今天的数据仍在更新。'],
-  users: ['玩家', '展示最近 100 位玩家；手机号仅显示脱敏结果。'],
+  users: ['玩家', '展示最近 100 位玩家及已收集小游戏的独立纪录；手机号仅显示脱敏结果。'],
   runs: ['成绩', '展示最近 100 条已提交成绩；作废会重新计算玩家最佳成绩。'],
   leaderboard: ['排行榜', '按玩家最佳成绩排序，分数相同的玩家共享名次。'],
   feedbackBoard: ['设计师留言板', '查看已上墙的留言与回复，提交新的设计建议。'],
@@ -369,6 +369,31 @@ function playerCell(player) {
   }
   identity.append(node('span', '', player.nickname || '未设置昵称')); result.append(identity); return result;
 }
+function minigameRecordsCell(records) {
+  const result = cell('', 'minigame-records-cell');
+  if (!Array.isArray(records)) {
+    result.append(node('span', 'muted', '—'));
+    return result;
+  }
+  const unlocked = records.filter(record => record && record.unlocked === true);
+  if (!unlocked.length) {
+    result.append(node('span', 'muted', '未解锁小游戏'));
+    return result;
+  }
+  const list = node('ul', 'minigame-records');
+  for (const record of unlocked) {
+    const item = node('li', 'minigame-record');
+    const title = typeof record.title === 'string' && record.title.trim() ? record.title.trim() : '未命名小游戏';
+    const unit = typeof record.scoreUnit === 'string' && record.scoreUnit.trim()
+      ? record.scoreUnit.trim() : record.id === 'endless-descent' ? '层' : record.id === 'endless-flight' ? '秒' : '分';
+    const best = Number.isSafeInteger(record.bestScore) && record.bestScore >= 0
+      ? `最高 ${record.bestScore.toLocaleString('zh-CN')} ${unit}` : '暂无纪录';
+    item.append(node('span', 'minigame-record-title', title), node('span', 'minigame-record-best', best));
+    list.append(item);
+  }
+  result.append(list);
+  return result;
+}
 function cursorQuery(cursor) {
   return cursor ? '?cursor=' + encodeURIComponent(cursor) : '';
 }
@@ -458,11 +483,11 @@ function renderPage(page, data, metric = 'score', query = '') {
     }
     return cards;
   }
-  if (page === 'users') return table(['玩家 ID', '昵称', '手机号', '验证状态', '邀请人数', '注册时间', '眼镜会话'], items(data).map(user => {
+  if (page === 'users') return table(['玩家 ID', '昵称', '手机号', '验证状态', '邀请人数', '小游戏纪录', '注册时间', '眼镜会话'], items(data).map(user => {
     const row = node('tr');
     const action = cell('');
     action.append(button('撤销会话', () => revokeUser(user), 'danger'));
-    row.append(cell(user.id, 'wrap'), playerCell(user), cell(user.phoneMasked || '—'), cell(user.phoneVerified ? '已验证' : '未验证'), cell(user.invitedCount ?? 0, 'num'), cell(date(user.createdAt)), action);
+    row.append(cell(user.id, 'wrap'), playerCell(user), cell(user.phoneMasked || '—'), cell(user.phoneVerified ? '已验证' : '未验证'), cell(user.invitedCount ?? 0, 'num'), minigameRecordsCell(user.minigameRecords), cell(date(user.createdAt)), action);
     return row;
   }), '还没有玩家。');
   if (page === 'runs') return table(['成绩 ID', '玩家', '得分', '状态', '提交时间', '操作'], items(data).map(run => {

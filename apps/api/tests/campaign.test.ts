@@ -72,6 +72,26 @@ test('campaign revision CAS serializes first writes and replays only the identic
   assert.equal((await f.req(path, { method: 'PUT', token: owner.token, body })).status, 409, 'an older mutation cannot overwrite a later save');
 });
 
+test('mini campaign summary distinguishes historical fixed-route records from the same legacy offset', async t => {
+  const f = await fixture(t), owner = await f.owner('fixed-summary');
+  const mini = secret();
+  await f.store.createSession({ hash: hash(mini), userId: owner.user.id, kind: 'mini', agentDeviceId: null, expiresAt: owner.actor.expiresAt });
+  const state = { ...fresh(), offset: 19, score: 19,
+    scoring: { points: 19, combo: 19, maxCombo: 19, perfects: 0, cleared: 19, bossCleared: 0, attempted: 19 } };
+  const legacy = await f.req(path, { method: 'PUT', token: owner.token, body: update(0, state) });
+  assert.equal(legacy.status, 200);
+  assert.deepEqual((await f.req('/me', { token: mini })).data.campaignProgress, { loop: 1, chapter: 0, offset: 19 });
+  const body = { revision: legacy.data.revision, state, mutationId: 'ca19f17e31a9e0010000000000000001' };
+  const current = await f.req(path, { method: 'PUT', token: owner.token, body });
+  assert.equal(current.status, 200);
+  assert.deepEqual((await f.req('/me', { token: mini })).data.campaignProgress,
+    { loop: 1, chapter: 0, offset: 19, route: 'fixed-19-v1' });
+  assert.deepEqual(current.data.state, legacy.data.state, 'route metadata preserves the historical saved state');
+  assert.deepEqual(await f.store.campaign(owner.user.id, owner.actor), current.data,
+    'reading historical profile summaries neither resets nor advances the retained save');
+  assert.equal(f.store.attempts.size, 0);
+});
+
 test('campaign requires a live bound device, phone authorization and the known game', async t => {
   const f = await fixture(t), owner = await f.owner('access');
   assert.equal((await f.req()).status, 401);

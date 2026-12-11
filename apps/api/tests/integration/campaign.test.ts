@@ -85,9 +85,16 @@ test('mini profile returns only its own MySQL campaign summary and cumulative li
   assert.equal(otherProfile.user.id, bob.user.id); assert.equal(otherProfile.likeCount, 0); assert.equal(otherProfile.campaignProgress, null);
   assert.equal((await request('/me')).status, 401);
   assert.equal((await request('/games/' + GAME_ID + '/campaign', aliceToken)).status, 401);
+  const current = await store.campaign(alice.user.id, alice.actor);
+  const fixedState = { ...fresh(), offset: 19, score: 19,
+    scoring: { points: 19, combo: 19, maxCombo: 19, perfects: 0, cleared: 19, bossCleared: 0, attempted: 19 } };
+  await store.saveCampaign(alice.user.id, alice.actor, { revision: current.revision,
+    mutationId: 'ca19f17e31a9e0010000000000000001', state: fixedState });
+  const fixedSummary = { loop: 1, chapter: 0, offset: 19, route: 'fixed-19-v1' };
+  assert.deepEqual((await (await request('/me', aliceToken)).json()).campaignProgress, fixedSummary);
   await store.unbindDevice(alice.user.id, alice.actor);
   const unbound = await (await request('/me', aliceToken)).json();
-  assert.equal(unbound.bound, false); assert.deepEqual(unbound.campaignProgress, { loop: 4, chapter: 0, offset: 0 });
+  assert.equal(unbound.bound, false); assert.deepEqual(unbound.campaignProgress, fixedSummary);
 });
 
 test('campaign migration is additive, repeatable and unique per user/game', async () => {

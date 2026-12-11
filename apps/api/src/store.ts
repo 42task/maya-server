@@ -5,7 +5,9 @@ import mysql, { type Pool, type RowDataPacket, type PoolConnection } from 'mysql
 import { randomBytes } from 'node:crypto';
 import { ApiError, GAME_ID, CARTRIDGE_PAGE_SIZE, cartridgePage, avatarPath, sameMetrics, weeklyCheckIn, weekWindow, type Metrics, type Period, type Growth, type GrowthStats, type PersonalRun, type PersonalStats, type Rank, type Run, type Session, type SessionToken, type ShareCard, type SocialMetric, type SocialRank, type Store, type User, type WeeklyResult } from './domain.ts';
 import { signatureRequired } from './device-security.ts';
-import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
+import { campaignConflict, campaignMutationHash, campaignSummary, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignState, type CampaignUpdate } from './campaign.ts';
+import { minigameCatalog, minigameRecord, minigameScore, registeredMinigame, type MinigameRecord } from './minigames.ts';
+import { campaignRecordUpdate, type CampaignRecord, type CampaignRecordUpdate } from './campaign-record.ts';
 
 type Row = RowDataPacket & Record<string, any>;
 const iso = (value: string) => new Date(value.replace(' ', 'T') + (value.endsWith('Z') ? '' : 'Z')).toISOString();
@@ -26,6 +28,8 @@ const deviceNotBound = () => new ApiError(404, 'DEVICE_NOT_BOUND', '当前账号
 const campaignRow = (row: Row): CampaignProgress => ({ revision: Number(row.revision),
   state: (typeof row.snapshot === 'string' ? JSON.parse(row.snapshot) : row.snapshot) as CampaignState,
   mutationId: row.last_mutation_id, updatedAt: iso(row.updated_at) });
+const campaignRecordRow = (row: Row, updatedAt = row.updated_at): CampaignRecord => ({
+  maxStageReached: Number(row.max_stage_reached), maxCleared: Number(row.max_cleared), updatedAt: iso(updatedAt) });
 
 // The public exclusion survives revocation. A private mini view may add only
 // its own active, phone-verified authority in the current AppID.
@@ -188,14 +192,18 @@ export class MysqlStore implements Store {
       (SELECT COUNT(*) FROM game_share_like l WHERE l.owner_id=u.id) AS like_count,
       JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.loop')) AS campaign_loop,
       JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.chapter')) AS campaign_chapter,
-      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.offset')) AS campaign_offset, w.title_id
+      JSON_UNQUOTE(JSON_EXTRACT(p.snapshot, '$.offset')) AS campaign_offset,
+      p.last_mutation_id AS campaign_mutation_id,
+      cr.max_stage_reached,cr.max_cleared,cr.updated_at AS record_updated_at, w.title_id
       FROM game_user u LEFT JOIN game_campaign_progress p ON p.user_id=u.id AND p.game_id=?
+      LEFT JOIN game_campaign_record cr ON cr.user_id=u.id AND cr.game_id=?
       LEFT JOIN game_workshop w ON w.user_id=u.id
-      WHERE u.id=?`, [GAME_ID, userId]))[0];
+      WHERE u.id=?`, [GAME_ID, GAME_ID, userId]))[0];
     const campaignProgress = row?.campaign_loop != null && row.campaign_chapter != null && row.campaign_offset != null
       ? { loop: Number(row.campaign_loop), chapter: Number(row.campaign_chapter), offset: Number(row.campaign_offset) }
       : null;
-    return { likeCount: Number(row?.like_count ?? 0), campaignProgress,
+    return { likeCount: Number(row?.like_count ?? 0), campaignProgress: campaignSummary(campaignProgress, row?.campaign_mutation_id),
+      campaignRecord: row?.max_stage_reached != null ? campaignRecordRow(row, row.record_updated_at) : null,
       ...(equippedOutfit(row?.title_id).outfit ? { hasPublicOutfit: true } : {}) };
   }
   async updatePhone(id: string, phone: string) { await this.pool.execute('UPDATE game_user SET phone=?,phone_verified_at=UTC_TIMESTAMP(3) WHERE id=?', [phone, id]); return (await this.user(id))!; }
@@ -423,6 +431,45 @@ export class MysqlStore implements Store {
       return campaignRow((await this.rows('SELECT * FROM game_campaign_progress WHERE user_id=? AND game_id=?', [userId, GAME_ID], db))[0]);
     });
   }
+  async campaignRecord(userId: string): Promise<CampaignRecord | null> {
+    const row = (await this.rows('SELECT max_stage_reached,max_cleared,updated_at FROM game_campaign_record WHERE user_id=? AND game_id=?', [userId, GAME_ID]))[0];
+    return row ? campaignRecordRow(row) : null;
+  }
+  async saveCampaignRecord(userId: string, actor: Session, value: CampaignRecordUpdate, signed?: boolean): Promise<CampaignRecord> {
+    const update = campaignRecordUpdate(value);
+    return this.transaction(async db => {
+      await this.campaignActor(userId, actor, db);
+      await this.assertDeviceWrite(db, userId, actor.hash, signed ?? false);
+      await db.execute(`INSERT INTO game_campaign_record(user_id,game_id,max_stage_reached,max_cleared,updated_at)
+        VALUES (?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE
+          updated_at=IF(? > max_cleared,UTC_TIMESTAMP(3),updated_at),
+          max_stage_reached=GREATEST(max_stage_reached,?),max_cleared=GREATEST(max_cleared,?)`,
+      [userId, GAME_ID, update.maxStageReached, update.maxCleared, update.maxCleared, update.maxStageReached, update.maxCleared]);
+      return campaignRecordRow((await this.rows('SELECT max_stage_reached,max_cleared,updated_at FROM game_campaign_record WHERE user_id=? AND game_id=?', [userId, GAME_ID], db))[0]);
+    });
+  }
+  async minigames(userId: string): Promise<MinigameRecord[]> {
+    const rows = await this.rows('SELECT minigame_id,best_score,unlocked_at FROM game_minigame_record WHERE user_id=? AND game_id=?', [userId, GAME_ID]);
+    return minigameCatalog.map(item => {
+      const row = rows.find(row => row.minigame_id === item.id);
+      return minigameRecord(item.id, row ? Number(row.best_score) : null, row ? iso(row.unlocked_at) : null);
+    });
+  }
+  async saveMinigameRecord(userId: string, actor: Session, minigameId: string, value: number, signed?: boolean): Promise<MinigameRecord> {
+    const item = registeredMinigame(minigameId), score = minigameScore({ score: value });
+    return this.transaction(async db => {
+      // Use the same owner -> live credential -> binding lock order as unlink
+      // and replacement, so a revoked device cannot win a record-write race.
+      await this.campaignActor(userId, actor, db);
+      await this.assertDeviceWrite(db, userId, actor.hash, signed ?? false);
+      await db.execute(`INSERT INTO game_minigame_record(user_id,game_id,minigame_id,best_score,unlocked_at)
+        VALUES (?,?,?,?,UTC_TIMESTAMP(3)) ON DUPLICATE KEY UPDATE best_score=GREATEST(best_score,?)`,
+      [userId, GAME_ID, item.id, score, score]);
+      const row = (await this.rows(`SELECT best_score,unlocked_at FROM game_minigame_record
+        WHERE user_id=? AND game_id=? AND minigame_id=?`, [userId, GAME_ID, item.id], db))[0];
+      return minigameRecord(item.id, Number(row.best_score), iso(row.unlocked_at));
+    });
+  }
   private async assertDeviceWrite(db: PoolConnection, userId: string, sessionHash: string, signed: boolean) {
     const active = (await this.rows(`SELECT sig.binding_id FROM game_session s LEFT JOIN game_device_signature sig ON sig.binding_id=s.device_binding_id
       WHERE s.user_id=? AND s.token_hash=? AND s.kind='device' AND s.revoked_at IS NULL AND s.expires_at>UTC_TIMESTAMP(3) FOR UPDATE`,
@@ -635,7 +682,19 @@ export class MysqlStore implements Store {
       (SELECT COUNT(*) FROM game_run WHERE status IN ('finished','void')) AS submittedRuns`))[0];
     return { users: Number(r.users), verifiedUsers: Number(r.verifiedUsers), boundDevices: Number(r.boundDevices), submittedRuns: Number(r.submittedRuns) };
   }
-  async users(limit: number) { return (await this.rows('SELECT u.*,(SELECT COUNT(*) FROM game_referral r WHERE r.inviter_id=u.id AND r.qualified_at IS NOT NULL) AS invited_count FROM game_user u ORDER BY u.id DESC LIMIT ' + limit)).map(r => ({ ...userRow(r), invitedCount: Number(r.invited_count) })); }
+  async users(limit: number) {
+    const users = (await this.rows('SELECT u.*,(SELECT COUNT(*) FROM game_referral r WHERE r.inviter_id=u.id AND r.qualified_at IS NOT NULL) AS invited_count FROM game_user u ORDER BY u.id DESC LIMIT ' + limit))
+      .map(r => ({ ...userRow(r), invitedCount: Number(r.invited_count), minigameRecords: [] as MinigameRecord[] }));
+    if (!users.length) return users;
+    const records = await this.rows(`SELECT user_id,minigame_id,best_score,unlocked_at FROM game_minigame_record
+      WHERE game_id=? AND user_id IN (${users.map(() => '?').join(',')})`, [GAME_ID, ...users.map(user => user.id)]);
+    const byUser = new Map(users.map(user => [user.id, user]));
+    for (const row of records) {
+      if (!minigameCatalog.some(item => item.id === row.minigame_id)) continue;
+      byUser.get(String(row.user_id))?.minigameRecords.push(minigameRecord(row.minigame_id, Number(row.best_score), iso(row.unlocked_at)));
+    }
+    return users;
+  }
   async runs(limit: number) { return (await this.rows("SELECT r.*,u.nickname,u.avatar_hash FROM game_run r JOIN game_user u ON u.id=r.user_id WHERE r.status IN ('finished','void') ORDER BY r.created_at DESC,r.id LIMIT " + limit)).map(runRow); }
   async voidRun(id: string, reason: string, actor: string) {
     await this.transaction(async db => {

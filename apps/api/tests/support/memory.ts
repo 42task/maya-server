@@ -2,7 +2,10 @@
 import { randomBytes } from 'node:crypto';
 import { ApiError, GAME_ID, cartridgePage, avatarPath, sameMetrics, weeklyCheckIn, weekWindow, type SocialMetric, type SocialRank, type Binding, type Metrics, type Period, type Growth, type GrowthStats, type PersonalRun, type Rank, type Run, type Session, type SessionToken, type Store, type Tickets, type User, type WeChat, type WeeklyResult } from '../../src/domain.ts';
 import type { AdminAuthority } from '../../src/admin-login-store.ts';
-import { campaignConflict, campaignMutationHash, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignUpdate } from '../../src/campaign.ts';
+import { campaignConflict, campaignMutationHash, campaignSummary, campaignUpdate, emptyCampaign, type CampaignProgress, type CampaignUpdate } from '../../src/campaign.ts';
+import { minigameCatalog, minigameRecord, minigameScore, registeredMinigame, type MinigameRecord } from '../../src/minigames.ts';
+import { signatureRequired } from '../../src/device-security.ts';
+import { campaignRecordUpdate, type CampaignRecord, type CampaignRecordUpdate } from '../../src/campaign-record.ts';
 
 import { resolveChallenge, type Choice } from '../../src/weekly-challenge.ts';
 import { album, checkTitle, equippedOutfit } from '../../src/achievements.ts';
@@ -66,6 +69,8 @@ export class MemoryStore implements Store {
   deviceBindings = new Map<string, { id: string; deviceHash: string }>();
   attempts = new Map<string, Run>();
   campaigns = new Map<string, { progress: CampaignProgress; digest: string }>();
+  minigameRecords = new Map<string, MinigameRecord>();
+  campaignRecords = new Map<string, CampaignRecord>();
   adminAuthorities = new Map<string, AdminAuthority>();
   audit: { id: string; reason: string; actor: string }[] = [];
   failPing = false;
@@ -129,10 +134,10 @@ export class MemoryStore implements Store {
   }
   async user(id: string) { return this.accounts.get(id) ?? null; }
   async personalStats(userId: string) {
-    const state = this.campaigns.get(userId)?.progress.state;
+    const progress = this.campaigns.get(userId)?.progress;
     return { likeCount: [...this.shareLikes.values()].filter(like => like.ownerId === userId).length,
       ...(equippedOutfit(this.titles.get(userId)).outfit ? { hasPublicOutfit: true as const } : {}),
-      campaignProgress: state ? { loop: state.loop, chapter: state.chapter, offset: state.offset } : null };
+      campaignProgress: campaignSummary(progress?.state ?? null, progress?.mutationId), campaignRecord: await this.campaignRecord(userId) };
   }
   async updatePhone(id: string, phone: string) { const user = this.accounts.get(id)!; user.phone = phone; return user; }
   async updateNickname(id: string, nickname: string) { const user = this.accounts.get(id)!; user.nickname = nickname; return user; }
@@ -267,6 +272,32 @@ export class MemoryStore implements Store {
     this.attempts.set(id, { id, userId, sessionHash, gameId: GAME_ID, status: 'started', createdAt: new Date().toISOString(), score: 0, attempted: 0, cleared: 0, bossCleared: 0, maxCombo: 0, perfects: 0, durationMs: 0 });
     return id;
   }
+  async campaignRecord(userId: string): Promise<CampaignRecord | null> {
+    return structuredClone(this.campaignRecords.get(userId) ?? null);
+  }
+  async saveCampaignRecord(userId: string, actor: Session, value: CampaignRecordUpdate, signed?: boolean): Promise<CampaignRecord> {
+    const update = campaignRecordUpdate(value);
+    this.campaignActor(userId, actor);
+    if (this.sessions.get(actor.hash)?.deviceSigning && !signed) throw signatureRequired();
+    const previous = this.campaignRecords.get(userId);
+    if (previous && previous.maxCleared >= update.maxCleared) return structuredClone(previous);
+    const record = { ...update, updatedAt: new Date().toISOString() };
+    this.campaignRecords.set(userId, record);
+    return structuredClone(record);
+  }
+  async minigames(userId: string): Promise<MinigameRecord[]> {
+    return minigameCatalog.map(item => structuredClone(this.minigameRecords.get(userId + ':' + item.id)
+      ?? minigameRecord(item.id, null, null)));
+  }
+  async saveMinigameRecord(userId: string, actor: Session, minigameId: string, value: number, signed?: boolean): Promise<MinigameRecord> {
+    const item = registeredMinigame(minigameId), score = minigameScore({ score: value });
+    this.campaignActor(userId, actor);
+    if (this.sessions.get(actor.hash)?.deviceSigning && !signed) throw signatureRequired();
+    const key = userId + ':' + item.id, previous = this.minigameRecords.get(key);
+    const record = minigameRecord(item.id, Math.max(previous?.bestScore ?? 0, score), previous?.unlockedAt ?? new Date().toISOString());
+    this.minigameRecords.set(key, record);
+    return structuredClone(record);
+  }
   async finishRun(id: string, userId: string, sessionHash: string, result: Metrics) {
     const run = this.attempts.get(id);
     if (!run || run.userId !== userId || run.sessionHash !== sessionHash) throw new ApiError(404, 'RUN_NOT_FOUND', '本次挑战不存在');
@@ -373,7 +404,8 @@ export class MemoryStore implements Store {
       boundDevices: boundOwners.size,
       submittedRuns: [...this.attempts.values()].filter(run => run.status !== 'started').length };
   }
-  async users(limit: number) { return [...this.accounts.values()].reverse().slice(0, limit).map(user => ({ ...user, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === user.id && referral.qualifiedAt).length })); }
+  async users(limit: number) { return Promise.all([...this.accounts.values()].reverse().slice(0, limit).map(async user => ({ ...user, invitedCount: [...this.referrals.values()].filter(referral => referral.inviterId === user.id && referral.qualifiedAt).length,
+    minigameRecords: (await this.minigames(user.id)).filter(item => item.unlocked) }))); }
   async runs(limit: number) { return [...this.attempts.values()].filter(run => run.status !== 'started').reverse().slice(0, limit).map(run => ({ ...run, nickname: this.accounts.get(run.userId)!.nickname, avatarUrl: this.accounts.get(run.userId)!.avatarUrl ?? null })); }
   async voidRun(id: string, reason: string, actor: string) {
     const run = this.attempts.get(id);

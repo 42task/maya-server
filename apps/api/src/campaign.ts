@@ -12,6 +12,13 @@ export interface CampaignUpdate { revision: number; mutationId: string; state: C
 export interface CampaignProgress {
   revision: number; state: CampaignState | null; mutationId: string | null; updatedAt: string | null;
 }
+export type CampaignSummary = Pick<CampaignState, 'loop' | 'chapter' | 'offset'> & { route?: 'fixed-19-v1' };
+export function campaignSummary(state: Pick<CampaignState, 'loop' | 'chapter' | 'offset'> | null, mutationId: unknown): CampaignSummary | null {
+  if (!state) return null;
+  const fixed = typeof mutationId === 'string' && /^ca19f17e31a9e001[a-f0-9]{16}$/.test(mutationId)
+    && state.loop === 1 && state.offset >= 0 && state.offset <= 19;
+  return { loop: state.loop, chapter: state.chapter, offset: state.offset, ...(fixed ? { route: 'fixed-19-v1' as const } : {}) };
+}
 export const emptyCampaign = (): CampaignProgress => ({ revision: 0, state: null, mutationId: null, updatedAt: null });
 export const campaignConflict = () => new ApiError(409, 'CAMPAIGN_CONFLICT', '战役存档已更新，请先读取最新进度');
 const invalid = () => new ApiError(422, 'INVALID_CAMPAIGN', '战役存档格式或计分无效');

@@ -491,7 +491,7 @@ test('admin APIs expose masked public fields only; void preserves original score
   const low = await f.run(device.accessToken, makeResult(8)), high = await f.run(device.accessToken, makeResult(12));
   await f.req('/games/leqi-manufacturing/runs', { method: 'POST', token: device.accessToken, body: {} });
   const users = await f.req('/admin/users?limit=100', { cookie: admin.cookie }); assert.equal(users.status, 200);
-  assert.deepEqual(Object.keys(users.data.items[0]).sort(), ['avatarUrl', 'createdAt', 'id', 'invitedCount', 'nickname', 'phoneMasked', 'phoneVerified']);
+  assert.deepEqual(Object.keys(users.data.items[0]).sort(), ['avatarUrl', 'createdAt', 'id', 'invitedCount', 'minigameRecords', 'nickname', 'phoneMasked', 'phoneVerified']);
   assert.equal(JSON.stringify(users.data).includes('13800138000'), false); assert.equal(users.data.items[0].phoneVerified, true);
   const runs = await f.req('/admin/runs?limit=100', { cookie: admin.cookie }); assert.equal(runs.data.items.length, 2);
   assert.deepEqual(Object.keys(runs.data.items[0]).sort(), ['avatarUrl', 'createdAt', 'id', 'nickname', 'score', 'status', 'userId']);

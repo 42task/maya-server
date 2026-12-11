@@ -86,7 +86,7 @@ test("a ref-bearing link with all-time social context still shows the private we
   assert.equal(displayed, "本周 42 分");
 });
 
-test("the account card shows cloud campaign progress and a valid zero of received likes", async () => {
+test("the account card labels legacy campaign records as history and shows a valid zero of received likes", async () => {
   let campaignProgress = { loop: 2, chapter: 3, offset: 0 };
   let failure = false;
   const f = fixture({ me: async signedIn => {
@@ -98,13 +98,14 @@ test("the account card shows cloud campaign progress and a valid zero of receive
   const labels = Array.from(statTemplate.matchAll(/class="profile-stat-value">{{([^}]+)}}/g), ([, expression]) => expression);
   const reported = () => labels.map(expression => vm.runInNewContext(expression, { stats: f.p.data.profileStats }));
   await f.p.onShow();
-  assert.deepEqual(reported(), ["第 2 周目 · 大关 4 · 推进 0 小关", 0]);
+  assert.deepEqual(reported(), ["历史 · 第 2 周目 · 大关 4 · 推进 0 小关", 0]);
+  assert.match(statTemplate, /class="profile-stat-label">战役纪录<\/text>/);
   assert.match(template, /<template wx:if="{{profileStats[^}]+}}" is="player-stats" data="{{stats: profileStats}}" \/>/);
   assert.doesNotMatch(template, /id="profile-workshop"/);
 
   campaignProgress = null;
   await f.p.refresh();
-  assert.deepEqual(reported(), ["暂无云存档", 0]);
+  assert.deepEqual(reported(), ["暂无历史记录", 0]);
   failure = true;
   await f.p.refresh();
   assert.deepEqual(reported(), ["—", "—"]);
@@ -126,13 +127,63 @@ test("a stale account result cannot repopulate personal progress or received lik
   await current;
   pending[0].resolve({ user: pending[0].user, campaignProgress: { loop: 3, chapter: 2, offset: 8 }, likeCount: 11 });
   await old;
-  assert.deepEqual({ ...f.p.data.profileStats }, { campaignLabel: "暂无云存档", likeCount: 4 });
+  assert.deepEqual({ ...f.p.data.profileStats }, { campaignLabel: "暂无历史记录", likeCount: 4 });
 
   const hiding = f.p.refreshIdentity();
   f.p.onHide();
   pending[2].resolve({ user: pending[2].user, campaignProgress: null, likeCount: 99 });
   await hiding;
   assert.equal(f.p.data.profileStats, null);
+});
+
+test("fixed campaign records show historical clears without claiming current progress or an unlocked stage", async t => {
+  for (const [offset, expected] of [[0, "历史已过0关"], [18, "历史已过18关"], [19, "历史已过19关"], [20, "—"]]) {
+    await t.test(String(offset), async () => {
+      const f = fixture({ me: async signedIn => ({ user: signedIn.user, deviceBound: true, likeCount: 0,
+        campaignProgress: { loop: 1, chapter: 0, offset, route: "fixed-19-v1" } }) });
+      await f.p.onShow();
+      assert.equal(f.p.data.profileStats.campaignLabel, expected);
+      assert.doesNotMatch(f.p.data.profileStats.campaignLabel, /通关|周目|大关|第20关|无限挑战|解锁/);
+    });
+  }
+  const legacy = fixture({ me: async signedIn => ({ user: signedIn.user, deviceBound: true,
+    campaignProgress: { loop: 1, chapter: 0, offset: 19 } }) });
+  await legacy.p.onShow();
+  assert.equal(legacy.p.data.profileStats.campaignLabel, "历史 · 第 1 周目 · 大关 1 · 推进 19 小关");
+});
+
+test("synced campaign records show the highest stage without offering to resume a run", async t => {
+  for (const maxCleared of [0, 7, 19, 20, 39]) await t.test(String(maxCleared), async () => {
+    const f = fixture({ me: async signedIn => ({ user: signedIn.user, deviceBound: true,
+      campaignProgress: { loop: 3, chapter: 2, offset: 8 },
+      campaignRecord: { maxStageReached: maxCleared + 1, maxCleared, updatedAt: "2026-12-10T00:00:00.000Z" } }) });
+    await f.p.onShow();
+    assert.equal(f.p.data.profileStats.campaignLabel, `最高到达第${maxCleared + 1}关 · 已过${maxCleared}关`);
+    assert.doesNotMatch(f.p.data.profileStats.campaignLabel, /继续|续档|解锁|通关/);
+  });
+  for (const record of [{ maxCleared: 19, maxStageReached: 21 }, { maxCleared: -1, maxStageReached: 0 },
+    { maxCleared: 40, maxStageReached: 41 }, { maxCleared: 1.5, maxStageReached: 2.5 },
+    { maxCleared: 7, maxStageReached: "8" }]) await t.test(JSON.stringify(record), async () => {
+    const f = fixture({ me: async signedIn => ({ user: signedIn.user, campaignProgress: null, campaignRecord: record }) });
+    await f.p.onShow();
+    assert.equal(f.p.data.profileStats.campaignLabel, "暂无历史记录");
+  });
+});
+
+test("a record restored for another account ignores the prior account's delayed record", async () => {
+  const pending = [];
+  const f = fixture({ me: signedIn => {
+    const task = deferred(); pending.push({ ...task, user: signedIn.user }); return task.promise;
+  } });
+  const old = f.p.refreshIdentity();
+  f.setIdentity(identity("second")); f.p.syncIdentity();
+  const current = f.p.refreshIdentity();
+  pending[1].resolve({ user: pending[1].user, campaignRecord: { maxStageReached: 4, maxCleared: 3 }, likeCount: 0 });
+  await current;
+  pending[0].resolve({ user: pending[0].user, campaignRecord: { maxStageReached: 20, maxCleared: 19 }, likeCount: 9 });
+  await old;
+  assert.equal(f.p.data.profileStats.campaignLabel, "最高到达第4关 · 已过3关");
+  assert.equal(f.p.data.profileStats.likeCount, 0);
 });
 
 test("a valid zero score is displayed, while an empty private history is explicitly unsettled", async t => {
