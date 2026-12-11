@@ -130,7 +130,6 @@ Component({
       this._attached = false;
       this._active = false;
       this._load = this._write = this._vote = this._delete = null;
-      this._featuredRead = null;
       this._designGroupOpening = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
@@ -151,7 +150,6 @@ Component({
     state: "loading",
     singlePage: false,
     tab: "public",
-    featuredAnnouncements: [],
     announcementFocusId: "",
     expandedPosts: {},
     canPost: false,
@@ -206,13 +204,12 @@ Component({
         tab: "public", browseCategory: allCategories, searchOpen: false, searchQuery: "", searchError: "",
         announcementFocusId: "", composerOpen: false, expandedPosts: {}
       });
-      return Promise.all([this.loadFeedPage(null, goal), this.loadFeaturedAnnouncements()]);
+      return this.loadFeedPage(null, goal);
     },
 
     deactivate() {
       this._active = false;
       this._load = this._write = this._vote = this._delete = null;
-      this._featuredRead = null;
       this._searchLogin = null;
       this._replyLoads?.clear();
       this.closeDesignGroup();
@@ -276,20 +273,7 @@ Component({
 
     refreshBoard() {
       const official = this.data.tab === "official" ? this.selectComponent?.("#community-announcements") : null;
-      return Promise.all([this.loadBoard(), official ? official.refresh() : this.loadFeaturedAnnouncements()]);
-    },
-
-    async loadFeaturedAnnouncements() {
-      if (!this._active || this.data.singlePage || this.data.tab === "official") return;
-      const operation = this._featuredRead = {};
-      try {
-        const result = await api.announcements();
-        if (!this._active || this._featuredRead !== operation || !Array.isArray(result?.items)) return;
-        const featuredAnnouncements = result.items.slice(0, 2)
-          .filter(row => typeof row?.id === "string" && typeof row.title === "string")
-          .map(({ id, title }) => ({ id, title }));
-        this.setData({ featuredAnnouncements });
-      } catch (_) { /* The optional highlights do not block the feedback feed. */ }
+      return official ? official.refresh() : this.loadBoard();
     },
 
     loadMore() {
@@ -585,7 +569,7 @@ Component({
       this.setData({ tab, composerOpen: false, searchOpen: false, announcementFocusId, albumHint: null, neighborGuide: null });
       if (tab === "mine") this.updateAlbumHint();
       if (this._searchLogin) this._searchLogin.cancelled = true;
-      if (tab === "public") return Promise.all([this.clearSearch(), this.loadFeaturedAnnouncements()]);
+      if (tab === "public") return this.clearSearch();
     },
 
     togglePostContent(event) {

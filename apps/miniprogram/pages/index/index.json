@@ -4,7 +4,6 @@
     "desk-cover": "/components/desk-cover/index",
     "shared-desk": "/components/shared-desk/index",
     "workshop": "/components/workshop/index",
-    "official-announcements": "/components/official-announcements/index",
     "f-code-campaign": "/components/f-code-campaign/index",
     "wecom-join-group": "plugin://wecomGroup/cell"
   }

@@ -449,7 +449,7 @@ test("switching the filter while a keyword search is pending keeps only the curr
   assert.equal(view.data.browseCategory, "idea");
 });
 
-test("the official tab and its announcement previews are available to an anonymous reader", async () => {
+test("the official tab is available to anonymous readers without a duplicate feed banner", async () => {
   const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
   const config = require("../components/design-feedback/index.json");
   assert.equal(config.usingComponents["official-announcements"], "/components/official-announcements/index");
@@ -476,9 +476,9 @@ test("the official tab and its announcement previews are available to an anonymo
   await view.activate();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.data.tab, "public");
-  assert.deepEqual(ids(view.data.featuredAnnouncements), ["first", "second"]);
+  assert.doesNotMatch(markup, /community-news|featuredAnnouncements/);
   assert.ok(reads.some(([kind, anonymous]) => kind === "feedback" && anonymous === true));
-  assert.ok(reads.some(([kind, cursor]) => kind === "official" && cursor === undefined));
+  assert.ok(reads.every(([kind]) => kind !== "official"));
 
   await view.selectTab(tap({ tab: "official", id: "second" }));
   assert.equal(view.data.tab, "official");
@@ -872,7 +872,7 @@ test("the composer is opt-in and preserves a top-level draft when opening a repl
 
 test("the visible search control and reply counts expose each thread without opening it by default", async () => {
   const markup = require("node:fs").readFileSync(require.resolve("../components/design-feedback/index.wxml"), "utf8");
-  assert.match(markup, /bindtap="toggleSearch"[^>]*>[\s\S]*?<text>搜索<\/text>/);
+  assert.match(markup, /bindtap="toggleSearch"[^>]*>[\s\S]*?<text>筛选<\/text>/);
   assert.match(markup, /bindtap="toggleReplies"[^>]*aria-expanded="{{note.repliesOpen}}"[^>]*>[\s\S]*?<text>{{note.replyCount}}<\/text>/);
   assert.match(markup, /wx:if="{{note.repliesOpen}}" class="thread-replies"[^>]*>[\s\S]*?bindtap="selectReply"[^>]*>写回复<\/button>[\s\S]*?{{reply.content}}/);
   const olderThread = { ...note, id: "older", replies: [pendingReply] };

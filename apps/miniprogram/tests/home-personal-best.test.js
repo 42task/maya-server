@@ -40,19 +40,12 @@ function fixture(options = {}) {
   return { p, personalCalls, boardCalls, setIdentity(value) { signedIn = value; }, setPreview(value) { preview = value; } };
 }
 
-// Read the actual score-card bindings so tests cover what the WXML displays,
-// including zero, empty and error states, rather than only its backing fields.
 const template = fs.readFileSync(path.resolve(__dirname, "../pages/index/index.wxml"), "utf8");
-const scoreTemplate = template.slice(template.indexOf('class="best-summary"'), template.indexOf('class="maya-programmer"'));
 const showScore = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/)[1];
+const scoreLine = template.match(/<view wx:if="{{([^}]+)}}" class="card-best">本周 {{([^}]+)}} 分<\/view>/);
 function card(p) {
-  const values = {};
-  values["best-label"] = scoreTemplate.match(/class="best-label">([^<{]+)<\/view>/)?.[1];
-  for (const [, attributes, field, expression] of scoreTemplate.matchAll(/([^<]*)class="(best-[a-z]+)">{{([\s\S]*?)}}<\/view>/g)) {
-    const condition = attributes.match(/wx:if="{{([^}]+)}}"/)?.[1];
-    values[field] = condition && !vm.runInNewContext(condition, p.data) ? "" : vm.runInNewContext(expression, p.data);
-  }
-  return values;
+  if (!vm.runInNewContext(scoreLine[1], p.data)) return "";
+  return "本周 " + vm.runInNewContext(scoreLine[2], p.data) + " 分";
 }
 
 test("the private best API reads one all/week run with the existing bearer and no implicit login recovery", async () => {
@@ -79,8 +72,7 @@ test("admin and root see their private best without querying public rankings", a
     assert.deepEqual(f.boardCalls, []);
     assert.equal(f.p.data.personalStatus, "loaded");
     const displayed = card(f.p);
-    assert.equal(displayed["best-label"], "本周最高单局成绩"); assert.equal(displayed["best-score"], 42);
-    assert.equal(displayed["best-detail"], "");
+    assert.equal(displayed, "本周 42 分");
   });
 });
 
@@ -91,9 +83,7 @@ test("a ref-bearing link with all-time social context still shows the private we
   assert.deepEqual(f.personalCalls, ["week"]);
   assert.deepEqual(f.boardCalls, []);
   const displayed = card(f.p);
-  assert.equal(displayed["best-label"], "本周最高单局成绩");
-  assert.equal(displayed["best-score"], 42);
-  assert.equal(displayed["best-detail"], "");
+  assert.equal(displayed, "本周 42 分");
 });
 
 test("the account card shows cloud campaign progress and a valid zero of received likes", async () => {
@@ -109,7 +99,7 @@ test("the account card shows cloud campaign progress and a valid zero of receive
   const reported = () => labels.map(expression => vm.runInNewContext(expression, { stats: f.p.data.profileStats }));
   await f.p.onShow();
   assert.deepEqual(reported(), ["第 2 周目 · 大关 4 · 推进 0 小关", 0]);
-  assert.match(template, /<template is="player-stats" data="{{stats: profileStats}}" \/>/);
+  assert.match(template, /<template wx:if="{{profileStats[^}]+}}" is="player-stats" data="{{stats: profileStats}}" \/>/);
   assert.doesNotMatch(template, /id="profile-workshop"/);
 
   campaignProgress = null;
@@ -149,8 +139,7 @@ test("a valid zero score is displayed, while an empty private history is explici
   for (const score of [0, null]) await t.test(String(score), async () => {
     const f = fixture({ personalBest: async period => runs(period, score) }); await f.p.loadPersonalBest();
     const displayed = card(f.p); assert.equal(f.p.data.personalStatus, "loaded");
-    assert.equal(displayed["best-score"], score === null ? "—" : 0);
-    assert.equal(displayed["best-detail"], score === null ? "暂无已结算成绩" : "");
+    assert.equal(displayed, score === null ? "" : "本周 0 分");
   });
 });
 
@@ -159,26 +148,24 @@ test("repeated private score refreshes always query the current week and ignore 
   const f = fixture({ personalBest: period => { const task = deferred(); pending.push({ period, ...task }); return task.promise; } });
   const old = f.p.loadPersonalBest(); const latest = f.p.loadPersonalBest();
   assert.deepEqual(f.personalCalls, ["week", "week"]);
-  assert.equal(card(f.p)["best-label"], "本周最高单局成绩"); assert.equal(card(f.p)["best-score"], "…");
+  assert.equal(card(f.p), "");
   pending[1].resolve(runs("week", 14)); await latest;
   pending[0].resolve(runs("week", 28)); await old;
-  assert.equal(f.p.data.personalBest.score, 14); assert.equal(card(f.p)["best-score"], 14);
+  assert.equal(f.p.data.personalBest.score, 14); assert.equal(card(f.p), "本周 14 分");
   assert.deepEqual(f.boardCalls, []);
-  assert.equal(card(f.p)["best-label"], "本周最高单局成绩"); assert.equal(card(f.p)["best-score"], 14);
+  assert.equal(card(f.p), "本周 14 分");
 });
 
 test("showing and pull-down refresh query the current week's score again without retaining a previous week's record", async () => {
   let score = 25;
   const f = fixture({ personalBest: async period => runs(period, score) });
-  await f.p.onShow(); assert.equal(card(f.p)["best-score"], 25);
+  await f.p.onShow(); assert.equal(card(f.p), "本周 25 分");
   score = 0;
-  await f.p.onPullDownRefresh(); assert.equal(card(f.p)["best-score"], 0);
+  await f.p.onPullDownRefresh(); assert.equal(card(f.p), "本周 0 分");
   f.p.onHide(); score = null;
   await f.p.onShow();
   assert.deepEqual(f.personalCalls, ["week", "week", "week"]);
-  assert.equal(card(f.p)["best-score"], "—");
-  assert.equal(card(f.p)["best-label"], "本周最高单局成绩");
-  assert.equal(card(f.p)["best-detail"], "暂无已结算成绩");
+  assert.equal(card(f.p), "");
 });
 
 test("overlapping private refreshes ignore old successes and failures", async t => {
@@ -192,7 +179,7 @@ test("overlapping private refreshes ignore old successes and failures", async t 
     if (oldFails) pending[0].reject(new Error("obsolete failure")); else pending[0].resolve(runs("week", 28));
     await Promise.all([first, second]);
     assert.equal(f.p.data.personalStatus, "loaded"); assert.equal(f.p.data.personalError, "");
-    assert.equal(card(f.p)["best-score"], 56);
+    assert.equal(card(f.p), "本周 56 分");
   });
 });
 
@@ -209,8 +196,7 @@ test("switching accounts isolates the private weekly scores", async () => {
   await latest;
   personal[0].resolve(runs("week", 99));
   await old;
-  assert.equal(f.p.data.user.id, "new-player"); assert.equal(card(f.p)["best-score"], 7);
-  assert.equal(card(f.p)["best-detail"], "");
+  assert.equal(f.p.data.user.id, "new-player"); assert.equal(card(f.p), "本周 7 分");
 });
 
 test("a private response cannot expose scores after logout and never logs back in", async () => {
@@ -246,27 +232,26 @@ test("switching into Moments preview invalidates an in-flight private response w
 test("an expired private bearer shows a login prompt instead of an empty score or an automatic login", async () => {
   const f = fixture({ personalBest: async () => { throw Object.assign(new Error("expired"), { status: 401 }); } });
   await f.p.loadPersonalBest(); assert.equal(f.p.data.personalStatus, "error");
-  assert.equal(card(f.p)["best-score"], "—"); assert.equal(card(f.p)["best-detail"], "请重新登录后查看我的分数");
+  assert.equal(card(f.p), ""); assert.equal(f.p.data.personalError, "请重新登录后查看我的分数");
 });
 
 test("private loading and failures do not pretend to be an empty or zero-score history", async () => {
   let pending = null;
   const f = fixture({ personalBest: period => pending ? pending.promise : Promise.resolve(runs(period, 7)) });
-  await f.p.loadPersonalBest(); assert.equal(card(f.p)["best-score"], 7);
+  await f.p.loadPersonalBest(); assert.equal(card(f.p), "本周 7 分");
   pending = deferred(); const refresh = f.p.loadPersonalBest();
-  assert.equal(f.p.data.personalBest, null); assert.equal(card(f.p)["best-score"], "…");
-  assert.equal(card(f.p)["best-detail"], "正在查询");
+  assert.equal(f.p.data.personalBest, null); assert.equal(card(f.p), "");
   pending.reject(new Error("network unavailable")); await refresh;
-  assert.equal(f.p.data.personalStatus, "error"); assert.equal(card(f.p)["best-score"], "—");
-  assert.equal(card(f.p)["best-detail"], "暂时无法查询，请下拉刷新");
+  assert.equal(f.p.data.personalStatus, "error"); assert.equal(card(f.p), "");
+  assert.equal(f.p.data.personalError, "暂时无法查询，请下拉刷新");
 });
 
 test("malformed private responses are errors", async t => {
   for (const result of [runs("all", 7), runs("week", -1), runs("week", "0"), { period: "week", items: [{ score: 7 }, { score: 8 }] }])
     await t.test(JSON.stringify(result), async () => {
       const f = fixture({ personalBest: async () => result }); await f.p.loadPersonalBest();
-      assert.equal(f.p.data.personalStatus, "error"); assert.equal(card(f.p)["best-score"], "—");
-      assert.doesNotMatch(card(f.p)["best-detail"], /暂无已结算|最高单局/);
+      assert.equal(f.p.data.personalStatus, "error"); assert.equal(card(f.p), "");
+      assert.doesNotMatch(f.p.data.personalError, /暂无已结算|最高单局/);
     });
 });
 

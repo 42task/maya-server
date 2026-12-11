@@ -484,15 +484,13 @@ test("the current weekly goal opens the existing editor without replacing its dr
   assert.equal(page.data.expanded, false);
 });
 
-test("the goal shortcut sits above the scene only for a synced goal, without repeating progress below", () => {
+test("weekly goal status is shown once inside the optional workshop records", () => {
   const markup = fs.readFileSync(path.join(__dirname, "../components/workshop/index.wxml"), "utf8");
-  const [top, rest] = markup.split('<view class="scene ');
-  assert.match(top, /wx:if="{{desk.challenge && !error}}"[^>]*bindtap="openGoal"/);
-  assert.match(top, /desk.challenge.value/);
-  assert.match(top, /已达成/);
-  assert.match(top, /换目标/);
-  assert.match(rest, /id="weekly-goal"/);
-  assert.doesNotMatch(rest, /desk.challenge.(value|hint)/);
+  const [primary, records] = markup.split('class="workshop-records"');
+  assert.match(primary, /bindtap="toggleRecords"/);
+  assert.doesNotMatch(primary, /desk.challenge.value|id="weekly-goal"/);
+  assert.match(records, /id="weekly-goal"/);
+  assert.equal([...records.matchAll(/desk.challenge.value/g)].length, 1);
 });
 
 test("goal scrolling waits for layout and ignores a collapsed editor or a changed session", () => {

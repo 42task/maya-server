@@ -21,8 +21,7 @@ const images = root => nodes(root).filter(n => n.tag === "wx-image").map(n => n.
 const outfitImage = outfitSrc("builder");
 const owner = { user: { id: "1" }, glassesBound: true, bindingStatusKnown: true, wardrobeReady: true, outfitImage };
 const page = home(owner);
-assert.ok(images(page).includes(outfitImage));
-assert.equal(buttons(page, "openWardrobe").length, 1);
+assert.equal(buttons(page, "openWardrobe").length, 0);
 assert.equal(nodes(page).find(n => n.tag === "wx-workshop").attr["bind:outfit"], "showOutfit");
 assert.ok(!images(home({ ...owner, singlePage: true })).includes(outfitImage));
 
@@ -49,7 +48,7 @@ assert.equal(buttons(challenge, "chooseKind").length, 3);
 assert.equal(buttons(challenge, "saveGoal").length, 1);
 const me = { userId: "1", nickname: "玩家", rank: 1, score: 14, title: "工位设计师", outfitSrc: outfitImage };
 const boardData = { boardPeriod: "week", boardMetric: "score", me, items: [me], rankItems: [me], selfUserId: "1" };
-assert.equal(images(board(boardData)).filter(src => src === outfitImage).length, 2);
+assert.equal(images(board(boardData)).filter(src => src === outfitImage).length, 1);
 assert.deepEqual(warnings, []);
 console.log("Compiled WXML rendered home, preview, wardrobe, locked outfit, challenge and ranking states.");
 
@@ -58,19 +57,23 @@ const empty = display({ ...result, all: { runs: 0 }, achievements: [], titleId: 
 for (const method of ["upgrade", "select", "toggle", "toggleShelf", "toggleAlbum", "toggleCalendar"])
   assert.equal(buttons(workshop({ desk: empty }), method).length, 0, method);
 assert.equal(buttons(workshop({ desk: empty }), "toggleMore").length, 0);
-const firstBoard = { ...boardData, me: null, selfUserId: "1", glassesBound: true, weekStart: "week", prize: { target: 15 } };
+const firstBoard = { ...boardData, me: null, selfUserId: "1", glassesBound: true };
 for (const method of ["selectBoardMetric", "selectBoardPeriod", "toggleComparison", "pinChampion"])
   assert.equal(buttons(board(firstBoard), method).length, 0, method);
 assert.equal(buttons(board(firstBoard), "openFCode").length, 1);
-assert.equal(buttons(board({ ...firstBoard, boardMore: true }), "pinChampion").length, 1);
+const moreBoard = board({ ...firstBoard, boardMore: true });
+assert.equal(buttons(moreBoard, "selectBoardPeriod").length, 2);
+for (const method of ["pinChampion", "pinScore", "swapRival", "toggleComparison"])
+  assert.equal(buttons(moreBoard, method).length, 0, method);
 assert.equal(buttons(board({ ...firstBoard, boardPeriod: "all" }), "openFCode").length, 0);
-assert.equal(buttons(board({ ...firstBoard, boardMetric: "likes" }), "selectBoardMetric").length, 3);
+assert.equal(buttons(board({ ...firstBoard, boardMetric: "likes" }), "selectBoardMetric").length, 1);
 assert.equal(buttons(board({ ...firstBoard, singlePage: true }), "openFCode").length, 0);
 assert.deepEqual(warnings, []);
 
 const connected = home({ ...owner, firstPlay: true, wecomJoinGroupUrl: "example" });
 assert.equal(buttons(connected, "findGroup").length, 0);
-assert.equal(buttons(connected, "confirmUnlink").length, 1);
+assert.equal(buttons(connected, "confirmUnlink").length, 0);
+assert.equal(buttons(home({ ...owner, bindingPanelOpen: true }), "confirmUnlink").length, 1);
 assert.equal(buttons(connected, "openProfile").length, 1);
 const nativeShares = tree => nodes(tree).filter(n => n.tag === "wx-button" && n.attr?.openType === "share");
 assert.equal(nativeShares(connected).length, 1);
@@ -95,7 +98,7 @@ for (const guest of [unbound, home({ bindingComicVisible: true }), home({ ...own
   assert.equal(buttons(guest, "openWeeklyBoard").length, 1);
   assert.equal(buttons(guest, "openFCode").length, 1);
 }
-assert.equal(buttons(connected, "openFCode").length, 1);
+assert.equal(buttons(connected, "openFCode").length, 0);
 assert.equal(buttons(home({ singlePage: true }), "openWeeklyBoard").length, 0);
 assert.equal(buttons(unbound, "removePublicOutfit").length, 0);
 assert.equal(buttons(home({ ...owner, glassesBound: false, bindingPanelOpen: true,
@@ -111,18 +114,19 @@ assert.equal(buttons(home(scan), "toggleLegacyBindingCode").length, 1);
 const pending = home({ ...scan, bindingRequests: [{ requestId: "example", code: "123 456" }] });
 assert.equal(buttons(pending, "confirmBindingRequest").length, 1);
 assert.ok(!images(pending).includes(scan.qrPath));
-assert.equal(buttons(home({ ...owner, user: scan.user, bindingMode: "device" }), "toggleBindingUpgrade").length, 1);
+assert.equal(buttons(home({ ...owner, user: scan.user, bindingMode: "device", bindingPanelOpen: true }), "toggleBindingUpgrade").length, 1);
 assert.deepEqual(warnings, []);
 console.log("Verified progressive menus, forum wardrobe, sharing, WeCom, secure pairing and legacy binding.");
 
 const returned = { desk: { ...desk, challenge: { name: "单局分数", value: 18, goal: 22, done: false } },
   recap: "新增 2 局", breakdown: "冲分 18 点 ＋ 打卡 5 点", receiptOpen: true };
-assert.equal(buttons(workshop(returned), "openGoal").length, 1);
+assert.equal(buttons(workshop(returned), "openGoal").length, 0);
 assert.equal(buttons(workshop({ ...returned, error: "offline" }), "openGoal").length, 0);
 assert.equal(buttons(workshop({ desk: empty }), "openGoal").length, 0);
 const receiptText = state => JSON.stringify(buttons(workshop(state), "toggleReceipt"));
-assert.match(receiptText(returned), /冲分 18 点/);
-assert.doesNotMatch(receiptText({ ...returned, receiptOpen: false }), /冲分 18 点/);
+assert.equal(buttons(workshop(returned), "toggleReceipt").length, 0);
+assert.match(receiptText({ ...returned, recordsOpen: true }), /冲分 18 点/);
+assert.doesNotMatch(receiptText({ ...returned, recordsOpen: true, receiptOpen: false }), /冲分 18 点/);
 assert.equal(buttons(workshop({ desk: empty }), "toggleReceipt").length, 0);
 assert.deepEqual(warnings, []);
 console.log("Verified optional goal and expandable growth receipt.");
@@ -156,7 +160,7 @@ for (const state of [{ firstPlay: true }, { ownDesk: scene }, { receivedShareCod
   assert.equal(groups[0].attr.contactText, "加入群聊");
   const order = nodes(tree);
   assert.ok(order.indexOf(groups[0]) < order.indexOf(tags(tree, "workshop")[0]));
-  assert.ok(order.indexOf(groups[0]) < order.indexOf(buttons(tree, "openFCode")[0]));
+  assert.equal(buttons(tree, "openFCode").length, 0);
   if (state.receivedDesk) assert.ok(order.indexOf(groups[0]) < order.indexOf(tags(tree, "shared-desk")[0]));
   assert.equal(nativeShares(tree).length, 1);
 }
@@ -179,7 +183,7 @@ for (const state of [{ owner: true }, { singlePage: true }, { card: { ...card, l
 assert.deepEqual(warnings, []);
 console.log("Verified WeCom group component alongside sharing, recipient navigation and like eligibility.");
 
-const withLikes = (likeCount, newLikes) => home({ ...owner, profileStats: { likeCount, newLikes } });
+const withLikes = (likeCount, newLikes) => home({ ...owner, bindingPanelOpen: true, profileStats: { likeCount, newLikes } });
 assert.equal(buttons(withLikes(0, 0), "openLikes").length, 0);
 assert.equal(buttons(withLikes(12, 3), "openLikes").length, 1);
 assert.match(JSON.stringify(buttons(withLikes(12, 3), "openLikes")), /\+3/);
@@ -191,9 +195,10 @@ const comeback = display({ ...result, workshop: { ...result.workshop, level: 5, 
   week: { runs: 0, activeDays: 0, maxCombo: 0, bossCleared: 0, bestScore: 0 },
   previousWeekBest: { monday: "2026-11-16", bestScore: 28 } });
 const returning = { desk: comeback, draft: draftFor(comeback) };
-assert.match(JSON.stringify(buttons(workshop(returning), "openGoal")), /上张卡带/);
+assert.equal(buttons(workshop(returning), "openGoal").length, 0);
+assert.match(JSON.stringify(buttons(workshop({ ...returning, recordsOpen: true }), "openGoal")), /上张卡带/);
 assert.equal(buttons(workshop(returning), "saveGoal").length, 0);
-assert.equal(buttons(workshop({ ...returning, error: "offline" }), "openGoal").length, 0);
+assert.equal(buttons(workshop({ ...returning, recordsOpen: true, error: "offline" }), "openGoal").length, 0);
 const suggested = workshop({ ...returning, expanded: true, editing: true });
 assert.equal(tags(suggested, "input")[0].attr.value, "29");
 assert.equal(buttons(suggested, "saveGoal").length, 1);
@@ -208,8 +213,13 @@ for (const level of [2, 3, 5, 8, 18, 25]) {
     checkIn: { today: 1, days: [false, true, false, false, false, false, false] },
     workshop: { ...result.workshop, level, points: 5 * level * (level - 1) / 2, levelAt: 5 * level * (level + 1) / 2, nextAt: null } });
   const main = workshop({ desk: staged });
-  for (const [method, at] of [["toggleCalendar",2],["toggleAlbum",3],["toggle",5],["toggleShelf",8],["toggleRooms",18]])
-    assert.equal(buttons(main, method).length, Number(level >= at), method + " at level " + level);
+  assert.equal(buttons(main, "toggleAlbum").length, Number(level >= 3));
+  assert.equal(buttons(main, "toggleRecords").length, 1);
+  const records = workshop({ desk: staged, recordsOpen: true });
+  for (const [method, at] of [["toggleCalendar",2],["toggle",5],["toggleShelf",8],["toggleRooms",18]]) {
+    assert.equal(buttons(main, method).length, 0, method);
+    assert.equal(buttons(records, method).length, Number(level >= at), method + " at level " + level);
+  }
   assert.equal(buttons(main, "followOutfit").length, 0);
   const state = { desk: staged, album: true, portrait: staged.achievements[0] };
   assert.equal(buttons(workshop(state), "inspectOutfit").length, level < 5 ? 4 : level < 8 ? 8 : 12);
@@ -222,7 +232,7 @@ for (const level of [2, 3, 5, 8, 18, 25]) {
 assert.deepEqual(warnings, []);
 console.log("Verified level-by-level menus, compact wardrobe rows and the optional full catalogue.");
 
-const firstStats = profileStats => nodes(home({ ...owner, firstPlay: true, profileStats }))
+const firstStats = profileStats => nodes(home({ ...owner, firstPlay: true, bindingPanelOpen: true, profileStats }))
   .filter(node => node.attr?.class === "profile-stats");
 assert.equal(firstStats({ campaignLabel: "暂无云存档", likeCount: 0 }).length, 0);
 assert.equal(firstStats({ campaignLabel: "—", likeCount: 0 }).length, 0);
@@ -239,7 +249,7 @@ const slots = tags(furnished, "slot");
 assert.equal(slots.length, 1);
 assert.ok(order.indexOf(buttons(furnished, "upgrade")[0]) >= 0);
 assert.ok(order.indexOf(buttons(furnished, "upgrade")[0]) < order.indexOf(slots[0]));
-assert.ok(order.indexOf(slots[0]) < order.indexOf(buttons(furnished, "toggleCalendar")[0]));
+assert.ok(order.indexOf(slots[0]) < order.indexOf(buttons(furnished, "toggleRecords")[0]));
 assert.equal(tags(workshop({ desk: empty }), "slot").length, 1);
 const scanning = home({ bindingComicVisible: true, bindingComicPage: 2, receivedShareCode: "a".repeat(32),
   receivedCard: card, receivedDesk: scene });

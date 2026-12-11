@@ -306,10 +306,9 @@ Page({
   },
   async onPullDownRefresh() {
     try {
-      const announcements = this.data.singlePage ? null : this.selectComponent?.("#official-announcements");
       const workshop = !this.data.singlePage && this.data.user && this.data.bindingStatusKnown && this.data.glassesBound
         ? this.selectComponent?.("#workshop") : null;
-      await Promise.all([this.refresh(), announcements?.refresh(), workshop?.refresh()]);
+      await Promise.all([this.refresh(), workshop?.refresh()]);
     } finally { wx.stopPullDownRefresh(); }
   },
   async action(work) {
@@ -570,6 +569,7 @@ Page({
     }
   },
   closeProfile() {
+    if (this.data.bindingUpgradeOpen) this.clearBinding(false);
     this.setData({ bindingPanelOpen: false });
   },
   retryProfileSave() {

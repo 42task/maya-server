@@ -37,9 +37,9 @@
         <view class="hero-title" aria-role="heading">码鸭讨论区</view>
       </view>
       <button wx:if="{{!singlePage && canPost && hasGroupQr}}" class="join-design-group" bindtap="openDesignGroup" aria-label="加入游戏设计群" disabled="{{submitting || !!votingId}}">加群</button>
-      <button class="header-search" bindtap="toggleSearch" aria-label="{{searchOpen ? '收起搜索' : '搜索留言'}}" aria-expanded="{{searchOpen}}">
+      <button class="header-search" bindtap="toggleSearch" aria-label="{{searchOpen ? '收起筛选' : '搜索与筛选'}}" aria-expanded="{{searchOpen}}">
         <image class="header-search-icon" src="/assets/board-search.png" mode="aspectFit" aria-hidden="{{true}}" />
-        <text>搜索</text>
+        <text>筛选</text>
       </button>
     </view>
     <view wx:if="{{!singlePage && canPost && wecomJoinGroupUrl}}" class="group-join-row">
@@ -64,24 +64,8 @@
       </button>
     </view>
     <official-announcements wx:if="{{tab === 'official'}}" id="community-announcements" compact="{{true}}" focus-id="{{announcementFocusId}}" />
-    <view wx:if="{{tab === 'public' && !searchOpen && !searchQuery && !searching && !searchError && !composerOpen}}" class="community-news">
-      <button class="news-banner" data-tab="official" bindtap="selectTab" aria-label="查看官方通告">
-        <image class="news-fallback-art" src="/assets/workshop/maya-feedback.png" mode="aspectFit" aria-hidden="{{true}}" />
-        <image class="news-art" src="/assets/design-news-banner.jpg" mode="aspectFill" aria-hidden="{{true}}" />
-        <view class="news-banner-copy">
-          <text class="news-banner-title">官方通告</text>
-          <text class="news-banner-link">查看游戏更新 <text aria-hidden="{{true}}">›</text></text>
-        </view>
-      </button>
-      <block wx:for="{{featuredAnnouncements}}" wx:for-item="headline" wx:key="id">
-        <button wx:if="{{index < 2}}" class="news-headline" data-tab="official" data-id="{{headline.id}}" bindtap="selectTab">
-          <text class="news-headline-title">{{headline.title}}</text>
-          <text class="news-headline-caret" aria-hidden="{{true}}">›</text>
-        </button>
-      </block>
-    </view>
     <block wx:if="{{tab === 'public'}}">
-      <view wx:if="{{!composerOpen}}" class="category-options browse-categories" aria-role="group" aria-label="筛选帖子分类">
+      <view wx:if="{{!composerOpen && (searchOpen || browseCategory !== 'all')}}" class="category-options browse-categories" aria-role="group" aria-label="筛选帖子分类">
         <button wx:for="{{browseCategories}}" wx:for-item="category" wx:key="id"
           class="category-choice category-{{category.id}} {{browseCategory === category.id ? 'category-choice-selected' : ''}}"
           data-category="{{category.id}}" bindtap="selectBrowseCategory"

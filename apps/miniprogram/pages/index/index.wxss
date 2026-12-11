@@ -22,7 +22,6 @@
 .card-identity { padding: 4px 0; }
 
 .card-identity,
-.card-score,
 .card-device {
   display: flex;
   align-items: center;
@@ -49,7 +48,7 @@
   text-overflow: ellipsis;
 }
 
-.card-phone { margin-top: 2px; color: var(--home-muted); font-size: 13px; line-height: 20px; }
+.card-best { margin-top: 2px; color: var(--home-muted); font-size: 13px; line-height: 20px; }
 
 .card-edit {
   display: flex;
@@ -66,55 +65,6 @@
   font-size: 13px;
   font-weight: 600;
   line-height: 20px;
-}
-
-.card-score {
-  justify-content: space-between;
-  min-height: 80px;
-  margin-top: 12px;
-  padding: 8px 12px;
-  border-top: 4px solid #f47950;
-  background: #132b38;
-  color: var(--home-surface);
-}
-
-.first-play { flex: 1; }
-.first-title { font-size: 22px; font-weight: 800; color: #ffce52; }
-.best-summary { flex: 1; min-width: 0; }
-
-.best-label {
-  color: #dfeddb;
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 21px;
-}
-
-.best-score {
-  margin-top: 2px;
-  font-family: Menlo, Consolas, monospace;
-  color: #ffce52;
-  font-size: 48px;
-  font-weight: 700;
-  line-height: 1.05;
-  font-variant-numeric: tabular-nums;
-  overflow-wrap: break-word;
-}
-
-.card-score-wide .best-score { font-size: 24px; line-height: 1.2; }
-
-.best-detail {
-  margin-top: 5px;
-  color: #dfeddb;
-  font-size: 13px;
-  line-height: 19px;
-}
-
-.maya-programmer {
-  image-rendering: pixelated;
-  display: block;
-  width: 118px;
-  height: 88px;
-  flex-shrink: 0;
 }
 
 .profile-stats {
@@ -604,13 +554,11 @@ button.likes-link {
   .card-identity { gap: 8px; }
   .card-avatar { width: 44px; height: 44px; }
   .card-identity .card-edit { padding: 0 4px; }
-  .card-score { gap: 8px; padding-left: 12px; }
-  .maya-programmer { width: 86px; height: 66px; }
   .binding-comic { --comic-inset: 12px; }
 }
 
 .game-home { background: #f7f5e9; }
 .game-home .home-share { border-radius: 0; box-shadow: none; }
-.wardrobe-entry,.wardrobe-entry[disabled] { flex-shrink: 0; padding: 0; border-radius: 0; background: transparent; color: #ffce52; opacity: 1; line-height: 1.25; }
-.wardrobe-entry .outfit-image { image-rendering: pixelated; }
-.wardrobe-link { display: block; padding: 2px 0; font-size: 13px; font-weight: 700; }
+.bound-content { margin-top: 12px; }
+.game-home .group-join-row { margin-bottom: 0; }
+.binding-panel .card-device { margin-top: 12px; }

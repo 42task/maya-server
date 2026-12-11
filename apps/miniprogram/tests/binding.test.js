@@ -270,21 +270,20 @@ test("the mini requests a secure ticket and declines an unsigned QR response fro
   ]);
 });
 
-test("home shows the comic or bound account card before the official announcements", () => {
+test("home prioritizes binding and puts device management inside account details", () => {
   const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
   const summary = template.match(/<view wx:if="{{([^}]+)}}" class="intro">/);
   const comic = template.match(/<view wx:if="{{([^}]+)}}" class="binding-comic\b/);
   const actions = template.match(/<view wx:if="{{([^}]+)}}" class="home-actions">/);
-  const announcements = template.match(/<official-announcements wx:if="{{([^}]+)}}" id="official-announcements"\s*\/>/);
-  assert.equal(require("../pages/index/index.json").usingComponents["official-announcements"], "/components/official-announcements/index");
-  assert.ok(announcements.index > comic.index && announcements.index > summary.index);
+  assert.doesNotMatch(template, /<official-announcements/);
+  assert.ok(template.indexOf('class="public-prize"') > comic.index);
   assert.match(template, /class="account-history text-button" url="\/pages\/personal\/index\?period={{boardPeriod}}"/);
   const unlink = template.indexOf('bindtap="confirmUnlink"');
-  assert.ok(unlink > summary.index && unlink < template.indexOf('class="binding-panel"'), "the bound card exposes unlink while the editor is closed");
+  assert.ok(unlink > summary.index && unlink > template.indexOf('class="binding-panel"'), "device management belongs inside account details");
   const identityCard = template.slice(summary.index, comic.index);
   assert.match(identityCard, /src="{{userAvatarSrc}}"/);
   assert.match(identityCard, /{{user\.nickname \|\| '玩家'}}/);
-  assert.match(identityCard, /class="card-phone">{{user\.phoneMasked}}/);
+  assert.doesNotMatch(identityCard, /user\.phoneMasked/);
 
   const data = { singlePage: false, user: { id: "u1" }, bindingStatusKnown: false,
     glassesBound: false, bindingComicVisible: false, bindingPanelOpen: false };
@@ -292,7 +291,6 @@ test("home shows the comic or bound account card before the official announcemen
   assert.equal(visible(summary[1]), false);
   assert.equal(visible(comic[1]), false);
   assert.equal(visible(actions[1]), true);
-  assert.equal(visible(announcements[1]), true);
   Object.assign(data, { bindingStatusKnown: true, bindingComicVisible: true });
   assert.equal(visible(comic[1]), true);
   assert.equal(visible(summary[1]), false);
@@ -302,10 +300,8 @@ test("home shows the comic or bound account card before the official announcemen
   assert.equal(visible(summary[1]), true);
   assert.equal(visible(comic[1]), false);
   assert.equal(visible(actions[1]), false);
-  assert.equal(visible(announcements[1]), true);
   data.singlePage = true;
   assert.equal(visible(summary[1]), false);
-  assert.equal(visible(announcements[1]), false);
 });
 
 test("the home group entry passes its configured URL to the approved plugin inside the bound account card", () => {
@@ -343,6 +339,13 @@ test("unlink confirmation stays closed until the binding is verified", async () 
   p.setData({ bindingStatusKnown: false });
   p.confirmUnlink();
   assert.equal(modal(), undefined);
+});
+
+test("binding waits for the highlighted option and keeps connection recovery behind help", () => {
+  const template = readFileSync(require.resolve("../pages/index/index.wxml"), "utf8");
+  const guide = template.slice(template.indexOf('class="comic-series"'), template.indexOf('class="comic-caption comic-scan"'));
+  assert.match(guide, /wx:if="{{bindingHelpOpen}}"[^>]*>\s*<view>[^<]+<\/view>\s*<view>[^<]*重试连接/);
+  assert.match(guide, /comic-title">等「扫码绑定微信」亮起[\s\S]*单击镜腿触控板[^<]*全屏提示[^<]*双击[\s\S]*允许使用相机/);
 });
 
 test("a guest sees the three-page binding comic without generating a code", async () => {

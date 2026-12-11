@@ -23,10 +23,10 @@ Component({
     this.albumMemory = null;
     this.albumSaved = false;
     this.ticket = null;
-    this.setData({ ...emptyShelf, calendar: false, fullAlbum: false, roomOpen: false, editing: false, draftEdited: false, draft: null, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, expanded: false, album: false, saving: false, message: "", error: "" });
+    this.setData({ ...emptyShelf, recordsOpen: false, calendar: false, fullAlbum: false, roomOpen: false, editing: false, draftEdited: false, draft: null, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, expanded: false, album: false, saving: false, message: "", error: "" });
     this.refresh();
   } } },
-  data: { ...emptyShelf, calendar: false, fullAlbum: false, roomOpen: false, editing: false, draftEdited: false, draft: null, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, album: false, expanded: false, saving: false, message: "", error: "" },
+  data: { ...emptyShelf, recordsOpen: false, calendar: false, fullAlbum: false, roomOpen: false, editing: false, draftEdited: false, draft: null, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, album: false, expanded: false, saving: false, message: "", error: "" },
   lifetimes: {
     attached() { this.live = true; this.refresh(); },
     detached() { this.live = false; this.ticket = null; },
@@ -119,6 +119,14 @@ Component({
         if (!current()) return;
         if (error?.code === "GLASSES_BINDING_REQUIRED") return this.bindingLost();
         this.setData({ tapeBusy: false, tapeError: "卡带读取失败" });
+      }
+    },
+    toggleRecords() {
+      const { recordsOpen, calendar, expanded, shelf, roomOpen } = this.data;
+      if (recordsOpen || calendar || expanded || shelf || roomOpen) {
+        this.setData({ recordsOpen: false, calendar: false, expanded: false, shelf: false, roomOpen: false });
+      } else {
+        this.setData({ recordsOpen: true, album: false });
       }
     },
     toggleCalendar() {
@@ -239,6 +247,7 @@ Component({
     openAlbum(id) {
       const token = this.identity();
       if (!token || !this.data.desk) return;
+      this.setData({ recordsOpen: false, calendar: false, expanded: false, shelf: false, roomOpen: false });
       const requested = id && this.data.desk.achievements.find(a => a.id === id);
       this.showOutfit(requested || this.albumStart(), true, () =>
         this.scrollAfterRender("#wardrobe", token, () => this.data.album));
@@ -268,7 +277,10 @@ Component({
     },
     toggleAlbum() {
       if (this.data.album) this.setData({ album: false });
-      else this.showOutfit(this.albumStart(), true);
+      else {
+        this.setData({ recordsOpen: false, calendar: false, expanded: false, shelf: false, roomOpen: false });
+        this.showOutfit(this.albumStart(), true);
+      }
     },
     equip(event) {
       const item = this.data.desk?.achievements.find(a => a.id === event.currentTarget.dataset.id);

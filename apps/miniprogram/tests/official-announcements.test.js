@@ -133,26 +133,3 @@ test("opening an official headline scrolls to its matching published item once",
   view.focusAnnouncement();
   assert.deepEqual(scrolls, [184]);
 });
-
-test("Home pull-down waits for the official announcements to refresh", async () => {
-  const calls = [];
-  let finishAnnouncements;
-  const p = page({
-    "../../utils/api": {},
-    "../../utils/session": { load: () => null },
-    "../../utils/binding-image": { remove() {} },
-  }, { wx: { stopPullDownRefresh: () => calls.push("stop") } });
-  p.selectComponent = selector => {
-    assert.equal(selector, "#official-announcements");
-    return { refresh: () => {
-      calls.push("announcements");
-      return new Promise(resolve => { finishAnnouncements = resolve; });
-    } };
-  };
-  const refreshing = p.onPullDownRefresh();
-  await flush();
-  assert.deepEqual(calls, ["announcements"]);
-  finishAnnouncements();
-  await refreshing;
-  assert.deepEqual(calls, ["announcements", "stop"]);
-});

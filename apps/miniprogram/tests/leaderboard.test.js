@@ -213,38 +213,35 @@ test("the ranking summary displays the appropriate public score or social count 
   const score = p.loadLeaderboard();
   pending[0].resolve(response("week", 0));
   await score;
-  assert.equal(displayed(p, "best-label"), "我的本周最高分");
-  assert.equal(displayed(p, "best-score"), 0);
-  assert.equal(displayed(p, "my-rank"), "第 1 名");
+  assert.equal(displayed(p, "own-value"), "0 分");
+  assert.equal(displayed(p, "own-place"), "我的名次 · 第 1 名");
 
   const likes = p.selectBoardMetric(metricChange("likes"));
   pending[1].resolve(socialResponse("likes", "week", 8));
   await likes;
-  assert.equal(displayed(p, "best-label"), "我的本周点赞");
-  assert.equal(displayed(p, "best-score"), 8);
+  assert.equal(displayed(p, "own-value"), "8 人");
   const all = p.selectBoardPeriod(change("all"));
   pending[2].resolve(socialResponse("likes", "all", 19));
   await all;
-  assert.equal(displayed(p, "best-label"), "我的累计点赞");
-  assert.equal(displayed(p, "best-score"), 19);
+  assert.equal(displayed(p, "own-value"), "19 人");
 });
 
 test("the floating rank survives list truncation and only the viewer's visible row is highlighted", async () => {
   const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
-  const panelClass = template.match(/class="board-summary {{([^}]+)}}"/)[1];
   const rowClass = template.match(/class="rank-row {{([^}]+)}}"/)[1];
   const { p, pending } = fixture();
   const loading = p.loadLeaderboard();
-  assert.equal(runInNewContext(panelClass, p.data), "");
+  assert.equal(boardSectionVisible(p, "rank-own"), false);
   const top = [1, 2, 3].map(rank => ({ rank, userId: `other-${rank}`, score: 20 - rank }));
   const self = { rank: 4, userId: "u1", score: 11 };
   pending[0].resolve({ period: "week", items: [...top, self], me: self, privateView: true });
   await loading;
   assert.equal(p.data.privateView, true);
-  assert.equal(runInNewContext(panelClass, p.data), "my-rank-panel");
+  assert.equal(boardSectionVisible(p, "rank-own"), true);
   assert.equal(p.data.me.rank, 4);
   assert.equal(p.data.rankItems.length, 3);
   p.toggleBoardExpanded();
+  assert.equal(boardSectionVisible(p, "rank-own"), false);
   assert.deepEqual(Array.from(p.data.rankItems, item => runInNewContext(rowClass, { ...p.data, item })),
     ["", "", "", "self-row"]);
 
@@ -254,7 +251,7 @@ test("the floating rank survives list truncation and only the viewer's visible r
   pending[1].resolve({ period: "week", items: top, me: { ...self, rank: 51 } });
   await refreshed;
   assert.equal(p.data.me.rank, 51);
-  assert.equal(runInNewContext(panelClass, p.data), "my-rank-panel");
+  assert.equal(boardSectionVisible(p, "rank-own"), true);
 });
 
 test("hiding the ranking tab discards previously rendered private rows before another viewer opens it", async () => {
@@ -527,54 +524,10 @@ test("a changed, missing or revoked phone is hidden and never dialed", async () 
   }
 });
 
-test("a score chase uses the full ranking threshold beyond the visible list and resets on metric changes", async () => {
-  const { p, pending } = fixture();
-  const load = p.loadLeaderboard();
-  pending[0].resolve({
-    period: "week", metric: "score", privateView: true,
-    items: [{ userId: "leader", rank: 1, score: 500 }],
-    me: { userId: "u1", rank: 83, score: 12 }, nextHigherScore: 16,
-  });
-  await load;
-  assert.equal(p.data.sprintGoal.target, 16);
-  assert.equal(p.data.sprintGoal.progress, 75);
-  assert.match(p.data.sprintGoal.title, /追平/);
-  assert.match(p.data.sprintGoal.hint, /17 分反超/);
-  const social = p.selectBoardMetric(metricChange("likes"));
-  assert.equal(p.data.sprintGoal, null);
-  pending[1].resolve({ ...socialResponse("likes", "week", 10), nextHigherScore: 16 });
-  await social;
-  assert.equal(p.data.sprintGoal, null);
-});
-
-test("first place, zero score and older servers offer a personal record without guessing the next rival", async () => {
-  for (const [rank, score, higher] of [[1, 0, undefined], [1, 10, 30], [50, 12, undefined], [2, 7, 7]]) {
-    const { p, pending } = fixture("all");
-    const load = p.loadLeaderboard();
-    pending[0].resolve({ period: "all", items: [], me: { userId: "u1", rank, score }, nextHigherScore: higher });
-    await load;
-    assert.equal(p.data.sprintGoal.target, score + 1);
-    assert.match(p.data.sprintGoal.title, /刷新历史纪录/);
-    p.onHide();
-    assert.equal(p.data.sprintGoal, null);
-  }
-});
-
-test("missing, foreign and anonymous personal results never populate the chase", async () => {
-  for (const [options, me] of [[{}, null], [{}, { userId: "foreign", rank: 3, score: 7 }],
-    [{ identity: null }, { userId: "u1", rank: 3, score: 7 }]]) {
-    const { p, pending } = fixture("week", options);
-    const load = p.loadLeaderboard();
-    pending[0].resolve({ period: "week", items: [], me, nextHigherScore: 10 });
-    await load;
-    assert.equal(p.data.sprintGoal, null);
-  }
-});
-
 test("equipped score titles follow public rows and the pinned viewer without appearing on social boards", async () => {
   const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
   const conditions = Array.from(template.matchAll(/wx:if="{{([^}]+)}}" class="rank-(?:title|costume)"/g), match => match[1]);
-  assert.equal(conditions.length, 2);
+  assert.equal(conditions.length, 1);
   const { p, pending } = fixture();
   const loading = p.loadLeaderboard();
   const result = response("week", 20);
@@ -592,44 +545,12 @@ test("equipped score titles follow public rows and the pinned viewer without app
 
 test("the arcade table leads the page, names its metric and exposes the expand state", () => {
   const template = fs.readFileSync(path.join(__dirname, "../pages/leaderboard/index.wxml"), "utf8");
-  assert.ok(template.indexOf('class="rank-list"') < template.indexOf('class="next-play"'));
+  assert.ok(template.indexOf('class="rank-list"') < template.indexOf('class="rank-own"'));
   const heading = template.match(/class="head-player">玩家<\/text>\s*<text>{{([^}]+)}}/)[1];
   for (const [boardMetric, label] of [["score", "最高分"], ["likes", "获赞人数"], ["invites", "邀请人数"]]) {
     assert.equal(runInNewContext(heading, { boardMetric }), label);
   }
   assert.match(template, /aria-expanded="{{boardExpanded}}" bindtap="toggleBoardExpanded"/);
-});
-
-test("weekly chase requires explicit confirmation, the original owner and the exact board week", async () => {
-  const calls = [], dialogs = [];
-  let auth = { user: { id: "u1" }, accessToken: "first" };
-  const start = "2026-12-06T16:00:00.000Z";
-  const p = page({
-    "../../utils/api": {
-      leaderboard: async () => ({ ...response("week", 18), window: { start },
-        me: { userId: "u1", rank: 4, score: 18 }, nextHigherScore: 22 }),
-      setChallenge: async payload => calls.push({ ...payload }),
-    },
-    "../../utils/session": { load: () => auth },
-  }, { Date: class extends Date { static now() { return Date.parse(start); } }, wx: { showModal: options => dialogs.push(options) } }, "leaderboard");
-  p.setData({ glassesBound: true });
-  await p.loadLeaderboard();
-  p.pinScore();
-  p.pinScore();
-  assert.equal(dialogs.length, 1);
-  await dialogs[0].success({ confirm: false });
-  assert.equal(calls.length, 0);
-  p.pinScore();
-  await dialogs[1].success({ confirm: true });
-  assert.deepEqual(calls, [{ kind: "score", goal: 22, weekStartsAt: start }]);
-  assert.match(p.data.goalNotice, /22/);
-  p.pinScore();
-  auth = { user: { id: "u2" }, accessToken: "other" };
-  await dialogs[2].success({ confirm: true });
-  assert.equal(calls.length, 1);
-  p.setData({ boardPeriod: "all" });
-  p.pinScore();
-  assert.equal(dialogs.length, 3);
 });
 
 test("equipped sprites use bundled artwork alongside real avatars, including the pinned out-of-list player", async () => {
@@ -661,199 +582,6 @@ test("equipped sprites use bundled artwork alongside real avatars, including the
   await social;
   assert.equal(p.data.me.outfitSrc, "");
   assert.equal(p.data.rankItems[0].outfitSrc, "");
-});
-
-async function comparisonFixture({ score = 18, history = [], read, save, preview = false, signedIn = true } = {}) {
-  const week = "2027-01-03T16:00:00.000Z";
-  let now = Date.parse(week);
-  let auth = signedIn ? { user: { id: "u1" }, accessToken: "first" } : null;
-  const calls = [], dialogs = [], pins = [];
-  let timer;
-  const p = page({
-    "../../utils/api": {
-      me: async () => ({ user: auth.user, bound: true }),
-      leaderboard: async (period, metric) => ({ period, metric, items: [], window: { start: week },
-        me: score === null ? null : { userId: "u1", rank: 1, score } }),
-      cartridges: before => { calls.push(before); return read ? read() : { items: history }; },
-      setChallenge: save || (async payload => pins.push({ ...payload })),
-    },
-    "../../utils/session": { load: () => auth },
-    "../../utils/invites": { isPreview: () => preview },
-  }, {
-    Date: class extends Date { static now() { return now; } },
-    setTimeout: fn => { timer = fn; return 1; }, clearTimeout: () => { timer = null; },
-    wx: { showModal: options => dialogs.push(options) },
-  }, "leaderboard");
-  p.setData({ glassesBound: true });
-  await p.loadLeaderboard();
-  return {
-    p, calls, dialogs, pins, week,
-    swap: () => { auth = { ...auth, accessToken: "replacement" }; },
-    rollover: () => { now += 7 * 86400000; if (timer) timer(); },
-  };
-}
-
-const previousTape = bestScore => ({ monday: "2026-12-28", bestScore });
-
-test("weekly comparison opens privately on demand, handles the year boundary and restores the rank goal", async () => {
-  const { p, calls, dialogs, pins, week } = await comparisonFixture({ history: [previousTape(25)] });
-  assert.deepEqual(calls, []);
-  assert.equal(p.data.sprintGoal.target, 19);
-  await p.toggleComparison();
-  assert.deepEqual(calls, ["2027-01-04"]);
-  assert.equal(p.data.comparison.previous, 25);
-  assert.equal(p.data.comparison.current, 18);
-  assert.match(p.data.comparison.change, /低 7/);
-  assert.equal(p.data.sprintGoal.target, 25);
-  p.pinScore();
-  await dialogs[0].success({ confirm: true });
-  assert.deepEqual(pins, [{ kind: "score", goal: 25, weekStartsAt: week }]);
-  await p.toggleComparison();
-  assert.equal(p.data.comparison, null);
-  assert.equal(p.data.sprintGoal.target, 19);
-  assert.equal(p.data.goalNotice, "");
-});
-
-test("zero, ties, personal improvement and missing adjacent weeks stay distinct", async () => {
-  for (const [score, history, previous, target, change] of [
-    [0, [previousTape(0)], 0, 1, /持平/],
-    [18, [previousTape(10)], 10, 19, /高 8/],
-    [18, [{ monday: "2026-12-21", bestScore: 90 }], null, 19, /上周没有/],
-    [null, [previousTape(27)], 27, 27, /本周还没有/],
-    [null, [], null, 1, /上周没有/],
-  ]) {
-    const { p } = await comparisonFixture({ score, history });
-    await p.toggleComparison();
-    assert.equal(p.data.comparison.previous, previous);
-    assert.equal(p.data.comparison.current, score);
-    assert.match(p.data.comparison.change, change);
-    assert.equal(p.data.sprintGoal.target, target);
-  }
-});
-
-test("an unranked player can compare private weekly scores, without creating a public row or an oversized goal", async () => {
-  const { p, calls, dialogs } = await comparisonFixture({ score: null,
-    history: [{ monday: "2027-01-04", bestScore: 99999 }, previousTape(99999)] });
-  await p.toggleComparison();
-  assert.deepEqual(calls, [undefined]);
-  assert.equal(p.data.me, null);
-  assert.equal(p.data.comparison.current, 99999);
-  assert.match(p.data.sprintGoal.hint, /上限/);
-  p.pinScore();
-  assert.equal(dialogs.length, 0);
-});
-
-test("anonymous and single-page boards never read private cartridges", async () => {
-  for (const options of [{ signedIn: false }, { preview: true }]) {
-    const { p, calls } = await comparisonFixture(options);
-    await p.toggleComparison();
-    assert.deepEqual(calls, []);
-    assert.equal(p.data.comparison, null);
-  }
-});
-
-test("failed or malformed private reads do not turn into a zero or a missing week", async () => {
-  for (const read of [() => Promise.reject(new Error("offline")), () => ({}), () => ({ items: [previousTape("7")] })]) {
-    const { p } = await comparisonFixture({ read });
-    await p.toggleComparison();
-    assert.match(p.data.comparison.error, /无法比较/);
-    assert.equal(p.data.sprintGoal, null);
-    await p.toggleComparison();
-    assert.equal(p.data.sprintGoal.target, 19);
-  }
-});
-
-test("late private comparisons cannot survive close, account changes, hide, filters or Monday rollover", async () => {
-  for (const interrupt of [
-    ({ p }) => p.toggleComparison(), ({ swap }) => swap(), ({ p }) => p.onHide(),
-    ({ p }) => p.selectBoardMetric(metricChange("likes")), ({ p }) => p.selectBoardPeriod(change("all")),
-    ({ rollover }) => rollover(),
-  ]) {
-    let resolve;
-    const fixture = await comparisonFixture({ read: () => new Promise(done => { resolve = done; }) });
-    const loading = fixture.p.toggleComparison();
-    await interrupt(fixture);
-    resolve({ items: [previousTape(82)] });
-    await loading;
-    assert.equal(fixture.p.data.comparison, null);
-    assert.notEqual(fixture.p.data.sprintGoal?.target, 82);
-  }
-});
-
-test("an open comparison expires on Monday, including an unconfirmed glasses target", async () => {
-  const { p, dialogs, pins, rollover } = await comparisonFixture({ history: [previousTape(18)] });
-  await p.toggleComparison();
-  p.pinScore();
-  rollover();
-  await dialogs[0].success({ confirm: true });
-  assert.deepEqual(pins, []);
-  assert.equal(p.data.comparison, null);
-  assert.equal(p.data.me, null);
-  assert.match(p.data.boardError, /过期/);
-});
-
-test("a trailing player can switch between matching and beating last week using one glasses action", async () => {
-  const { p, dialogs, pins } = await comparisonFixture({ history: [previousTape(25)] });
-  await p.toggleComparison();
-  assert.equal(p.data.comparison.alternative, 26);
-  p.swapComparisonTarget();
-  assert.equal(p.data.sprintGoal.target, 26);
-  assert.equal(p.data.sprintGoal.progress, 69);
-  p.pinScore();
-  p.swapComparisonTarget();
-  assert.equal(p.data.sprintGoal.target, 26);
-  await dialogs[0].success({ confirm: true });
-  assert.equal(pins[0].goal, 26);
-  p.swapComparisonTarget();
-  assert.equal(p.data.sprintGoal.target, 25);
-  assert.equal(p.data.goalNotice, "");
-
-  const capped = await comparisonFixture({ history: [previousTape(99999)] });
-  await capped.p.toggleComparison();
-  assert.equal(capped.p.data.comparison.alternative, undefined);
-  assert.equal(capped.p.data.sprintGoal.target, 99999);
-});
-
-test("weekly prize is provisional, preserves ties and never assigns a private winner", async () => {
-  const { p, pending } = fixture("week");
-  const top = { userId: "other", rank: 1, score: 30 };
-  async function show(me, privateView = false) {
-    const read = p.loadLeaderboard();
-    pending.at(-1).resolve({ period: "week", items: [top, me], me, privateView });
-    await read;
-  }
-  await show({ userId: "u1", rank: 2, score: 18 });
-  assert.equal(p.data.boardMore, false);
-  assert.equal(p.data.prize.line, "距榜首 12 分");
-  assert.equal(p.data.prize.target, 31);
-  p.toggleMore();
-  assert.ok(p.data.boardMore);
-  p.openFCode();
-  assert.ok(p.data.fCodeOpen);
-  const tied = { userId: "u1", rank: 1, score: 30 };
-  await show(tied);
-  assert.match(p.data.prize.line, /暂时并列/);
-  await show(tied, true);
-  assert.equal(p.data.prize, null);
-  assert.equal(boardSectionVisible(p, "private-note"), true);
-  p.onHide();
-  assert.equal(p.data.boardMore, false);
-  assert.equal(p.data.fCodeOpen, false);
-});
-
-test("a distant rival starts with a reachable personal best, while More preserves the real score", async () => {
-  const { p, pending } = fixture("week");
-  const read = p.onShow();
-  pending[0].resolve({ period: "week", items: [{ userId: "other", score: 90, rank: 1 }],
-    me: { userId: "u1", rank: 2, score: 12 }, nextHigherScore: 90 });
-  await read;
-  assert.equal(p.data.sprintGoal.target, 14);
-  assert.equal(p.data.prize.target, 91);
-  p.toggleMore();
-  p.swapRival();
-  assert.equal(p.data.sprintGoal.target, 90);
-  p.toggleMore();
-  assert.equal(p.data.sprintGoal.target, 14);
 });
 
 test("likes never requests or displays contacts, even if a response includes them", async () => {
@@ -959,10 +687,7 @@ test("visitors and unbound returning players can read weekly rules and go to bin
     p.closeFCode();
     p.toggleMore();
     assert.equal(boardSectionVisible(p, "bind-prompt"), true);
-    assert.equal(boardSectionVisible(p, "next-play"), false);
-    await p.toggleComparison();
-    p.pinScore();
-    p.pinChampion();
+    assert.doesNotMatch(markup, /bindtap="(?:pinScore|pinChampion|toggleComparison)"/);
     assert.deepEqual(privateReads, []);
     assert.deepEqual(dialogs, []);
     p.goBind();
@@ -975,66 +700,16 @@ test("visitors and unbound returning players can read weekly rules and go to bin
   }
 });
 
-test("Moments preview never opens binding and a verified player keeps the weekly controls", async () => {
+test("Moments preview and already bound players never open the bind prompt or duplicate a ranked row", async () => {
   for (const preview of [true, false]) {
     const { p, pending } = fixture("week", { preview, wx: { switchTab: () => assert.fail("unexpected binding") } });
     const opening = p.onShow();
     pending[0].resolve(response("week", 22));
     await opening;
     assert.equal(boardSectionVisible(p, "bind-prompt"), false);
-    assert.equal(boardSectionVisible(p, "next-play"), !preview);
+    assert.equal(boardSectionVisible(p, "rank-own"), false);
     p.goBind();
   }
-});
-
-test("a binding denial during goal confirmation retires comparison, keeps rank and blocks further writes", async () => {
-  const denied = { status: 403, code: "GLASSES_BINDING_REQUIRED" };
-  const { p, calls, dialogs } = await comparisonFixture({
-    history: [previousTape(25)], save: async () => { throw denied; },
-  });
-  await p.toggleComparison();
-  p.pinScore();
-  await dialogs[0].success({ confirm: true });
-  assert.equal(p.data.goalBusy, false);
-  assert.equal(p.data.glassesBound, false);
-  assert.equal(p.data.bindingStatusKnown, true);
-  assert.equal(p.data.comparison, null);
-  assert.equal(p.data.sprintGoal, null);
-  assert.equal(p.data.me.score, 18);
-  assert.match(p.data.goalNotice, /绑定眼镜/);
-  assert.equal(boardSectionVisible(p, "bind-prompt"), true);
-  assert.equal(boardSectionVisible(p, "next-play"), false);
-  p.openFCode();
-  assert.equal(p.data.fCodeOpen, true);
-  p.pinChampion();
-  await p.toggleComparison();
-  assert.equal(dialogs.length, 1);
-  assert.equal(calls.length, 1);
-});
-
-test("cartridge binding denial also routes to binding, while an unrelated 403 keeps the verified controls", async () => {
-  const denied = await comparisonFixture({ read: async () => { throw { status: 403, code: "GLASSES_BINDING_REQUIRED" }; } });
-  await denied.p.toggleComparison();
-  assert.equal(boardSectionVisible(denied.p, "bind-prompt"), true);
-  const { p, dialogs } = await comparisonFixture({ save: async () => { throw { status: 403, code: "OTHER" }; } });
-  p.pinScore();
-  await dialogs[0].success({ confirm: true });
-  assert.equal(p.data.glassesBound, true);
-  assert.equal(boardSectionVisible(p, "next-play"), true);
-  assert.match(p.data.goalNotice, /未确认/);
-});
-
-test("a late binding denial cannot close the next verified session", async () => {
-  let reject;
-  const { p, dialogs } = await comparisonFixture({ save: () => new Promise((_, fail) => { reject = fail; }) });
-  p.pinScore();
-  const saving = dialogs[0].success({ confirm: true });
-  p.onHide();
-  await p.onShow();
-  reject({ status: 403, code: "GLASSES_BINDING_REQUIRED" });
-  await saving;
-  assert.equal(boardSectionVisible(p, "next-play"), true);
-  assert.equal(p.data.goalNotice, "");
 });
 
 test("anonymous fallback cannot be reopened by an older successful binding check", async () => {
@@ -1050,7 +725,7 @@ test("anonymous fallback cannot be reopened by an older successful binding check
   assert.equal(p.data.glassesBound, false);
   assert.equal(p.data.me, null);
   assert.equal(boardSectionVisible(p, "bind-prompt"), true);
-  assert.equal(boardSectionVisible(p, "next-play"), false);
+  assert.equal(boardSectionVisible(p, "rank-own"), false);
 });
 
 test("old boards mask phone-like nicknames on rows and the pinned viewer without altering normal player names", async () => {
