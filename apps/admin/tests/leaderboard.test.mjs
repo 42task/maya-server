@@ -85,7 +85,53 @@ test('player avatars use only current same-origin image URLs and keep names visi
   assert.ok(image); assert.equal(image.src, url); assert.equal(image.alt, '');
   assert.equal(image.width, 32); assert.equal(image.referrerPolicy, 'no-referrer');
   image.events.error(); assert.equal(image.hidden, true); assert.match(app.textContent, /头像玩家/);
-  const row = body.all().find(element => element.tag === 'tbody').children[0]; assert.equal(row.children.length, 7);
+  const row = body.all().find(element => element.tag === 'tbody').children[0]; assert.equal(row.children.length, 8);
+});
+
+test('player minigame records preserve zero, missing scores, multiple collections and old-server compatibility', async () => {
+  const { body, requests, context } = await fixture();
+  vm.runInContext("loadPage('users')", context);
+  const record = overrides => ({ id: 'endless-descent', title: '是码鸭就下100层', unlocked: true,
+    bestScore: null, scoreUnit: '层', unlockedAt: '2026-12-10T03:00:00Z', ...overrides });
+  requests[2].respond({ items: [
+    { id: 'old', nickname: '旧响应' },
+    { id: 'locked', nickname: '未收集', minigameRecords: [] },
+    { id: 'zero', nickname: '零层有效', minigameRecords: [record({ bestScore: 0 })] },
+    { id: 'fresh', nickname: '刚收集', minigameRecords: [record({})] },
+    { id: 'many', nickname: '多游戏', minigameRecords: [record({ bestScore: 1234, scoreUnit: undefined }),
+      record({ id: 'endless-flight', title: '码鸭穿星海', bestScore: 42, scoreUnit: '秒' })] },
+    { id: 'future', nickname: '旧单位兼容', minigameRecords: [record({ id: 'future-game', bestScore: 7, scoreUnit: undefined })] },
+    { id: 'hidden', nickname: '隐藏未解锁', minigameRecords: [record({ title: '不应显示的锁定项目', unlocked: false })] },
+  ] });
+  await setImmediate();
+  const headings = body.all().find(element => element.tag === 'thead').children[0].children;
+  assert.equal(headings[5].textContent, '小游戏纪录');
+  const rows = body.all().find(element => element.tag === 'tbody').children;
+  const cells = rows.map(row => row.children[5]);
+  assert.equal(cells[0].textContent, '—');
+  assert.equal(cells[1].textContent, '未解锁小游戏');
+  assert.equal(cells[2].textContent, '是码鸭就下100层最高 0 层');
+  assert.equal(cells[3].textContent, '是码鸭就下100层暂无纪录');
+  assert.equal(cells[4].children[0].children.length, 2);
+  assert.equal(cells[4].textContent, '是码鸭就下100层最高 1,234 层码鸭穿星海最高 42 秒');
+  assert.match(cells[5].textContent, /最高 7 分$/);
+  assert.equal(cells[6].textContent, '未解锁小游戏');
+});
+
+test('minigame titles and score units remain literal text instead of creating executable markup', async () => {
+  const { body, app, requests, context } = await fixture();
+  vm.runInContext("loadPage('users')", context);
+  const title = '<img src=x onerror="alert(1)"><script>alert(2)</script>';
+  const scoreUnit = '<svg onload="alert(3)">';
+  requests[2].respond({ items: [{ id: '1', nickname: '安全展示', minigameRecords: [
+    { id: 'future-game', title, unlocked: true, bestScore: 0, scoreUnit, unlockedAt: null },
+  ] }] });
+  await setImmediate();
+  const nodes = body.all();
+  assert.equal(nodes.find(element => element.className === 'minigame-record-title').textContent, title);
+  assert.equal(nodes.find(element => element.className === 'minigame-record-best').textContent, '最高 0 ' + scoreUnit);
+  assert.equal(nodes.filter(element => ['img', 'script', 'svg'].includes(element.tag)).length, 0);
+  assert.match(app.textContent, /安全展示/);
 });
 
 test('leaderboard avatars reject external, credentialed and query-bearing URLs without hiding player names', async () => {

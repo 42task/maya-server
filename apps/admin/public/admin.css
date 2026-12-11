@@ -128,3 +128,9 @@
   .stats-bar progress { width: 100%; min-width: 28px; flex: none; }
   .header-copy h1 { font-size: 20px; }
 }
+
+td.minigame-records-cell { white-space: normal; min-width: 180px; max-width: 240px; overflow-wrap: anywhere; }
+.minigame-records { list-style: none; margin: 0; padding: 0; display: grid; gap: 9px; }
+.minigame-record + .minigame-record { border-top: 1px solid #edf1ed; padding-top: 9px; }
+.minigame-record-title { display: block; line-height: 1.45; }
+.minigame-record-best { display: block; color: var(--green); font-weight: 650; font-variant-numeric: tabular-nums; margin-top: 2px; }

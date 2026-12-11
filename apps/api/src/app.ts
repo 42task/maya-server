@@ -11,6 +11,8 @@ import { AVATAR_BODY_LIMIT, normalizeAvatar, parseAvatarUpload } from './avatar.
 import { saveAvatarProfile, type AvatarStorage } from './avatar-storage.ts';
 import type { AvatarUploadStore } from './avatar-upload-store.ts';
 import { campaignUpdate } from './campaign.ts';
+import { minigameScore, registeredMinigame } from './minigames.ts';
+import { campaignRecordUpdate } from './campaign-record.ts';
 import { DEVICE_PAIRING_TTL, deviceBodyDigest, deviceHash, deviceKey, devicePairingToken, signatureRequired, verifyDeviceSignature, type DeviceSecurityOptions } from './device-security.ts';
 import { feedbackBody, feedbackCursor, feedbackReaction, feedbackSearch, feedbackThreadId, optionalFeedbackCategory, withReplyDeletionPermission, type DesignFeedbackStore, type FeedbackAttempt } from './design-feedback-store.ts';
 import { announcementBody, announcementCursor, announcementId, type AnnouncementAttempt, type AnnouncementStore } from './announcement-store.ts';
@@ -421,6 +423,33 @@ export function createApp(o: AppOptions) {
     await o.store.revoke(session.hash, session.kind === 'device' ? signed : undefined);
     return { ok: true };
   });
+  route('get', '/games/:gameId/minigames', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req);
+    await o.tickets.limit('minigames-read:' + user.id, 60, 60);
+    return { items: await o.store.minigames(user.id) };
+  });
+  route('put', '/games/:gameId/minigames/:minigameId/record', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const item = registeredMinigame(req.params.minigameId);
+    const { user, session } = await account(req, ['device']);
+    const signed = await verifyDeviceWrite(req, session, true);
+    await o.tickets.limit('minigames-record:' + user.id, 120, 60);
+    return o.store.saveMinigameRecord(user.id, session, item.id, minigameScore(req.body), signed);
+  });
+  route('get', '/games/:gameId/campaign-record', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user } = await account(req);
+    await o.tickets.limit('campaign-record-read:' + user.id, 60, 60);
+    return { record: await o.store.campaignRecord(user.id) };
+  });
+  route('put', '/games/:gameId/campaign-record', async req => {
+    if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
+    const { user, session } = await account(req, ['device']);
+    const signed = await verifyDeviceWrite(req, session, true);
+    await o.tickets.limit('campaign-record-save:' + user.id, 120, 60);
+    return o.store.saveCampaignRecord(user.id, session, campaignRecordUpdate(req.body), signed);
+  });
   route('get', '/games/:gameId/campaign', async req => {
     if (req.params.gameId !== GAME_ID) throw new ApiError(404, 'GAME_NOT_FOUND', '游戏不存在');
     const { user, session } = await account(req, ['device']);
@@ -693,7 +722,7 @@ export function createApp(o: AppOptions) {
     if (!o.statistics) throw new ApiError(503, 'STATISTICS_UNAVAILABLE', '统计暂不可用');
     return o.statistics(range);
   });
-  route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...presentUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt })) }; });
+  route('get', '/admin/users', async req => { await admin(req); return { items: (await o.store.users(limitParam(req.query.limit, 100, 100))).map(u => ({ ...presentUser(u), invitedCount: u.invitedCount ?? 0, createdAt: u.createdAt, minigameRecords: u.minigameRecords ?? [] })) }; });
   route('get', '/admin/runs', async req => {
     await admin(req); return { items: (await o.store.runs(limitParam(req.query.limit, 100, 100))).map(r => withAvatar({ id: r.id, userId: r.userId, nickname: r.nickname, score: r.score, status: r.status, createdAt: r.createdAt, avatarUrl: r.avatarUrl })) };
   });

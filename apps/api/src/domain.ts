@@ -1,5 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
-import type { CampaignProgress, CampaignState, CampaignUpdate } from './campaign.ts';
+import type { CampaignProgress, CampaignSummary, CampaignUpdate } from './campaign.ts';
+import type { MinigameRecord } from './minigames.ts';
+import type { CampaignRecord, CampaignRecordUpdate } from './campaign-record.ts';
 
 export const GAME_ID = 'leqi-manufacturing';
 export const AVATAR_ORIGIN = 'https://maya-avatars-1251022382.cos.ap-nanjing.myqcloud.com';
@@ -9,11 +11,11 @@ export class ApiError extends Error {
   status: number; code: string;
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
-export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number; avatarUrl?: string | null }
+export interface User { id: string; nickname: string; phone: string | null; createdAt: string; invitedCount?: number; avatarUrl?: string | null; minigameRecords?: MinigameRecord[] }
 export interface InviteStats { inviteCode: string; invitedCount: number }
 export interface ShareCard { shareCode: string; userId: string; nickname: string; likeCount: number; invitedCount: number; likedByMe: boolean; avatarUrl?: string | null }
 export type SocialMetric = 'likes' | 'invites';
-export interface PersonalStats { hasPublicOutfit?: true; likeCount: number; campaignProgress: Pick<CampaignState, 'loop' | 'chapter' | 'offset'> | null }
+export interface PersonalStats { hasPublicOutfit?: true; likeCount: number; campaignProgress: CampaignSummary | null; campaignRecord: CampaignRecord | null }
 export interface SocialRank { rank: number; userId: string; nickname: string; count: number; avatarUrl?: string | null }
 export interface Session { hash: string; kind: 'mini' | 'device' | 'admin'; userId: string | null; agentDeviceId: string | null; expiresAt: string; rokidBindingId?: string; deviceBindingId?: string; deviceSigning?: boolean }
 export type SessionToken = Pick<Session, 'hash' | 'expiresAt'>;
@@ -125,6 +127,10 @@ export interface Store {
   unbindDevice(userId: string, actor: Session, signed?: boolean): Promise<void>;
   campaign(userId: string, actor: Session): Promise<CampaignProgress>;
   saveCampaign(userId: string, actor: Session, update: CampaignUpdate, signed?: boolean): Promise<CampaignProgress>;
+  campaignRecord(userId: string): Promise<CampaignRecord | null>;
+  saveCampaignRecord(userId: string, actor: Session, update: CampaignRecordUpdate, signed?: boolean): Promise<CampaignRecord>;
+  minigames(userId: string): Promise<MinigameRecord[]>;
+  saveMinigameRecord(userId: string, actor: Session, minigameId: string, score: number, signed?: boolean): Promise<MinigameRecord>;
   createRun(userId: string, sessionHash: string, signed?: boolean): Promise<string>;
   finishRun(id: string, userId: string, sessionHash: string, result: Metrics, signed?: boolean): Promise<WeeklyResult>;
   personalRuns(userId: string, limit: number, period: Period): Promise<PersonalRun[]>;

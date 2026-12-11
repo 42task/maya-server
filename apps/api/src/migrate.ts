@@ -122,6 +122,14 @@ export async function migrate(store: MysqlStore) {
     if (!feedbackCategory.length) {
       await db.query(await readFile(new URL('../database/020-design-feedback-category.sql', import.meta.url), 'utf8'));
     }
+    await db.query(await readFile(new URL('../database/021-minigame-records.sql', import.meta.url), 'utf8'));
+    await db.query(await readFile(new URL('../database/022-campaign-records.sql', import.meta.url), 'utf8'));
+    const [expandedCampaign] = await db.query<RowDataPacket[]>(`SELECT 1 FROM information_schema.table_constraints
+      WHERE constraint_schema=DATABASE() AND table_name='game_campaign_record'
+        AND constraint_name='ck_campaign_record_forty' AND constraint_type='CHECK'`);
+    if (!expandedCampaign.length) {
+      await db.query(await readFile(new URL('../database/023-campaign-forty.sql', import.meta.url), 'utf8'));
+    }
     await db.query(await readFile(new URL('../database/024-game-telemetry.sql', import.meta.url), 'utf8'));
     const [forumIndex] = await db.query<RowDataPacket[]>("SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='game_design_feedback' AND index_name='ix_feedback_achievement' LIMIT 1");
     if (!forumIndex.length) await db.query(await readFile(new URL('../database/021-forum-achievements.sql', import.meta.url), 'utf8'));

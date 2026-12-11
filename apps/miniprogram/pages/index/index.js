@@ -19,9 +19,20 @@ function profileStats(result) {
   const validProgress = progress && Number.isSafeInteger(progress.loop) && progress.loop >= 1 &&
     Number.isSafeInteger(progress.chapter) && progress.chapter >= 0 && progress.chapter <= 8 &&
     Number.isSafeInteger(progress.offset) && progress.offset >= 0 && progress.offset <= 24;
-  let campaignLabel = progress === null ? "暂无云存档" : "—";
-  if (validProgress) campaignLabel = `第 ${progress.loop} 周目 · 大关 ${progress.chapter + 1} · 推进 ${progress.offset} 小关`;
-  return { campaignLabel, ...(validProgress ? { hasCampaign: true } : {}), likeCount: Number.isSafeInteger(result.likeCount) && result.likeCount >= 0 ? result.likeCount : null };
+  let campaignLabel = progress === null ? "暂无历史记录" : "—";
+  if (validProgress) {
+    if (progress.route === "fixed-19-v1") {
+      if (progress.loop === 1 && progress.offset <= 19) campaignLabel = `历史已过${progress.offset}关`;
+    } else campaignLabel = `历史 · 第 ${progress.loop} 周目 · 大关 ${progress.chapter + 1} · 推进 ${progress.offset} 小关`;
+  }
+  const record = result.campaignRecord;
+  const validRecord = record && Number.isSafeInteger(record.maxCleared) && record.maxCleared >= 0 && record.maxCleared <= 39 &&
+    record.maxStageReached === record.maxCleared + 1;
+  if (validRecord) {
+    campaignLabel = `最高到达第${record.maxStageReached}关 · 已过${record.maxCleared}关`;
+  } else if (record === null && progress === undefined) campaignLabel = "暂无历史记录";
+  return { campaignLabel, ...(validRecord || (validProgress && campaignLabel !== "—") ? { hasCampaign: true } : {}),
+    likeCount: Number.isSafeInteger(result.likeCount) && result.likeCount >= 0 ? result.likeCount : null };
 }
 
 function bindingCandidates(result, kind, time) {

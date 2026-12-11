@@ -1,7 +1,7 @@
 <template name="player-stats">
   <view class="profile-stats">
     <view class="profile-stat profile-stat-campaign">
-      <text class="profile-stat-label">战役进度</text>
+      <text class="profile-stat-label">战役纪录</text>
       <text class="profile-stat-value">{{stats ? stats.campaignLabel : '—'}}</text>
     </view>
     <button wx:if="{{stats && stats.likeCount > 0}}" class="profile-stat profile-stat-likes likes-link" bindtap="openLikes"
