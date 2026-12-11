@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const { execFileSync } = require("node:child_process");
 const path = require("node:path");
 const vm = require("node:vm");
-const { display, draftFor } = require("../components/workshop/model");
+const { display } = require("../components/workshop/model");
 const { outfitSrc } = require("../utils/outfits");
 const compiler = process.env.WCC || "/Applications/wechatwebdevtools.app/Contents/Resources/app.asar.unpacked/node_modules/wcc-exec/wcc";
 const files = ["./pages/index/index.wxml", "./components/workshop/index.wxml", "./pages/leaderboard/index.wxml", "./pages/share/index.wxml", "./components/design-feedback/index.wxml"];
@@ -43,18 +43,20 @@ const locked = workshop({ desk, album: true, portrait: desk.achievements[1] });
 assert.equal(buttons(locked, "wish").length, 1);
 assert.equal(buttons(locked, "equip").length, 0);
 assert.ok(images(locked).includes(outfitSrc("studio")));
-const challenge = workshop({ desk, expanded: true, draft: draftFor(desk) });
-assert.equal(buttons(challenge, "chooseKind").length, 3);
-assert.equal(buttons(challenge, "saveGoal").length, 1);
+const medals = workshop({ desk, expanded: true });
+const records = nodes(medals);
+assert.equal(records.filter(n => n.attr?.class === "line medal").length, 3);
+assert.match(JSON.stringify(buttons(medals, "toggleMedals")), /本周勋章/);
+assert.equal(records.filter(n => n.tag === "wx-input").length, 0);
 const me = { userId: "1", nickname: "玩家", rank: 1, score: 14, title: "工位设计师", outfitSrc: outfitImage };
 const boardData = { boardPeriod: "week", boardMetric: "score", me, items: [me], rankItems: [me], selfUserId: "1" };
 assert.equal(images(board(boardData)).filter(src => src === outfitImage).length, 1);
 assert.deepEqual(warnings, []);
-console.log("Compiled WXML rendered home, preview, wardrobe, locked outfit, challenge and ranking states.");
+console.log("Compiled WXML rendered home, preview, wardrobe, locked outfit, medals and ranking states.");
 
 const empty = display({ ...result, all: { runs: 0 }, achievements: [], titleId: null,
   workshop: { builds: "", points: 0, level: 1, levelAt: 5, earned: 0, nextAt: 5 } });
-for (const method of ["upgrade", "select", "toggle", "toggleShelf", "toggleAlbum", "toggleCalendar"])
+for (const method of ["upgrade", "select", "toggleMedals", "toggleShelf", "toggleAlbum", "toggleCalendar"])
   assert.equal(buttons(workshop({ desk: empty }), method).length, 0, method);
 assert.equal(buttons(workshop({ desk: empty }), "toggleMore").length, 0);
 const firstBoard = { ...boardData, me: null, selfUserId: "1", glassesBound: true };
@@ -120,25 +122,22 @@ console.log("Verified progressive menus, forum wardrobe, sharing, WeCom, secure 
 
 const returned = { desk: { ...desk, challenge: { name: "单局分数", value: 18, goal: 22, done: false } },
   recap: "新增 2 局", breakdown: "冲分 18 点 ＋ 打卡 5 点", receiptOpen: true };
-assert.equal(buttons(workshop(returned), "openGoal").length, 0);
-assert.equal(buttons(workshop({ ...returned, error: "offline" }), "openGoal").length, 0);
-assert.equal(buttons(workshop({ desk: empty }), "openGoal").length, 0);
 const receiptText = state => JSON.stringify(buttons(workshop(state), "toggleReceipt"));
 assert.equal(buttons(workshop(returned), "toggleReceipt").length, 0);
 assert.match(receiptText({ ...returned, recordsOpen: true }), /冲分 18 点/);
 assert.doesNotMatch(receiptText({ ...returned, recordsOpen: true, receiptOpen: false }), /冲分 18 点/);
 assert.equal(buttons(workshop({ desk: empty }), "toggleReceipt").length, 0);
 assert.deepEqual(warnings, []);
-console.log("Verified optional goal and expandable growth receipt.");
+console.log("Verified expandable growth receipt.");
 
-const past = { monday: "2026-11-30", dates: "2026.11.30 — 12.06", bestScore: 28 };
-const shelf = { desk, shelf: true, tapes: [past], opened: past.monday, replay: { line: "本周最高 18 分", goal: 29 } };
-assert.equal(buttons(workshop(shelf), "challengeTape").length, 1);
-assert.equal(buttons(workshop({ ...shelf, opened: "" }), "challengeTape").length, 0);
-assert.equal(buttons(workshop({ ...shelf, replay: { beaten: true } }), "challengeTape").length, 0);
-assert.equal(buttons(workshop({ ...shelf, error: "week changed" }), "challengeTape").length, 0);
+const past = { monday: "2026-11-30", dates: "2026.11.30 — 12.06", bestScore: 28, runs: 2 };
+const shelf = { desk, shelf: true, tapes: [past], opened: past.monday };
+const tape = buttons(workshop(shelf), "openTape")[0];
+assert.match(JSON.stringify(tape), /最高 28 分/);
+assert.ok(nodes(tape).some(n => n.attr?.class === "record"));
+assert.equal(buttons(workshop(shelf), "challengeTape").length, 0);
 assert.deepEqual(warnings, []);
-console.log("Verified the challenge action appears only on the selected eligible cartridge.");
+console.log("Verified read-only historical cartridges.");
 
 const scene = { room: "night", lamp: 1, screen: 2, plant: 1, outfit: "builder" };
 const postcard = home({ ...owner, ownDesk: scene, inviteCode: "a".repeat(32) });
@@ -191,20 +190,6 @@ assert.doesNotMatch(JSON.stringify(buttons(withLikes(12, 0), "openLikes")), /lik
 assert.deepEqual(warnings, []);
 console.log("Verified the compact new-like count and no extra action before the first like.");
 
-const comeback = display({ ...result, workshop: { ...result.workshop, level: 5, points: 54, levelAt: 75 }, all: { runs: 6 }, challenge: null,
-  week: { runs: 0, activeDays: 0, maxCombo: 0, bossCleared: 0, bestScore: 0 },
-  previousWeekBest: { monday: "2026-11-16", bestScore: 28 } });
-const returning = { desk: comeback, draft: draftFor(comeback) };
-assert.equal(buttons(workshop(returning), "openGoal").length, 0);
-assert.match(JSON.stringify(buttons(workshop({ ...returning, recordsOpen: true }), "openGoal")), /上张卡带/);
-assert.equal(buttons(workshop(returning), "saveGoal").length, 0);
-assert.equal(buttons(workshop({ ...returning, recordsOpen: true, error: "offline" }), "openGoal").length, 0);
-const suggested = workshop({ ...returning, expanded: true, editing: true });
-assert.equal(tags(suggested, "input")[0].attr.value, "29");
-assert.equal(buttons(suggested, "saveGoal").length, 1);
-assert.deepEqual(warnings, []);
-console.log("Verified the editable return suggestion appears only before a new week's first game.");
-
 const catalogue = ["debut","builder","combo","regular","boss","precise","author","neighbor","sprint","month","studio","veteran"]
   .map(id => ({ id, title: id, rule: id, value: id === "boss" ? 3 : 0, goal: 5, unlockedAt: null }));
 for (const level of [2, 3, 5, 8, 18, 25]) {
@@ -216,7 +201,7 @@ for (const level of [2, 3, 5, 8, 18, 25]) {
   assert.equal(buttons(main, "toggleAlbum").length, Number(level >= 3));
   assert.equal(buttons(main, "toggleRecords").length, 1);
   const records = workshop({ desk: staged, recordsOpen: true });
-  for (const [method, at] of [["toggleCalendar",2],["toggle",5],["toggleShelf",8],["toggleRooms",18]]) {
+  for (const [method, at] of [["toggleCalendar",2],["toggleMedals",5],["toggleShelf",8],["toggleRooms",18]]) {
     assert.equal(buttons(main, method).length, 0, method);
     assert.equal(buttons(records, method).length, Number(level >= at), method + " at level " + level);
   }
@@ -226,7 +211,7 @@ for (const level of [2, 3, 5, 8, 18, 25]) {
   assert.equal(buttons(workshop(state), "showAllOutfits").length, Number(level < 8));
   assert.equal(buttons(workshop({ ...state, fullAlbum: true }), "inspectOutfit").length, 12);
   const boss = workshop({ ...state, portrait: staged.achievements[4] });
-  assert.equal(buttons(boss, "followOutfit").length, Number(level >= 5));
+  assert.equal(buttons(boss, "followOutfit").length, 0);
   assert.equal(buttons(boss, "wish").length, 1);
 }
 assert.deepEqual(warnings, []);

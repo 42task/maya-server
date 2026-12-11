@@ -43,7 +43,6 @@ module.exports = {
   ),
   cartridges: before => request.get(gamePath + "/cartridges" + (before ? "?before=" + encodeURIComponent(before) : ""), boardAccess),
   growth: () => request.get(gamePath + "/growth", boardAccess),
-  setChallenge: payload => request.post(gamePath + "/growth/challenge", payload, boardAccess),
   chooseRoom: room => request.post(gamePath + "/growth/room", { room }, boardAccess),
   equipTitle: titleId => request.post(gamePath + "/growth/title", { titleId }, boardAccess),
   upgradeWorkshop: (previous, part) => request.post(gamePath + "/growth/upgrade", { previous, part }, boardAccess),

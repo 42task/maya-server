@@ -119,43 +119,20 @@
         </button>
       </view>
 
-      <button wx:if="{{desk.reveal.weekly || expanded}}" id="weekly-goal" class="menu" bindtap="toggle" aria-expanded="{{expanded}}">
-        <view class="line"><text>{{desk.choices.length ? '本周挑战' : '本周勋章'}} <text class="num">{{desk.choices.length ? '勋章 ' : ''}}{{desk.stars}}/9</text></text><text>{{expanded ? '−' : '＋'}}</text></view>
-        <view wx:if="{{desk.challenge}}" class="hint">本周{{desk.challenge.name}} {{desk.challenge.value}}/{{desk.challenge.goal}}{{desk.challenge.done ? ' 已达成' : ''}}</view>
+      <button wx:if="{{desk.reveal.weekly || expanded}}" class="menu" bindtap="toggleMedals" aria-expanded="{{expanded}}">
+        <view class="line"><text>本周勋章 <text class="num">{{desk.stars}}/9</text></text><text>{{expanded ? '−' : '＋'}}</text></view>
       </button>
-      <button wx:if="{{desk.reveal.weekly && desk.comeback && !desk.challenge && !error}}" class="return-suggestion" bindtap="openGoal">{{desk.comeback.label}} {{desk.comeback.best}} 分 · 定目标</button>
       <block wx:if="{{expanded}}">
-        <view wx:if="{{error}}" class="line alert" role="alert">{{error}}<button bindtap="refresh">刷新</button></view>
-        <view wx:if="{{desk.challenge}}" class="line">
-          <button class="edit-goal" bindtap="toggleEditor" disabled="{{saving}}" aria-expanded="{{editing}}">{{editing ? '收起编辑' : '换个目标'}}</button>
-          <button class="clear-goal" bindtap="clearGoal" disabled="{{saving || !!error}}">取消当前目标</button>
-        </view>
-        <view wx:if="{{draft && (!desk.challenge || editing)}}" class="challenge-editor">
-          <view class="strong">{{desk.challenge ? '选择新目标' : '给眼镜定个目标'}}</view>
-          <view class="kinds">
-            <button wx:for="{{desk.choices}}" wx:key="kind" class="kind {{draft.kind === item.kind ? 'picked' : ''}}" bindtap="chooseKind" data-id="{{item.kind}}" aria-pressed="{{draft.kind === item.kind}}">{{item.name}}</button>
-          </view>
-          <view wx:if="{{desk.comeback && draft.kind === 'score'}}" class="note">{{desk.comeback.monday}} 那周最高 {{desk.comeback.best}} 分，目标可改。</view>
-          <view wx:else class="note">本周{{draft.name}} {{draft.value}}{{draft.capped ? '，已达上限' : '，目标要更高'}}</view>
-          <view wx:if="{{!draft.capped}}" class="line goal-entry">
-            <input type="number" maxlength="5" class="goal-input num" value="{{draft.text}}" bindinput="editGoal" disabled="{{saving}}" aria-label="{{draft.name + '目标'}}" />
-            <text>{{draft.unit}}</text>
-            <button class="build" bindtap="saveGoal" disabled="{{!draft.valid || saving || !!error}}">{{desk.challenge ? '替换目标' : '定下目标'}}</button>
-          </view>
-          <view class="note">每周一重置（北京时间）</view>
-        </view>
         <view wx:for="{{desk.medals}}" wx:key="name" class="line medal">
           <view>{{item.name}}<view class="note">{{item.rule}}</view></view>
           <view class="right"><text class="tier t{{item.tier}}">{{item.badge}}</text><view class="note">{{item.value}} / {{item.goal}} {{item.unit}}</view></view>
         </view>
-        <view class="note">每周一收录上周卡带。</view>
-        <button class="board" bindtap="board">去周榜追分 ▶</button>
       </block>
       <button wx:if="{{desk.reveal.shelf || shelf}}" class="menu" bindtap="toggleShelf" aria-expanded="{{shelf}}">
         <view class="line"><text>我的卡带</text><text>{{shelf ? '−' : '＋'}}</text></view>
       </button>
       <view wx:if="{{shelf}}" class="shelf">
-        <view class="note">每个有联网战绩的星期生成一盘。最高勋章决定封面，点旧卡带，挑战当时的自己。</view>
+        <view class="note">每个有联网战绩的星期留一盘卡带。</view>
         <block wx:for="{{tapes}}" wx:key="monday">
         <button class="tape" bindtap="openTape" data-id="{{item.monday}}" aria-expanded="{{opened === item.monday}}">
           <view class="line">
@@ -168,13 +145,6 @@
             <view class="note">{{item.badges}}</view>
           </view>
         </button>
-        <view wx:if="{{opened === item.monday && replay}}" class="tape-replay">
-          <view wx:if="{{error}}" class="line alert" role="alert">{{error}}<button bindtap="refresh">刷新工位</button></view>
-          <block wx:else>
-            <view class="{{replay.beaten ? 'strong' : ''}}" role="status">{{replay.line}}</view>
-            <button wx:if="{{replay.goal}}" class="build" bindtap="challengeTape" disabled="{{saving}}" loading="{{saving}}">挑战 {{replay.goal}} 分 ▶</button>
-          </block>
-        </view>
         </block>
         <view wx:if="{{tapeBusy}}" role="status">读取卡带中…</view>
         <button wx:elif="{{tapeError}}" class="more" bindtap="loadShelf">{{tapeError}} · 重试</button>

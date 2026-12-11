@@ -53,15 +53,6 @@ button::after { border: 0; }
 .room-choice[disabled] { opacity: 1; color: #142d32; }
 .room-choice text { display: block; }
 .thumbnail { width: 100%; height: 44px; display: block; margin-bottom: 5px; image-rendering: pixelated; }
-.challenge-editor { padding: 0 0 14px; }
-.kinds { display: flex; margin: 10px 0; border: 2px solid #142d32; }
-.kind { flex: 1; min-height: 44px; padding: 7px 0; font-size: 13px; }
-.kind + .kind { border-left: 1px solid #142d32; }
-.picked { background: #132b38; color: #ffce52; font-weight: bold; }
-.goal-entry { margin: 8px 3px 12px 0; }
-.goal-input { flex: 1; min-width: 54px; height: 42px; border: 2px solid #142d32; background: #fffdf8; font-size: 19px; padding: 0 8px; }
-.edit-goal { padding: 12px 0; font-weight: bold; }
-.clear-goal { text-decoration: underline; padding: 12px 0; text-align: left; }
 .wardrobe { padding-bottom: 16px; }
 .roster { display: flex; flex-wrap: wrap; background: #132b38; padding: 4px; }
 .duck { position: relative; flex: 0 0 25%; min-width: 0; box-sizing: border-box; padding: 7px 3px; border: 2px solid transparent; color: #fff7df; min-height: 44px; }
@@ -92,8 +83,6 @@ button::after { border: 0; }
 button.receipt { display: flex; flex-direction: column; justify-content: center; width: 100% !important; min-height: 44px; margin: 4px 0 -5px; color: #ffce52; text-align: left; font-size: 13px; font-weight: 700; }
 .receipt-head { display: flex; width: 100%; justify-content: space-between; gap: 6px; }
 .receipt-detail { white-space: pre-line; color: #fff7df; font-weight: normal; margin-top: 2px; }
-.tape-replay { padding: 0 0 14px; font-size: 14px; }
-.tape-replay .build { margin-top: 8px; }
 
 .wardrobe .outfit-step { width: 100% !important; margin: 0 0 8px; }
 .wardrobe .outfit-step[disabled] { opacity: .55; }
@@ -111,4 +100,3 @@ button.receipt { display: flex; flex-direction: column; justify-content: center;
 .workshop-records { padding: 0 10px; background: #eeeee2; }
 .workshop-records .receipt { color: #254b3e; margin: 0; }
 .workshop-records .receipt-detail { color: #4b6061; }
-.return-suggestion { min-height: 44px; color: #345944; text-align: left; text-decoration: underline; }

@@ -167,55 +167,6 @@ function modern() {
     rooms: [{ id: "home", level: 1 }, { id: "orbit", level: 18 }, { id: "reef", level: 25 }] };
 }
 
-test("choose a meaningful weekly goal, reject invalid inputs, see completion and cancel", async () => {
-  const r = modern(), writes = [];
-  const page = mount({ growth: async () => r, setChallenge: async payload => {
-    writes.push({ ...payload });
-    r.challenge = payload.kind ? { ...payload, value: 1 } : null;
-    return r;
-  } });
-  await page.refresh();
-  assert.equal(page.data.draft.kind, "combo");
-  page.chooseKind(tap("score"));
-  assert.equal(page.data.draft.text, "15");
-  page.chooseKind(tap("combo"));
-  assert.equal(page.data.draft.text, "20");
-  page.chooseKind(tap("boss"));
-  assert.equal(page.data.draft.text, "3");
-  for (const value of ["", "0", "1", "-1", "3.2", "100000", "1e3"]) {
-    page.editGoal({ detail: { value } });
-    await page.saveGoal();
-  }
-  assert.equal(writes.length, 0);
-  page.editGoal({ detail: { value: "4" } });
-  await Promise.all([page.saveGoal(), page.saveGoal()]);
-  assert.deepEqual(writes, [{ kind: "boss", goal: 4, weekStartsAt: r.weekStartsAt, previous: null }]);
-  assert.match(page.data.desk.challenge.hint, /再通过 3/);
-  r.challenge.value = r.week.bossCleared = 4;
-  await page.refresh();
-  assert.equal(page.data.desk.challenge.done, true);
-  await page.clearGoal();
-  assert.deepEqual(JSON.parse(JSON.stringify(writes[1])), { kind: null, weekStartsAt: r.weekStartsAt, previous: { kind: "boss", goal: 4 } });
-  assert.equal(page.data.desk.challenge, null);
-});
-
-test("a stale week cannot be silently retried, and an old server keeps the original controls", async () => {
-  const r = modern();
-  let writes = 0;
-  const page = mount({ growth: async () => r, setChallenge: async () => {
-    writes++; throw { code: "CHALLENGE_WEEK_CHANGED" };
-  } });
-  await page.refresh();
-  await page.saveGoal();
-  await page.saveGoal();
-  assert.equal(writes, 1);
-  assert.match(page.data.error, /新的一周/);
-  assert.equal(model.draftFor(model.display(snapshot())), null);
-  assert.deepEqual(model.display(snapshot()).rooms, []);
-  const stale = { ...r, challenge: { kind: "score", value: 14, goal: 20, weekStartsAt: "old" } };
-  assert.equal(model.display(stale).challenge, null);
-});
-
 test("room switch honours level locks, changes the actual scene and persists across sync", async () => {
   const r = modern(), writes = [];
   const page = mount({ growth: async () => r, chooseRoom: async id => { writes.push(id); r.room = id; return r; } });
@@ -456,74 +407,6 @@ test("first installation keeps the return receipt and distinguishes installation
   assert.match(p.data.message, /已升级/);
 });
 
-test("the current weekly goal opens the existing editor without replacing its draft or saving", async () => {
-  const r = modern();
-  const page = mount({ growth: async () => r });
-  await page.refresh();
-  page.openGoal();
-  assert.equal(page.data.expanded, false);
-  r.challenge = { kind: "score", value: 14, goal: 20, weekStartsAt: r.weekStartsAt };
-  await page.refresh();
-  page.editGoal({ detail: { value: "30" } });
-  page.setData({ shelf: true });
-  page.openGoal();
-  assert.equal(page.data.expanded, true);
-  assert.equal(page.data.editing, true);
-  assert.equal(page.data.shelf, false);
-  assert.equal(page.data.draft.text, "30");
-  assert.equal(page.data.desk.challenge.goal, 20);
-  r.challenge.value = r.week.bestScore = 21;
-  await page.refresh();
-  page.toggle();
-  page.openGoal();
-  assert.equal(page.data.desk.challenge.done, true);
-  assert.equal(page.data.expanded && page.data.editing, true);
-  page.toggle();
-  page.auth.user.id = "other";
-  page.openGoal();
-  assert.equal(page.data.expanded, false);
-});
-
-test("weekly goal status is shown once inside the optional workshop records", () => {
-  const markup = fs.readFileSync(path.join(__dirname, "../components/workshop/index.wxml"), "utf8");
-  const [primary, records] = markup.split('class="workshop-records"');
-  assert.match(primary, /bindtap="toggleRecords"/);
-  assert.doesNotMatch(primary, /desk.challenge.value|id="weekly-goal"/);
-  assert.match(records, /id="weekly-goal"/);
-  assert.equal([...records.matchAll(/desk.challenge.value/g)].length, 1);
-});
-
-test("goal scrolling waits for layout and ignores a collapsed editor or a changed session", () => {
-  let def, finish;
-  const auth = { user: { id: "1" }, accessToken: "s" };
-  const scrolls = [];
-  load("components/workshop/index.js", {
-    "../../utils/api": {}, "../../utils/session": { load: () => auth },
-    "../../utils/invites": { isPreview: () => false }, "../../utils/home-tab": {}, "./model": model,
-  }, { Component: value => { def = value; }, wx: { pageScrollTo: o => scrolls.push(o.scrollTop) } });
-  const page = {
-    ...def.methods, live: true, data: { owner: "1", desk: { challenge: { done: true } } },
-    setData(update, rendered) { Object.assign(this.data, update); rendered?.(); },
-    createSelectorQuery() {
-      assert.ok(this.data.expanded && this.data.editing);
-      return {
-        select(id) { assert.equal(id, "#weekly-goal"); return { boundingClientRect() {} }; },
-        selectViewport() { return { scrollOffset() {} }; },
-        exec(done) { finish = () => done([{ top: 300 }, { scrollTop: 60 }]); },
-      };
-    },
-  };
-  page.openGoal();
-  finish();
-  page.openGoal();
-  page.toggle();
-  finish();
-  page.openGoal();
-  auth.accessToken = "new";
-  finish();
-  assert.deepEqual(scrolls, [348]);
-});
-
 function progress(runs, activeDays, points, earned, level, builds = "") {
   return { ...snapshot(), all: { runs, activeDays },
     workshop: { builds, points, earned, level, levelAt: 5 * level * (level + 1) / 2, nextAt: null } };
@@ -616,177 +499,6 @@ test("the next part hint counts today's five only when still available, includin
   assert.match(model.display(r).partHint, /再攒 8 点/);
 });
 
-test("only completed Beijing weeks can be challenged, including year rollover and a zero record", () => {
-  const r = modern();
-  r.weekStartsAt = "2027-01-03T16:00:00.000Z";
-  r.week = { ...r.week, runs: 0, bestScore: 0 };
-  const old = { ...tape("2026-12-28"), bestScore: 0 };
-  assert.equal(model.tapeGoal(r, old).goal, 1);
-  assert.doesNotMatch(model.tapeGoal(r, old).line, /追平/);
-  r.week.runs = 1;
-  assert.match(model.tapeGoal(r, old).line, /追平/);
-  r.week.bestScore = 1;
-  assert.equal(model.tapeGoal(r, old).beaten, true);
-  assert.equal(model.tapeGoal(r, old).goal, undefined);
-  assert.equal(model.tapeGoal(r, { ...old, bestScore: 99998 }).goal, 99999);
-  assert.equal(model.tapeGoal(r, { ...old, bestScore: 99999 }).goal, undefined);
-  for (const monday of ["2027-01-04", "2027-01-11", "2026-12-29", "2026-02-30", "bad"])
-    assert.equal(model.tapeGoal(r, tape(monday)), null);
-  delete r.challenge;
-  assert.equal(model.tapeGoal(r, old), null);
-});
-
-async function tapeFixture(failure) {
-  const dialogs = [], writes = [], r = modern();
-  const monday = "2026-11-30";
-  r.week.runs = 1;
-  r.challenge = { kind: "combo", goal: 20, value: 12, weekStartsAt: r.weekStartsAt };
-  const p = mount({
-    growth: async () => r,
-    cartridges: async () => ({ items: [{ ...tape(monday), bestScore: 28 }], nextBefore: null }),
-    setChallenge: async payload => {
-      writes.push(JSON.parse(JSON.stringify(payload)));
-      if (failure) throw { code: failure };
-      r.challenge = { kind: payload.kind, goal: payload.goal, value: 14, weekStartsAt: r.weekStartsAt };
-      return r;
-    },
-  }, false, new Map(), { showModal: opts => dialogs.push(opts) });
-  await p.refresh();
-  await p.toggleShelf();
-  p.openTape(tap(monday));
-  return { p, dialogs, writes, monday };
-}
-
-test("a tape sets one confirmed score goal without changing the archived record", async () => {
-  const { p, dialogs, writes } = await tapeFixture();
-  assert.equal(p.data.replay.goal, 29);
-  p.challengeTape();
-  p.challengeTape();
-  assert.equal(dialogs.length, 1);
-  assert.match(dialogs[0].content, /28.*替换.*连击 20/);
-  await dialogs[0].success({ confirm: false });
-  assert.equal(writes.length, 0);
-  p.challengeTape();
-  await dialogs[1].success({ confirm: true });
-  await dialogs[1].success({ confirm: true });
-  assert.deepEqual(writes, [{ kind: "score", goal: 29, weekStartsAt: "2026-12-06T16:00:00.000Z", previous: { kind: "combo", goal: 20 } }]);
-  assert.equal(p.data.tapes[0].bestScore, 28);
-  assert.equal(p.data.replay.goal, undefined);
-  assert.match(p.data.replay.line, /已设为单局 29/);
-  assert.equal(p.data.desk.challenge.goal, 29);
-});
-
-test("stale tape confirmations cannot write after identity, selection or snapshot changes", async () => {
-  for (const invalidate of [p => { p.auth.accessToken = "other"; }, p => p.toggleShelf(), p => p.refresh(), p => p.openTape(tap("different"))]) {
-    const { p, dialogs, writes } = await tapeFixture();
-    p.challengeTape();
-    await invalidate(p);
-    await dialogs[0].success({ confirm: true });
-    assert.equal(writes.length, 0);
-  }
-});
-
-test("changed goals and rolled weeks require a fresh choice, never silently retry", async () => {
-  for (const failure of ["CHALLENGE_CHANGED", "CHALLENGE_WEEK_CHANGED", "CHALLENGE_GOAL_REACHED"]) {
-    const { p, dialogs, writes } = await tapeFixture(failure);
-    p.challengeTape();
-    await dialogs[0].success({ confirm: true });
-    assert.match(p.data.error, /刷新/);
-    p.challengeTape();
-    assert.equal(dialogs.length, 1);
-    assert.equal(writes.length, 1);
-    assert.equal(p.data.desk.challenge.kind, "combo");
-  }
-});
-
-function returning() {
-  return { ...modern(), all: { runs: 6, activeDays: 2 },
-    week: { runs: 0, activeDays: 0, bestScore: 0, maxCombo: 0, bossCleared: 0 },
-    previousWeekBest: { monday: "2026-11-30", bestScore: 28 } };
-}
-
-test("a quiet week starts from the most recent played week, including gaps, year rollover and zero", () => {
-  const r = returning();
-  const desk = model.display(r);
-  assert.deepEqual(desk.comeback, { label: "上周", monday: "2026-11-30", best: 28, goal: 29 });
-  assert.equal(model.draftFor(desk).text, "29");
-  assert.equal(model.draftFor(desk, "combo").text, "5");
-  r.previousWeekBest = { monday: "2026-11-16", bestScore: 0 };
-  assert.equal(model.display(r).comeback.label, "上张卡带");
-  assert.equal(model.draftFor(model.display(r)).text, "1");
-  r.weekStartsAt = "2027-01-03T16:00:00.000Z";
-  r.previousWeekBest = { monday: "2026-12-28", bestScore: 99998 };
-  assert.equal(model.display(r).comeback.label, "上周");
-  assert.equal(model.draftFor(model.display(r)).text, "99999");
-});
-
-test("return suggestions stay out of onboarding, active weeks, old servers and invalid records", () => {
-  const r = returning();
-  for (const patch of [
-    { all: { runs: 2 } }, { all: undefined }, { week: { ...r.week, runs: 1, activeDays: 1 } },
-    { challenge: { kind: "combo", goal: 10, value: 0, weekStartsAt: r.weekStartsAt } },
-    { previousWeekBest: undefined }, { previousWeekBest: null }, { weekStartsAt: "2026-12-07" },
-    ...[{ monday: "2026-12-07" }, { monday: "2026-11-31" }, { monday: "2026-12-01" },
-      { bestScore: 99999 }, { bestScore: -1 }, { bestScore: "28" }].map(overrides => ({
-      previousWeekBest: { ...r.previousWeekBest, ...overrides },
-    })),
-  ]) {
-    const desk = model.display({ ...r, ...patch });
-    assert.ok(!desk.comeback);
-    assert.notEqual(model.draftFor(desk)?.text, "29");
-  }
-  const legacy = { ...r };
-  delete legacy.challenge;
-  assert.equal(model.draftFor(model.display(legacy)), null);
-});
-
-test("opening the return suggestion is read-only and saving a gentler goal is explicit and guarded", async () => {
-  const r = returning(), writes = [];
-  const p = mount({ growth: async () => r, setChallenge: async payload => {
-    writes.push({ ...payload });
-    return { ...r, previousWeekBest: null, challenge: { ...payload, value: 0 } };
-  } });
-  await p.refresh();
-  p.openGoal();
-  assert.ok(p.data.expanded);
-  assert.equal(p.data.draft.text, "29");
-  r.previousWeekBest.bestScore = 24;
-  await p.refresh();
-  assert.equal(p.data.draft.text, "25");
-  p.editGoal({ detail: { value: "15" } });
-  await p.refresh();
-  p.openGoal();
-  assert.equal(p.data.draft.text, "15");
-  assert.deepEqual(writes, []);
-  await Promise.all([p.saveGoal(), p.saveGoal()]);
-  assert.deepEqual(writes, [{ kind: "score", goal: 15, weekStartsAt: r.weekStartsAt, previous: null }]);
-  assert.equal(p.data.desk.challenge.goal, 15);
-  assert.ok(!p.data.desk.comeback);
-});
-
-test("a remote replacement, a first game or a new week retires obsolete automatic suggestions", async () => {
-  const r = returning();
-  const p = mount({ growth: async () => r });
-  await p.refresh();
-  p.openGoal();
-  r.week = { ...r.week, runs: 1, activeDays: 1, bestScore: 34 };
-  await p.refresh();
-  assert.ok(!p.data.desk.comeback);
-  assert.notEqual(p.data.draft.text, "29");
-  p.editGoal({ detail: { value: "55" } });
-  r.challenge = { kind: "combo", goal: 8, value: 0, weekStartsAt: r.weekStartsAt };
-  await p.refresh();
-  assert.equal(p.data.editing, false);
-  assert.equal(p.data.draft.kind, "combo");
-  assert.notEqual(p.data.draft.text, "55");
-  r.weekStartsAt = "2026-12-13T16:00:00.000Z";
-  r.challenge = null;
-  r.week = returning().week;
-  r.previousWeekBest = { monday: "2026-12-07", bestScore: 34 };
-  await p.refresh();
-  assert.equal(p.data.draft.text, "35");
-});
-
 function wardrobeRun() {
   const r = modern();
   Object.assign(r.workshop, { level: 5, points: 54, levelAt: 75, nextAt: 85 });
@@ -800,20 +512,20 @@ function wardrobeRun() {
   return r;
 }
 
-test("outfit targets translate lifetime bosses, keep single-run thresholds and skip unsupported counters", () => {
+test("outfit hints distinguish lifetime Boss clears and single-run achievements", () => {
   const r = wardrobeRun();
   const step = id => model.display(r).achievements.find(a => a.id === id).step;
-  assert.equal(step("boss").goal, 3);
+  assert.equal(step("boss").action, undefined);
   assert.match(step("boss").hint, /再通过 2 次/);
-  assert.equal(step("combo").goal, 10);
-  assert.equal(step("sprint").goal, 100);
+  assert.match(step("combo").hint, /一局内连到 10/);
+  assert.match(step("sprint").hint, /一局拿到 100 分/);
   assert.equal(step("month").action, "calendar");
   assert.match(step("regular").hint, /今天已记上/);
   assert.equal(step("precise").action, undefined);
   assert.equal(step("veteran").action, undefined);
   assert.equal(step("debut"), null);
   r.week.bossCleared = 0;
-  assert.equal(step("boss").goal, 2);
+  assert.match(step("boss").hint, /再通过 2 次/);
   r.week.bossCleared = 4;
   assert.equal(step("boss").action, undefined);
   delete r.challenge;
@@ -822,41 +534,6 @@ test("outfit targets translate lifetime bosses, keep single-run thresholds and s
   r.workshop.earned = 0;
   assert.equal(step("month").action, undefined);
   assert.equal(step("studio").action, undefined);
-});
-
-test("an outfit target requires consent, names the replaced goal, and ignores stale or duplicate confirmations", async () => {
-  const r = wardrobeRun(), dialogs = [], writes = [];
-  r.challenge = { kind: "score", goal: 50, value: 14, weekStartsAt: r.weekStartsAt };
-  const p = mount({ growth: async () => r, setChallenge: async payload => {
-    writes.push(JSON.parse(JSON.stringify(payload)));
-    return { ...r, challenge: { ...payload, value: 1 } };
-  } }, false, new Map(), { showModal: o => dialogs.push(o) });
-  await p.refresh();
-  p.toggleAlbum();
-  p.inspectOutfit(tap("boss"));
-  p.wish();
-  assert.equal(dialogs.length, 0);
-  p.followOutfit(tap("boss"));
-  p.followOutfit(tap("boss"));
-  assert.equal(dialogs.length, 1);
-  assert.match(dialogs[0].title, /本周累计通过 3 次/);
-  assert.match(dialogs[0].content, /替换.*单局分数 50/);
-  dialogs[0].success({ confirm: false });
-  p.followOutfit(tap("boss"));
-  p.inspectOutfit(tap("combo"));
-  dialogs[1].success({ confirm: true });
-  p.inspectOutfit(tap("boss"));
-  p.followOutfit(tap("boss"));
-  await p.refresh();
-  dialogs[2].success({ confirm: true });
-  assert.equal(writes.length, 0);
-  p.followOutfit(tap("boss"));
-  await dialogs[3].success({ confirm: true });
-  await dialogs[3].success({ confirm: true });
-  assert.deepEqual(writes, [{ kind: "boss", goal: 3, weekStartsAt: r.weekStartsAt, previous: { kind: "score", goal: 50 } }]);
-  assert.equal(p.data.portrait.tracked, true);
-  assert.equal(p.data.portrait.step.action, undefined);
-  assert.match(p.data.portrait.step.hint, /已设为眼镜目标/);
 });
 
 test("calendar and furniture shortcuts only navigate, including when the selected item is maxed", async () => {
@@ -903,8 +580,8 @@ test("forum shortcuts carry only the signed owner and selected locked outfit and
 test("level milestones preview only the next feature and open rooms only when there is a choice", () => {
   for (const [level, album, weekly, shelf, scenes, next] of [
     [2, false, false, false, false, "Lv.3 成就图鉴"],
-    [3, true, false, false, false, "Lv.5 本周挑战"],
-    [4, true, false, false, false, "Lv.5 本周挑战"],
+    [3, true, false, false, false, "Lv.5 本周勋章"],
+    [4, true, false, false, false, "Lv.5 本周勋章"],
     [5, true, true, false, false, "Lv.8 我的卡带"],
     [7, true, true, false, false, "Lv.8 我的卡带"],
     [8, true, true, true, false, "Lv.18 星港观测站"],
@@ -928,14 +605,14 @@ test("a strong first run introduces installation first, then one more menu per g
   r.all = { runs: 1 };
   assert.deepEqual(model.display(r).reveal, { album: false, weekly: false, shelf: false, scenes: false, next: "", portraits: 4 });
   r.workshop.builds = "S";
-  assert.equal(model.display(r).reveal.next, "再玩一局 本周挑战");
+  assert.equal(model.display(r).reveal.next, "再玩一局 本周勋章");
   r.all.runs++;
   assert.equal(model.display(r).reveal.next, "再玩一局 我的卡带");
   r.all.runs++;
   assert.equal(model.display(r).reveal.shelf, true);
 });
 
-test("an early wish, earned outfit and already selected weekly target remain accessible", () => {
+test("an early wish and earned outfit stay accessible while old goals leave menus unchanged", () => {
   const r = wardrobeRun();
   Object.assign(r.workshop, { level: 2, points: 6, levelAt: 15 });
   r.achievements.find(a => a.id === "author").unlockedAt = "2026-12-07T00:00:00.000Z";
@@ -943,7 +620,7 @@ test("an early wish, earned outfit and already selected weekly target remain acc
   for (const id of ["author", "month"]) assert.equal(d.achievements.find(a => a.id === id).inPreview, true);
   assert.equal(d.achievements.find(a => a.id === "boss").step.action, undefined);
   r.challenge = { kind: "combo", value: 6, goal: 20, weekStartsAt: r.weekStartsAt };
-  assert.equal(model.display(r).reveal.weekly, true);
+  assert.equal(model.display(r).reveal.weekly, false);
 });
 
 test("revoked binding closes the private desk on either a growth read or a cartridge read", async () => {

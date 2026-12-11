@@ -3,14 +3,9 @@ const api = require("../../utils/api");
 const session = require("../../utils/session");
 const invites = require("../../utils/invites");
 const home = require("../../utils/home-tab");
-const { display, cartridge, draftFor, receipt, tapeGoal } = require("./model");
+const { display, cartridge, receipt } = require("./model");
 
-function previousGoal(desk) {
-  const current = desk.challenge;
-  return current ? { kind: current.kind, goal: current.goal } : null;
-}
-
-const emptyShelf = { tapes: [], before: "", tapeBusy: false, tapeError: "", tapeLoaded: false, opened: "", replay: null };
+const emptyShelf = { tapes: [], before: "", tapeBusy: false, tapeError: "", tapeLoaded: false, opened: "" };
 
 Component({
   properties: { owner: { type: String, observer() {
@@ -18,15 +13,14 @@ Component({
     this.shelfTicket = null;
     this.snapshot = null;
     this.trackedId = undefined;
-    this.goalDialog = null;
     this.receiptMemory = null;
     this.albumMemory = null;
     this.albumSaved = false;
     this.ticket = null;
-    this.setData({ ...emptyShelf, recordsOpen: false, calendar: false, fullAlbum: false, roomOpen: false, editing: false, draftEdited: false, draft: null, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, expanded: false, album: false, saving: false, message: "", error: "" });
+    this.setData({ ...emptyShelf, recordsOpen: false, calendar: false, fullAlbum: false, roomOpen: false, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, expanded: false, album: false, saving: false, message: "", error: "" });
     this.refresh();
   } } },
-  data: { ...emptyShelf, recordsOpen: false, calendar: false, fullAlbum: false, roomOpen: false, editing: false, draftEdited: false, draft: null, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, album: false, expanded: false, saving: false, message: "", error: "" },
+  data: { ...emptyShelf, recordsOpen: false, calendar: false, fullAlbum: false, roomOpen: false, shelf: false, portrait: null, desk: null, recap: "", breakdown: "", receiptOpen: false, album: false, expanded: false, saving: false, message: "", error: "" },
   lifetimes: {
     attached() { this.live = true; this.refresh(); },
     detached() { this.live = false; this.ticket = null; },
@@ -62,46 +56,7 @@ Component({
     },
     openTape(event) {
       const id = event.currentTarget.dataset.id;
-      const opened = this.data.opened === id ? "" : id;
-      this.setData({ opened, replay: tapeGoal(this.snapshot, this.data.tapes.find(t => t.monday === opened)) });
-    },
-    challengeTape() {
-      const { shelf, opened, tapes } = this.data;
-      const tape = tapes.find(t => t.monday === opened);
-      const goal = tapeGoal(this.snapshot, tape)?.goal;
-      if (!shelf || !goal) return;
-      this.confirmGoal("score", goal, "挑战单局 " + goal + " 分",
-        tape.dates + " 的纪录是 " + tape.bestScore + " 分。旧卡带保留。",
-        () => this.data.shelf && this.data.opened === opened);
-    },
-    confirmGoal(kind, goal, title, detail, stillSelected) {
-      const token = this.identity();
-      const { desk, saving, error } = this.data;
-      if (!token || saving || error || !this.snapshot || this.goalDialog) return;
-      const ticket = this.ticket;
-      const weekStartsAt = this.snapshot.weekStartsAt;
-      const dialog = this.goalDialog = {};
-      const release = () => { if (this.goalDialog === dialog) this.goalDialog = null; };
-      const previous = previousGoal(desk);
-      const replacement = desk.challenge ? "，会替换「" + desk.challenge.name + " " + desk.challenge.goal + "」" : "";
-      try {
-        wx.showModal({
-          title,
-          content: detail + "设为本周眼镜目标" + replacement + "。周一重置目标。",
-          confirmText: desk.challenge ? "替换目标" : "设为目标",
-          fail: release,
-          success: answer => {
-            if (this.goalDialog !== dialog) return;
-            release();
-            if (!answer.confirm || this.identity() !== token || this.ticket !== ticket ||
-                !stillSelected() || this.data.saving || this.data.error) return;
-            return this.sync("challenge", { kind, goal, weekStartsAt, previous });
-          },
-        });
-      } catch (_) {
-        release();
-        wx.showToast?.({ title: "暂时无法打开，请重试", icon: "none" });
-      }
+      this.setData({ opened: this.data.opened === id ? "" : id });
     },
     async loadShelf() {
       const token = this.identity();
@@ -148,29 +103,6 @@ Component({
         if (box && viewport && this.identity() === token && visible())
           wx.pageScrollTo({ scrollTop: Math.max(0, viewport.scrollTop + box.top - 12), duration: 180 });
       });
-    },
-    openGoal() {
-      const token = this.identity();
-      if (!token || !(this.data.desk?.challenge || this.data.desk?.comeback) || this.data.saving || this.data.error) return;
-      this.setData({ expanded: true, editing: true, album: false, shelf: false }, () =>
-        this.scrollAfterRender("#weekly-goal", token, () => this.data.expanded && this.data.editing));
-    },
-    toggleEditor() { this.setData({ editing: !this.data.editing }); },
-    chooseKind(event) {
-      if (!this.data.saving) this.setData({ draft: draftFor(this.data.desk, event.currentTarget.dataset.id), draftEdited: true });
-    },
-    editGoal(event) {
-      if (!this.data.saving && this.data.draft)
-        this.setData({ draft: draftFor(this.data.desk, this.data.draft.kind, event.detail.value), draftEdited: true });
-    },
-    saveGoal() {
-      const { draft, saving, error } = this.data;
-      if (!draft?.valid || saving || error) return;
-      return this.sync("challenge", { kind: draft.kind, goal: Number(draft.text), weekStartsAt: this.snapshot.weekStartsAt, previous: previousGoal(this.data.desk) });
-    },
-    clearGoal() {
-      if (this.data.desk?.challenge && !this.data.saving && !this.data.error)
-        return this.sync("challenge", { kind: null, weekStartsAt: this.snapshot.weekStartsAt, previous: previousGoal(this.data.desk) });
     },
     upgrade() {
       const desk = this.data.desk;
@@ -261,10 +193,7 @@ Component({
       const item = this.lockedPortrait(event.currentTarget.dataset.id);
       if (!token || !item?.step?.action) return;
       const { step } = item;
-      if (step.action === "goal") {
-        this.confirmGoal(step.kind, step.goal, step.target, "「" + item.title + "」" + step.hint + "。",
-          () => !!this.lockedPortrait(item.id));
-      } else if (step.action === "calendar") {
+      if (step.action === "calendar") {
         this.setData({ album: false, calendar: true }, () =>
           this.scrollAfterRender("#attendance", token, () => this.data.calendar && !this.data.album));
       } else if (step.action === "build") {
@@ -288,8 +217,8 @@ Component({
         return this.sync("title", item.equipped ? null : item.id);
     },
     bindingLost(outfitRemoved = false) {
-      this.ticket = this.shelfTicket = this.goalDialog = this.snapshot = null;
-      this.setData({ ...emptyShelf, desk: null, portrait: null, draft: null, saving: false });
+      this.ticket = this.shelfTicket = this.snapshot = null;
+      this.setData({ ...emptyShelf, desk: null, portrait: null, saving: false });
       this.triggerEvent("unbound", { owner: this.data.owner, outfitRemoved });
     },
     async sync(write, payload) {
@@ -304,7 +233,6 @@ Component({
         switch (write) {
           case "title": result = await api.equipTitle(payload); break;
           case "room": result = await api.chooseRoom(payload); break;
-          case "challenge": result = await api.setChallenge(payload); break;
           case "upgrade": result = await api.upgradeWorkshop(prior.builds, prior.focus.id); break;
           default: result = await api.growth();
         }
@@ -316,14 +244,8 @@ Component({
         const desk = this.outfitDesk(result, this.data.desk?.focus.id);
         const keep = this.data.album ? this.data.portrait?.id : null;
         const portrait = desk.achievements.find(a => a.id === keep) || desk.featured;
-        const sameWeek = this.snapshot?.weekStartsAt === result.weekStartsAt;
-        const sameGoal = prior?.challenge?.kind === desk.challenge?.kind && prior?.challenge?.goal === desk.challenge?.goal;
-        const keepEditor = sameWeek && sameGoal && write !== "challenge" && this.data.expanded;
-        const keepDraft = keepEditor && !!this.data.draftEdited;
-        const existing = keepDraft ? this.data.draft : null;
-        const draft = draftFor(desk, existing?.kind || desk.challenge?.kind, existing?.text);
         this.snapshot = result;
-        this.setData({ desk, portrait, draft, replay: tapeGoal(result, this.data.tapes.find(t => t.monday === this.data.opened)), draftEdited: keepDraft, editing: !!(keepEditor && this.data.editing), ...this.readReceipt(result), saving: false,
+        this.setData({ desk, portrait, ...this.readReceipt(result), saving: false,
           roomOpen: write === "room" ? false : this.data.roomOpen,
           message: write === "upgrade" ? prior.focus.name + (prior.focus.level ? "已升级" : "已安装") + " · " + prior.focus.title :
             write === "room" ? "已搬入" + desk.roomName : "" });
@@ -332,9 +254,6 @@ Component({
         if (!current()) return;
         if (error?.code === "GLASSES_BINDING_REQUIRED") return this.bindingLost();
         const known = {
-          CHALLENGE_CHANGED: "本周目标已在别处更改，请刷新后再选",
-          CHALLENGE_WEEK_CHANGED: "新的一周开始了，请刷新后再选目标",
-          CHALLENGE_GOAL_REACHED: "已经达到这个目标，刷新后再试",
           ROOM_LOCKED: "等级有变化，请刷新工位",
         };
         this.setData({ saving: false, error: known[error?.code] ||
@@ -345,7 +264,7 @@ Component({
       if (!this.snapshot || this.data.saving) return;
       this.setData({ desk: this.outfitDesk(this.snapshot, event.currentTarget.dataset.id), message: "" });
     },
-    toggle() { this.setData({ expanded: !this.data.expanded, album: false, shelf: false }); },
+    toggleMedals() { this.setData({ expanded: !this.data.expanded, album: false, shelf: false }); },
     forum(event) {
       const token = this.identity();
       const item = this.lockedPortrait(event.currentTarget.dataset.id);
@@ -356,10 +275,6 @@ Component({
       };
       try { wx.switchTab({ url: home.FORUM_PATH, fail }); }
       catch (_) { fail(); }
-    },
-    board() {
-      const cancel = home.stageBoard("score", "week");
-      wx.switchTab({ url: home.BOARD_PATH, fail: cancel });
     },
   },
 });

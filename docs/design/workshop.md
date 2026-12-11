@@ -1,5 +1,7 @@
 # 码鸭制造 · 眼镜冲分，小程序养成
 
+当前小程序保留工位升级、自动打卡、成就、周勋章和历史卡带。冲分用个人纪录和公开周榜作为参照。下文的自选目标、追分编辑器和挑战旧卡带属于历史迭代。
+
 玩家摘下眼镜后，应能回答三个问题。刚才那局带回了什么？我能改造哪件东西？下次戴上眼镜，最值得挑战什么？
 
 [夜间工位](workshop-preview/home.png) · [清晨](workshop-preview/dawn.png) · [白天](workshop-preview/day.png) · [成就](workshop-preview/album.png) · [周卡带](workshop-preview/shelf.png) · [街机高分榜](workshop-preview/rank.png)。使用本地模拟数据，实际微信排版需真机复核。
